@@ -446,31 +446,77 @@ class PlannerFailed(Exception):
         self.reason = reason
 
 
-DEFAULT_PLANS = {
-    "Web Design": [
-        "1. Decide the stack (static HTML, or Vite + React for a component app).",
-        "2. Write package.json and vite.config.js with base './' (React path only).",
-        "3. Write index.html with the #root mount point and module script.",
-        "4. Write src/main.jsx, src/App.jsx and each component file in full.",
-        "5. Run npm install.",
-        "6. Run npm run build and fix any build errors.",
-        "7. Open dist/index.html in the browser and read the error report.",
-        "8. Fix every console error / blank render, rebuild, re-verify.",
-        "9. Complete once the page loads clean with real content.",
-    ],
-}
+STATIC_WEB_PLAN = [
+    "1. Plan the page structure, then write index.html in full (semantic markup, "
+    "linking styles.css and script.js).",
+    "2. Write styles.css in full: layout, responsive breakpoints, typography, hover/focus states.",
+    "3. Write script.js in full for any interaction. Plain browser JavaScript only - no "
+    "frameworks, no build tools, no package manager.",
+    "4. Open index.html in the browser and read the error report.",
+    "5. Fix every console error, broken asset or blank/misaligned section, then re-verify.",
+    "6. Complete once the page loads clean with real content.",
+]
+
+REACT_WEB_PLAN = [
+    "1. Write package.json and vite.config.js with base './'.",
+    "2. Write index.html with the #root mount point and module script.",
+    "3. Write src/main.jsx, src/App.jsx and each component file in full.",
+    "4. Run npm install.",
+    "5. Run npm run build and fix any build errors.",
+    "6. Open dist/index.html in the browser and read the error report.",
+    "7. Fix every console error / blank render, rebuild, re-verify.",
+    "8. Complete once the page loads clean with real content.",
+]
+
+UNDECIDED_WEB_PLAN = [
+    "1. Decide the stack from the goal (static HTML/CSS/JS unless it needs a component app).",
+    "2. Write the project files in full for that stack.",
+    "3. Build if the stack needs it, fixing any build errors.",
+    "4. Open the result in the browser and read the error report.",
+    "5. Fix every console error / blank render, then re-verify.",
+    "6. Complete once the page loads clean with real content.",
+]
+
+GENERIC_PLAN = [
+    "1. Inspect the workspace and read the relevant files.",
+    "2. Make the smallest change that moves the goal forward.",
+    "3. Run it and read the output.",
+    "4. Fix what broke and repeat until the goal is met.",
+    "5. Complete with a summary of what was done and verified.",
+]
+
+# Explicit "no framework" wording always wins over a framework mention.
+_STATIC_RX = re.compile(
+    r"plain\s+(?:html|css|js|javascript)|vanilla|pure\s+(?:html|css)|"
+    r"html\s*(?:,|/|&|\+|and)\s*css|static\s+(?:site|html|page|website)|"
+    r"no[\s-]+(?:js\s+)?(?:frameworks?|libraries|react|vue|vite|npm|bundler|build\s*step)|"
+    r"without\s+(?:any\s+)?(?:frameworks?|libraries|react|vue|vite|npm|a\s+build)",
+    re.I)
+_FRAMEWORK_RX = re.compile(r"\b(react|vite|next\.?js|vue|svelte|angular|npm|node\.?js|jsx)\b", re.I)
+
+
+def detect_stack(goal: str, context_hints: str = "") -> str:
+    """'static' | 'framework' | 'unspecified', from what the user actually said."""
+    text = f"{goal or ''}\n{context_hints or ''}"
+    if _STATIC_RX.search(text):
+        return "static"
+    if _FRAMEWORK_RX.search(text):
+        return "framework"
+    return "unspecified"
 
 
 def _fallback_plan(goal: str, goal_type: str, context_hints: str = "") -> List[str]:
-    if goal_type in DEFAULT_PLANS:
-        return list(DEFAULT_PLANS[goal_type])
-    return [
-        "1. Inspect the workspace and read the relevant files.",
-        "2. Make the smallest change that moves the goal forward.",
-        "3. Run it and read the output.",
-        "4. Fix what broke and repeat until the goal is met.",
-        "5. Complete with a summary of what was done and verified.",
-    ]
+    """The generic built-in plan, chosen from the goal and hints. Never mentions
+    Vite/React/npm unless the user asked for a framework or left the stack open
+    on a non-web goal."""
+    stack = detect_stack(goal, context_hints)
+    if goal_type == "Web Design" or (stack != "unspecified" and _is_visual(goal_type, goal)):
+        if stack == "static":
+            return list(STATIC_WEB_PLAN)
+        if stack == "framework":
+            return list(REACT_WEB_PLAN)
+        return list(UNDECIDED_WEB_PLAN)
+    return list(GENERIC_PLAN)
 
 
 def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
