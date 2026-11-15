@@ -185,6 +185,9 @@ def _hint(e: ProviderError) -> str:
             "server": "The provider is having problems - retry later or set a fallback provider.",
             "timeout": "Increase the role's timeout in Advanced, or use a smaller/faster model.",
             "connection": "Is the server running and the base URL correct? Test it in Settings.",
+            "model_unavailable": "This provider does not serve that model for your account (a listed "
+                                 "model is not always callable). Pick a different model for the role, "
+                                 "or set a fallback.",
             "bad_request": "Check the model name for this provider (Fetch models in Settings)."
             }.get(e.kind, "See the message above.")
 
@@ -223,7 +226,7 @@ def _check_target(pid: str, model: str) -> tuple:
         code = f"HTTP {e.status} " if e.status else ""
         with _lock:
             status[pid] = ("fail", 0, redact.redact(e.message))
-        return False, redact.redact(f"{code}{e.kind}: {e.message}")
+        return False, redact.redact(f"{code}{e.kind}: {e.message} - {_hint(e)}")
     with _lock:
         status[pid] = ("ok", status.get(pid, ("", 0, ""))[1], "preflight ok")
     return True, ""

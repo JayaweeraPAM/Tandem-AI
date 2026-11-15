@@ -110,3 +110,15 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+# 404 "function not found for account" (NVIDIA NIM) is a model problem, not a bad request
+import requests as _rq  # noqa: E402
+r = _rq.Response()
+r.status_code = 404
+r._content = json.dumps({"status": 404, "title": "Not Found",
+                         "detail": "Function 'abc': Not found for account 'x'"}).encode()
+e = make_provider(ProviderConfig("n", "NVIDIA NIM", "openai", "http://x/v1"))._http_error(r)
+assert e.kind == "model_unavailable" and not e.retryable and e.status == 404
+import llm  # noqa: E402
+assert "Pick a different model" in llm._hint(e)
+print("model_unavailable test passed")

@@ -26,7 +26,9 @@ import requests
 class ProviderError(Exception):
     """kind: auth | payment | rate_limit | server | timeout | connection | bad_request | unknown
 
-    `payment` (HTTP 402: usage limit / billing required) is never retryable."""
+    `payment` (HTTP 402: usage limit / billing required) is never retryable.
+    `model_unavailable` (HTTP 404) means this provider does not serve that model for this
+    account (e.g. NVIDIA NIM lists models in its catalogue that an account cannot call)."""
 
     def __init__(self, kind: str, message: str, status: Optional[int] = None,
                  provider: str = ""):
@@ -169,7 +171,8 @@ class LLMProvider:
         s = r.status_code
         kind = ("auth" if s in (401, 403) else "payment" if s == 402
                 else "rate_limit" if s == 429
-                else "server" if s >= 500 else "bad_request" if s in (400, 404, 422)
+                else "server" if s >= 500 else "model_unavailable" if s == 404
+                else "bad_request" if s in (400, 422)
                 else "unknown")
         err = self._err(kind, detail or f"HTTP {s}", s)
         try:
