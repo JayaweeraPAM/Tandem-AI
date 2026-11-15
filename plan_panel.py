@@ -8,6 +8,7 @@ Two modes in one widget:
 import customtkinter as ctk
 
 import theme as T
+from ui_kit import Badge
 
 GLYPH = {"pending": ("○", None), "active": ("▸", T.BLUE), "done": ("✓", T.GREEN),
          "failed": ("✕", T.RED), "dropped": ("–", T.TEXT_TERT)}
@@ -15,36 +16,45 @@ CX_COLOUR = {"low": T.GREEN, "medium": T.YELLOW, "high": T.ORANGE}
 
 
 class PlanSection(ctk.CTkFrame):
-    def __init__(self, master, on_approve=None, on_cancel=None):
+    def __init__(self, master, on_approve=None, on_cancel=None, on_toggle=None):
         super().__init__(master, fg_color=T.BG_ELEV, corner_radius=T.R_CARD,
                          border_width=1, border_color=T.BORDER)
-        self.on_approve, self.on_cancel = on_approve, on_cancel
+        self.on_approve, self.on_cancel, self.on_toggle = on_approve, on_cancel, on_toggle
+        self.open = True
         self.plan = None              # the Plan being reviewed (None in live mode)
         self.editing = False
         self.reviewing = False
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
-        head = ctk.CTkFrame(self, fg_color="transparent")
+        head = ctk.CTkFrame(self, fg_color="transparent", cursor="hand2")
         head.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 0))
-        head.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(head, text="PLAN", text_color=T.TEXT_TERT,
-                     font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold")
-                     ).grid(row=0, column=0, sticky="w")
+        head.grid_columnconfigure(2, weight=1)
+        self.chev = ctk.CTkLabel(head, text="\u25be", width=14, text_color=T.TEXT_TERT,
+                                 font=ctk.CTkFont(size=11))
+        self.chev.grid(row=0, column=0, sticky="w", padx=(0, 4))
+        self.title_lbl = ctk.CTkLabel(head, text="EXECUTION PLAN", text_color=T.TEXT_TERT,
+                                      font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold"))
+        self.title_lbl.grid(row=0, column=1, sticky="w")
         self.sub_lbl = ctk.CTkLabel(head, text="", anchor="w", text_color=T.TEXT_TERT,
                                     font=ctk.CTkFont(family=T.ui_family(), size=11))
-        self.sub_lbl.grid(row=0, column=1, sticky="w", padx=(8, 0))
-        self.count_lbl = ctk.CTkLabel(head, text="", text_color=T.TEXT_SEC,
-                                      font=ctk.CTkFont(family=T.mono_family(), size=11, weight="bold"))
-        self.count_lbl.grid(row=0, column=2, sticky="e")
+        self.sub_lbl.grid(row=0, column=2, sticky="w", padx=(8, 0))
+        self.count_lbl = Badge(head, "", T.BLUE, size=10)
+        self.count_lbl.grid(row=0, column=3, sticky="e")
+        for w in (head, self.chev, self.title_lbl, self.sub_lbl):
+            w.bind("<Button-1>", lambda e: self.toggle_open())
+
+        self.progress = ctk.CTkProgressBar(self, height=4, progress_color=T.BLUE, fg_color=T.BG_ELEV_2)
+        self.progress.set(0)
+        self.progress.grid(row=1, column=0, sticky="ew", padx=14, pady=(8, 0))
         self.reason_lbl = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=290,
                                        text_color=T.TEXT_SEC,
                                        font=ctk.CTkFont(family=T.ui_family(), size=11))
-        self.reason_lbl.grid(row=1, column=0, sticky="ew", padx=12, pady=(2, 4))
+        self.reason_lbl.grid(row=2, column=0, sticky="ew", padx=14, pady=(6, 4))
 
         self.body = ctk.CTkScrollableFrame(self, fg_color="transparent",
                                            scrollbar_button_color=T.BORDER_HI)
-        self.body.grid(row=2, column=0, sticky="nsew", padx=4)
+        self.body.grid(row=3, column=0, sticky="nsew", padx=4)
         self.body.grid_columnconfigure(0, weight=1)
 
         # pinned action bar (review mode only)
@@ -71,11 +81,36 @@ class PlanSection(ctk.CTkFrame):
         for w in self.body.winfo_children():
             w.destroy()
 
-    def _set_header(self, complexity, reasoning, count_text, sub=""):
+    def toggle_open(self, value=None):
+        """Collapse the plan to its header (and back)."""
+        self.open = (not self.open) if value is None else bool(value)
+        self.chev.configure(text="\u25be" if self.open else "\u25b8")
+        parts = [(self.progress, dict(row=1, column=0, sticky="ew", padx=14, pady=(8, 0))),
+                 (self.reason_lbl, dict(row=2, column=0, sticky="ew", padx=14, pady=(6, 4))),
+                 (self.body, dict(row=3, column=0, sticky="nsew", padx=4))]
+        for w, opts in parts:
+            if self.open:
+                w.grid(**opts)
+            else:
+                w.grid_remove()
+        if self.reviewing:
+            if self.open:
+                self.bar.grid(row=4, column=0, sticky="ew", padx=12, pady=(6, 12))
+            else:
+                self.bar.grid_remove()
+        if self.on_toggle:
+            self.on_toggle(self.open)
+
+    def _set_header(self, complexity, reasoning, count_text, sub="", frac=0.0):
         cx = complexity or ""
         self.sub_lbl.configure(text=sub or (f"{cx} complexity" if cx else ""),
                                text_color=CX_COLOUR.get(cx, T.TEXT_TERT))
-        self.count_lbl.configure(text=count_text)
+        self.count_lbl.set(count_text, T.BLUE)
+        if count_text:
+            self.count_lbl.grid()
+        else:
+            self.count_lbl.grid_remove()
+        self.progress.set(max(0.0, min(1.0, frac)))
         self.reason_lbl.configure(text=reasoning or "")
 
     def clear(self):
@@ -92,10 +127,15 @@ class PlanSection(ctk.CTkFrame):
             return                      # a plan awaiting approval is not overwritten by a live tick
         live = [s for s in snapshot if s[2] != "dropped"]
         done = sum(1 for s in snapshot if s[2] == "done")
-        self._set_header(complexity, reasoning, f"{done}/{len(live)}")
+        self._set_header(complexity, reasoning, f"{done} / {len(live)} completed",
+                         frac=(done / len(live)) if live else 0.0)
         self._wipe()
+        number = 0
         for i, (sid, title, status) in enumerate(snapshot):
             glyph, colour = GLYPH.get(status, GLYPH["pending"])
+            if status != "dropped":
+                number += 1
+                title = f"{number}. {title}"
             active = status == "active"
             dim = status == "dropped"
             row = ctk.CTkFrame(self.body, corner_radius=8,
@@ -127,7 +167,9 @@ class PlanSection(ctk.CTkFrame):
         self.plan, self.reviewing, self.editing = plan, True, False
         self.generic = generic
         self.edit_btn.configure(text="Edit")
-        self.bar.grid(row=3, column=0, sticky="ew", padx=12, pady=(6, 12))
+        self.bar.grid(row=4, column=0, sticky="ew", padx=12, pady=(6, 12))
+        if not self.open:
+            self.toggle_open(True)
         self.refresh_review()
 
     def refresh_review(self):
@@ -270,6 +312,6 @@ class PlanSection(ctk.CTkFrame):
         if plan is None:
             return
         n = plan.live_count()
-        self.count_lbl.configure(text=f"{n} steps")
+        self.count_lbl.set(f"{n} steps", T.BLUE)
         self.sub_lbl.configure(text=f"{n} step{'s' if n != 1 else ''} · edited by you")
         self.approve_btn.configure(state="normal" if plan.steps else "disabled")

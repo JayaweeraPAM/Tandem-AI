@@ -65,7 +65,7 @@ def go():
     a.update()
     res["status4"] = (a.ai_status_lbl.cget("text"), a.ai_meta_lbl.cget("text"))
     labels = texts(a.plan_section)
-    res["count4"] = "3/12" in labels
+    res["count4"] = a.plan_section.count_lbl.cget("text").strip() == "3 / 12 completed"
     res["ticks"] = labels.count("✓")
     res["active_mark"] = labels.count("▸")
     res["complexity_reasoning"] = "medium complexity" in labels and "A twelve step build." in labels
@@ -75,7 +75,7 @@ def go():
     a._log_ai_status_impl("Running", "· write_file")
     a.update()
     res["status5"] = a.ai_meta_lbl.cget("text")
-    res["count5"] = "4/12" in texts(a.plan_section) and texts(a.plan_section).count("✓") == 4
+    res["count5"] = a.plan_section.count_lbl.cget("text").strip() == "4 / 12 completed" and texts(a.plan_section).count("✓") == 4
     plan.steps[4].status = "dropped"
     plan.steps[5].status = "active"
     a.update_checklist(plan)

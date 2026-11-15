@@ -66,7 +66,7 @@ def check():
     ps = a.plan_section
     res["modal"] = ps.reviewing                                   # plan waits in the right panel
     labels = [str(w.cget("text")) for w in walk(ps) if isinstance(w, ctk.CTkLabel)]
-    res["headline"] = ps.count_lbl.cget("text") == "14 steps" and "high" in ps.sub_lbl.cget("text")
+    res["headline"] = ps.count_lbl.cget("text").strip() == "14 steps" and "high" in ps.sub_lbl.cget("text")
     res["reasoning"] = "Big refactor" in ps.reason_lbl.cget("text")
     res["steps_shown"] = sum(1 for t in labels if t.startswith("Step ")) == 14
     res["no_up_to"] = not any("Up to" in t for t in labels)

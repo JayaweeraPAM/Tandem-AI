@@ -138,7 +138,7 @@ def finish():
     res["running"] = a._agent_running
     res["status"] = a.ai_status_lbl.cget("text")
     labels = [str(w.cget("text")) for w in walk(a.checklist) if isinstance(w, ctk.CTkLabel)]
-    res["checklist"] = [t for t in labels if t.startswith(("Write", "Extra"))]
+    res["checklist"] = [t.split(". ", 1)[1] for t in labels if t[:1].isdigit() and ". " in t]
     res["planner"] = list(seen["planner"])
     res["coder_saw_edit"] = any("EDITED INSTRUCTION" in p for p in seen["coder_prompts"])
     res["coder_saw_deleted"] = any("Write b.txt" in p for p in seen["coder_prompts"])

@@ -97,7 +97,7 @@ def approve():
 
 def finish():
     labels = [str(w.cget("text")) for w in walk(a.checklist) if isinstance(w, ctk.CTkLabel)]
-    res["checklist_done"] = labels.count("✓") == 2 and "2/2" in labels
+    res["checklist_done"] = labels.count("✓") == 2 and a.plan_section.count_lbl.cget("text").strip() == "2 / 2 completed"
     feed = [str(w.cget("text")) for w in walk(a.ai_feed) if isinstance(w, ctk.CTkLabel)]
     res["headline"] = any("Planner chose 2 steps" in t for t in feed)
     res["running"] = a._agent_running

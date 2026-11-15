@@ -587,7 +587,8 @@ class AgentGUI(ctk.CTk):
         self.right_panel.grid_rowconfigure(0, weight=3)
         self.right_panel.grid_rowconfigure(1, weight=2, minsize=250)
         self.plan_section = PlanSection(self.right_panel, on_approve=self._on_plan_approve,
-                                        on_cancel=self._on_plan_cancel)
+                                        on_cancel=self._on_plan_cancel,
+                                        on_toggle=self._on_plan_toggle)
         self.plan_section.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
         self.checklist = self.plan_section                  # older name, still used by callers/tests
         self._build_run_settings(self.right_panel)
@@ -675,44 +676,96 @@ class AgentGUI(ctk.CTk):
         card = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=T.R_CARD,
                             border_width=1, border_color=T.BORDER)
         card.grid(row=1, column=0, sticky="nsew")
-        card.grid_columnconfigure(1, weight=1)
+        card.grid_columnconfigure(0, weight=1)
         self.run_settings_card = card
-        ctk.CTkLabel(card, text="RUN SETTINGS", text_color=T.TEXT_TERT,
-                     font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold")
-                     ).grid(row=0, column=0, columnspan=2, sticky="w", padx=14, pady=(10, 6))
+        self._cfg_open = True
+        cfg = Collapsible(card, "Run configuration", key="runcfg", on_toggle=self._on_cfg_toggle)
+        cfg.grid(row=0, column=0, sticky="nsew", padx=12, pady=(10, 8))
+        self._cfg = cfg
+        self._cfg_open = cfg.open
+        body = cfg.body
+        body.grid_columnconfigure(1, weight=1)
+
+        # which model each agent is using right now
+        models = ctk.CTkFrame(body, fg_color=T.BG_ELEV_2, corner_radius=8)
+        models.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(6, 6))
+        models.grid_columnconfigure(2, weight=1)
+        self.model_info = {}
+        for i, role in enumerate(_settings.ROLES):
+            ctk.CTkLabel(models, text="\u25cf", width=14, text_color=T.AGENT_COLOR[role],
+                         font=ctk.CTkFont(size=10)).grid(row=i, column=0, padx=(8, 2), pady=2)
+            ctk.CTkLabel(models, text=T.AGENT_LABEL[role], width=56, anchor="w", text_color=T.TEXT_SEC,
+                         font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")
+                         ).grid(row=i, column=1, padx=(0, 6))
+            v = ctk.CTkLabel(models, text="", anchor="w", text_color=T.TEXT,
+                             font=ctk.CTkFont(family=T.mono_family(), size=10))
+            v.grid(row=i, column=2, sticky="ew", padx=(0, 8))
+            self.model_info[role] = v
+
         lab = dict(text_color=T.TEXT_SEC, anchor="w",
                    font=ctk.CTkFont(family=T.ui_family(), size=11))
         # Mode shares the Terminal tab's variable, so the two stay in sync.
-        ctk.CTkLabel(card, text="Mode", **lab).grid(row=1, column=0, sticky="w", padx=(14, 8), pady=4)
+        ctk.CTkLabel(body, text="Mode", **lab).grid(row=1, column=0, sticky="w", padx=(2, 8), pady=4)
         self.agent_type_menu = ctk.CTkOptionMenu(
-            card, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
+            body, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
             variable=self.goal_type_var, width=190, height=30,
             font=ctk.CTkFont(family=T.ui_family(), size=12),
             dropdown_font=ctk.CTkFont(family=T.ui_family(), size=12),
             fg_color=T.BG_ELEV_2, button_color=T.BG_ELEV_2, button_hover_color=T.BG_HOVER,
             text_color=T.TEXT, dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT,
             dropdown_hover_color=T.BG_HOVER, corner_radius=10)
-        self.agent_type_menu.grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=4)
-        ctk.CTkLabel(card, text="Tier", **lab).grid(row=2, column=0, sticky="w", padx=(14, 8), pady=4)
-        self.agent_tier_menu = self._tier_menu(card, width=190, height=30)
-        self.agent_tier_menu.grid(row=2, column=1, sticky="ew", padx=(0, 14), pady=4)
-        ctk.CTkLabel(card, text="Run", **lab).grid(row=3, column=0, sticky="w", padx=(14, 8), pady=4)
-        self.agent_mode_menu = self._mode_menu(card, width=190, height=30)
-        self.agent_mode_menu.grid(row=3, column=1, sticky="ew", padx=(0, 14), pady=4)
-        ctk.CTkLabel(card, text="Context hints", **lab).grid(
-            row=4, column=0, columnspan=2, sticky="w", padx=14, pady=(8, 2))
+        self.agent_type_menu.grid(row=1, column=1, sticky="ew", pady=4)
+        ctk.CTkLabel(body, text="Tier", **lab).grid(row=2, column=0, sticky="w", padx=(2, 8), pady=4)
+        self.agent_tier_menu = self._tier_menu(body, width=190, height=30)
+        self.agent_tier_menu.grid(row=2, column=1, sticky="ew", pady=4)
+        ctk.CTkLabel(body, text="Run", **lab).grid(row=3, column=0, sticky="w", padx=(2, 8), pady=4)
+        self.agent_mode_menu = self._mode_menu(body, width=190, height=30)
+        self.agent_mode_menu.grid(row=3, column=1, sticky="ew", pady=4)
+        ctk.CTkLabel(body, text="Context", **lab).grid(
+            row=4, column=0, columnspan=2, sticky="w", padx=2, pady=(8, 2))
         self.agent_hint_entry = ctk.CTkEntry(
-            card, placeholder_text="e.g. plain HTML/CSS/JS, brand colours...", height=30,
+            body, placeholder_text="e.g. plain HTML/CSS/JS, brand colours...", height=30,
             border_width=1, border_color=T.BORDER, fg_color=T.BG_ELEV_2, text_color=T.TEXT,
             placeholder_text_color=T.TEXT_TERT, font=ctk.CTkFont(family=T.ui_family(), size=12),
             corner_radius=10)
-        self.agent_hint_entry.grid(row=5, column=0, columnspan=2, sticky="ew", padx=14, pady=(0, 4))
+        self.agent_hint_entry.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 4))
         self.agent_hint_entry.bind("<KeyRelease>", lambda e: self._on_hints_edit())
         self.agent_hint_note = ctk.CTkLabel(
-            card, text="", anchor="w", justify="left", wraplength=290, text_color=T.TEXT_TERT,
+            body, text="", anchor="w", justify="left", wraplength=290, text_color=T.TEXT_TERT,
             font=ctk.CTkFont(family=T.ui_family(), size=10))
-        self.agent_hint_note.grid(row=6, column=0, columnspan=2, sticky="w", padx=14, pady=(0, 10))
+        self.agent_hint_note.grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 6))
         self._run_setting_menus = [self.agent_type_menu, self.agent_tier_menu, self.agent_mode_menu]
+        self._refresh_run_models()
+
+    def _refresh_run_models(self):
+        try:
+            cfgs = llm.configs()
+            for role, lbl in self.model_info.items():
+                r = _settings.get().role(role)
+                if role == "reviewer" and (r.get("use_planner") or not r.get("model")):
+                    lbl.configure(text="Same as Planner")
+                    continue
+                name = cfgs[r["provider"]].name if r["provider"] in cfgs else r["provider"]
+                text = f"{name} \u00b7 {r['model'] or 'no model'}"
+                lbl.configure(text=text if len(text) <= 34 else text[:33] + "\u2026")
+        except Exception:
+            pass
+
+    # the plan and the run configuration trade space when one is collapsed
+    def _on_plan_toggle(self, _open):
+        self._balance_right_panel()
+
+    def _on_cfg_toggle(self, open_):
+        self._cfg_open = open_
+        self._balance_right_panel()
+
+    def _balance_right_panel(self):
+        rp = self.right_panel
+        p, c = self.plan_section.open, self._cfg_open
+        rp.grid_rowconfigure(0, weight=3 if p else 0, minsize=0 if p else 48)
+        rp.grid_rowconfigure(1, weight=(2 if c else 0) if p else (1 if c else 0),
+                             minsize=250 if c else 48)
+        self.run_settings_card.grid_configure(sticky="nsew" if c else "new")
 
     def _on_hints_edit(self):
         """Hints stay editable during a run; the Planner sees the latest text at its next review."""
@@ -1223,6 +1276,7 @@ class AgentGUI(ctk.CTk):
         except Exception:
             pass
         self._refresh_header()
+        self._refresh_run_models()
         self.after(1500, self.update_hardware_telemetry)
 
     # Hardware telemetry functions moved to telemetry.py
