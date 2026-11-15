@@ -1046,7 +1046,8 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
         while True:
             if ui._stop_requested:
                 raise RunStopped("stopped by user")
-            enforce_limits(ui, st)
+            enforce_limits(ui, st, only=("max_planner_calls", "max_runtime_min",
+                                         "max_consecutive_failures"))
 
             step = plan.next_runnable()
             if step is None:
@@ -1080,6 +1081,7 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
                     raise RunStopped("no runnable step and the Planner did not unblock the plan")
                 continue
 
+            enforce_limits(ui, st, only=("max_steps",))     # only when a step is about to start
             st.steps_started += 1
             res = _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model)
             last = {"step": f"{step.id} {step.title}", "status": res["status"]

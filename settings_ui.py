@@ -13,6 +13,12 @@ import theme as T
 from providers import ProviderError
 
 
+SAFETY_FIELDS = [("max_steps", "Max steps total"),
+                 ("max_planner_calls", "Max Planner calls"),
+                 ("max_runtime_min", "Max runtime (minutes)"),
+                 ("max_consecutive_failures", "Max consecutive failures (steps)")]
+
+
 def _bg(widget, work, done):
     """Run work() off the UI thread, then done(result, error) on it."""
     def run():
@@ -297,11 +303,54 @@ class SettingsWindow(ctk.CTkToplevel):
                                "and at milestones (build passes, browser check passes).",
                      text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=620,
                      justify="left").pack(anchor="w", padx=12, pady=2)
+        # Safety limits: the only ceilings on a run. When one is hit the run pauses and asks.
+        ctk.CTkLabel(gen, text="Safety limits", text_color=T.TEXT,
+                     font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=12, pady=(20, 0))
+        ctk.CTkLabel(gen, text="When a limit is reached the run pauses and asks Continue / Stop. "
+                               "The plan is never silently cut short.",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=620,
+                     justify="left").pack(anchor="w", padx=12, pady=(0, 6))
+        grid = ctk.CTkFrame(gen, fg_color="transparent")
+        grid.pack(anchor="w", padx=12)
+        self.safety_entries = {}
+        for i, (key, label) in enumerate(SAFETY_FIELDS):
+            ctk.CTkLabel(grid, text=label, text_color=T.TEXT_SEC, anchor="w", width=240
+                         ).grid(row=i, column=0, sticky="w", pady=2)
+            e = ctk.CTkEntry(grid, width=80, fg_color=T.BG_ELEV_2)
+            e.insert(0, f"{self.S.safety()[key]:g}")
+            e.grid(row=i, column=1, padx=8, pady=2)
+            e.bind("<FocusOut>", lambda ev, k=key: self._save_safety(k))
+            e.bind("<Return>", lambda ev, k=key: self._save_safety(k))
+            self.safety_entries[key] = e
+        ctk.CTkButton(grid, text="Reset to defaults", width=130, height=26, fg_color=T.BG_ELEV_2,
+                      hover_color=T.BG_HOVER, command=self._reset_safety
+                      ).grid(row=len(SAFETY_FIELDS), column=0, sticky="w", pady=(8, 0))
         row = ctk.CTkFrame(gen, fg_color="transparent")
         row.pack(anchor="w", padx=12, pady=18)
         ctk.CTkButton(row, text="Export settings (no keys)", command=self._export).pack(side="left")
         ctk.CTkButton(row, text="Import settings", fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
                       command=self._import).pack(side="left", padx=8)
+
+    def _save_safety(self, key):
+        e = self.safety_entries[key]
+        try:
+            v = float(e.get().strip())
+            if v <= 0:
+                raise ValueError
+            v = int(v) if v == int(v) else v
+            self.S.data["safety"][key] = v
+            self.S.save()
+        except ValueError:
+            pass                                   # keep the previous value
+        e.delete(0, "end")
+        e.insert(0, f"{self.S.safety()[key]:g}")
+
+    def _reset_safety(self):
+        self.S.data["safety"] = dict(settings.DEFAULT_SAFETY)
+        self.S.save()
+        for key, e in self.safety_entries.items():
+            e.delete(0, "end")
+            e.insert(0, f"{self.S.safety()[key]:g}")
 
     def _save_replan_n(self):
         try:
