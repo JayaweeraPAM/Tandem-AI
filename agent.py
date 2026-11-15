@@ -29,7 +29,8 @@ from telemetry import cpu_power_estimate, gpu_stats
 import llm
 import settings as _settings
 from role_panel import RolePanel
-from agent_core import start_agent_thread, start_planning_thread, brief_summary
+from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
+                        _fallback_plan)
 from ai_output import StepFeed
 import design_intel
 from tools import parse_tool_call
@@ -1294,9 +1295,13 @@ class AgentGUI(ctk.CTk):
                       context_hints, brief)
 
     def _show_plan_modal(self, plan: List[str], goal: str, max_steps: int, goal_type: str,
-                         context_hints: str = "", brief: dict = None):
+                         context_hints: str = "", brief: dict = None, generic: bool = False):
         brief = brief or {}
-        self.ai_feed.set_result(True, f"Plan ready · {len(plan)} steps")
+        if generic:
+            self.ai_feed.set_result(False, f"GENERIC built-in plan · {len(plan)} steps "
+                                           "(Planner unavailable)")
+        else:
+            self.ai_feed.set_result(True, f"Plan ready · {len(plan)} steps")
         self._log_ai_role_step_impl(
             "plan", "Generate implementation plan",
             brief_summary(brief) or "\n".join(plan),
@@ -1316,7 +1321,8 @@ class AgentGUI(ctk.CTk):
         head.grid(row=0, column=0, sticky="ew", padx=24, pady=(22, 6))
         head.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(head, text="Execution plan", anchor="w", text_color=T.TEXT,
+        ctk.CTkLabel(head, text="Generic built-in plan" if generic else "Execution plan",
+                     anchor="w", text_color=T.ORANGE if generic else T.TEXT,
                      font=ctk.CTkFont(family=T.ui_family(), size=19, weight="bold")
                      ).grid(row=0, column=0, sticky="w")
         accent = T.TOOL_STYLE.get("plan", (T.YELLOW,))[0]
@@ -1325,6 +1331,12 @@ class AgentGUI(ctk.CTk):
                      font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")
                      ).grid(row=0, column=1, sticky="e")
 
+        if generic:
+            ctk.CTkLabel(head, text="\u26a0 GENERIC plan - the Planner failed, so this is NOT "
+                                     "tailored to your goal. Review it carefully before approving.",
+                         anchor="w", justify="left", wraplength=540, text_color=T.ORANGE,
+                         font=ctk.CTkFont(size=12, weight="bold")
+                         ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         goal_text = goal if len(goal) <= 240 else goal[:240] + "…"
         ctk.CTkLabel(modal, text=goal_text, anchor="w", justify="left",
                      wraplength=540, text_color=T.TEXT_SEC,
@@ -1406,11 +1418,13 @@ class AgentGUI(ctk.CTk):
 
         self._hide_scrollbar_if_fits(body)
 
-        modal.bind("<Return>", lambda e: approve.invoke())
+        if not generic:                    # a generic plan is never one Enter away from running
+            modal.bind("<Return>", lambda e: approve.invoke())
         modal.bind("<Escape>", lambda e: self._cancel_plan(modal))
         modal.protocol("WM_DELETE_WINDOW", lambda: self._cancel_plan(modal))
         modal.after(60, modal.grab_set)   # grab fails while the window is still mapping
-        modal.after(80, approve.focus_set)
+        if not generic:
+            modal.after(80, approve.focus_set)
 
     @staticmethod
     def _hide_scrollbar_if_fits(frame):
@@ -1463,6 +1477,124 @@ class AgentGUI(ctk.CTk):
             self.log_terminal(f"⚠️  Diff error: {e}", tag="error")
 
     # Browser actions moved to browser.py
+    # ── Planner failure: never silently replaced by a default plan ────────
+    def show_planner_failure(self, data, reason, goal, max_steps, goal_type, context_hints):
+        self._ui_call(self._planner_failure_impl, data, reason, goal, max_steps,
+                      goal_type, context_hints)
+
+    def _planner_failure_impl(self, data, reason, goal, max_steps, goal_type, context_hints):
+        card = data.get("error_card")
+        if not card:
+            r = llm.resolve_role("planner")
+            card = {"role": "planner", "provider": r["provider"], "model": r["model"],
+                    "kind": "no_plan" if "no usable plan" in reason else "error",
+                    "status": None, "attempts": 0, "tried": [],
+                    "message": reason or data.get("error", "unknown error"),
+                    "hint": "Retry, switch the Planner provider, or use the generic built-in plan."}
+        self._show_llm_error_impl(card)
+        self._log_ai_status_impl("Planner failed", "no plan was generated")
+        self.log_terminal(f"Planner failed: {card['message']}", tag="error")
+
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Planner failed")
+        dlg.configure(fg_color=T.BG_APP)
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        self._centre_on_parent(dlg, 560, 470)
+        dlg.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(dlg, text="\u25b2  The Planner could not produce a plan", anchor="w",
+                     text_color=T.RED, font=ctk.CTkFont(size=17, weight="bold")
+                     ).grid(row=0, column=0, sticky="ew", padx=22, pady=(20, 8))
+        status = f"HTTP {card['status']}" if card.get("status") else "-"
+        info = (f"Provider : {card['provider']}\nModel    : {card['model'] or '(none)'}\n"
+                f"Status   : {status}   ({card['kind']})")
+        ctk.CTkLabel(dlg, text=info, anchor="w", justify="left", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=T.mono_family(), size=12)
+                     ).grid(row=1, column=0, sticky="ew", padx=22)
+        ctk.CTkLabel(dlg, text=_redact.redact(card["message"]), anchor="w", justify="left",
+                     wraplength=510, text_color=T.TEXT_SEC, font=ctk.CTkFont(size=12)
+                     ).grid(row=2, column=0, sticky="ew", padx=22, pady=(8, 2))
+        ctk.CTkLabel(dlg, text=card["hint"], anchor="w", justify="left", wraplength=510,
+                     text_color=T.ORANGE, font=ctk.CTkFont(size=12)
+                     ).grid(row=3, column=0, sticky="ew", padx=22, pady=(2, 10))
+
+        switch = ctk.CTkFrame(dlg, fg_color=T.BG_ELEV, corner_radius=10)
+        cfgs = llm.configs()
+        names = {c.name: pid for pid, c in cfgs.items() if c.enabled}
+        prov_var = ctk.StringVar(value=cfgs[card["provider"]].name
+                                 if card["provider"] in cfgs else next(iter(names), ""))
+        ctk.CTkOptionMenu(switch, variable=prov_var, values=list(names) or [""],
+                          width=200, height=28).grid(row=0, column=0, padx=10, pady=10)
+        model_box = ctk.CTkComboBox(switch, values=[""], width=220, height=28)
+        model_box.grid(row=0, column=1, padx=4)
+        model_box.set(card["model"] or "")
+
+        def on_prov(*_):
+            pid = names.get(prov_var.get(), "")
+            models = llm.models_for(pid)
+            model_box.configure(values=models or [""])
+            if models and model_box.get() not in models:
+                model_box.set(models[0])
+        prov_var.trace_add("write", on_prov)
+        on_prov()
+
+        def close():
+            if dlg.winfo_exists():
+                dlg.destroy()
+
+        def retry():
+            close()
+            self.log_terminal("Retrying the Planner...")
+            self._log_ai_status_impl("Planning", "retrying the Planner")
+            start_planning_thread(self, goal, max_steps, goal_type, context_hints)
+
+        def apply_switch():
+            pid, model = names.get(prov_var.get(), ""), model_box.get().strip()
+            if not pid or not model:
+                return
+            _settings.get().set_role("planner", provider=pid, model=model, use_planner=False)
+            self.role_panel.refresh()
+            self.log_terminal(f"Planner switched to {cfgs[pid].name} / {model}")
+            retry()
+
+        ctk.CTkButton(switch, text="Apply & retry", width=100, height=28,
+                      command=apply_switch).grid(row=0, column=2, padx=10)
+
+        def toggle_switch():
+            if switch.winfo_ismapped():
+                switch.grid_remove()
+            else:
+                switch.grid(row=4, column=0, sticky="ew", padx=22, pady=(0, 8))
+
+        def use_generic():
+            close()
+            plan = _fallback_plan(goal, goal_type, context_hints)
+            self.log_terminal("Using the built-in GENERIC plan (Planner unavailable). "
+                              "It is not tailored to your goal.", tag="error")
+            self._show_plan_modal(plan, goal, max_steps, goal_type, context_hints, {},
+                                  generic=True)
+
+        def cancel():
+            close()
+            self._log_ai_status_impl("Stopped", "run cancelled after Planner failure")
+            self.set_running(False)
+
+        foot = ctk.CTkFrame(dlg, fg_color="transparent")
+        foot.grid(row=5, column=0, sticky="ew", padx=22, pady=(6, 18))
+        ctk.CTkButton(foot, text="Retry", width=90, height=34, command=retry
+                      ).pack(side="left")
+        ctk.CTkButton(foot, text="Switch planner provider", width=170, height=34,
+                      fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER, command=toggle_switch
+                      ).pack(side="left", padx=8)
+        ctk.CTkButton(foot, text="Use built-in plan (generic)", width=190, height=34,
+                      fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER, text_color=T.ORANGE,
+                      command=use_generic).pack(side="left")
+        ctk.CTkButton(dlg, text="Cancel run", width=90, height=28, fg_color="transparent",
+                      hover_color=T.BG_HOVER, text_color=T.TEXT_TERT, command=cancel
+                      ).grid(row=6, column=0, pady=(0, 14))
+        dlg.protocol("WM_DELETE_WINDOW", cancel)
+        dlg.after(80, lambda: dlg.winfo_exists() and dlg.grab_set())
+
     def show_llm_error(self, data: dict):
         """Final provider failure (after retries/fallback): one clear error card."""
         card = data.get("error_card")

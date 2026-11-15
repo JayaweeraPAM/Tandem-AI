@@ -171,6 +171,9 @@ def call_role(role: str, prompt: str, notify=None, stop=None) -> dict:
 
 
 def _hint(e: ProviderError) -> str:
+    if e.status == 402:
+        return ("402 = usage limit or billing required; pick another provider in "
+                "Settings or enable a fallback.")
     return {"auth": "Check the API key in Settings (gear icon) and test the connection.",
             "rate_limit": "Rate limited - wait a bit, lower the request rate, or set a fallback provider.",
             "server": "The provider is having problems - retry later or set a fallback provider.",

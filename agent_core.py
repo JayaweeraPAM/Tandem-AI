@@ -436,6 +436,16 @@ def _parse_steps(text: str, limit: int = 12) -> List[str]:
     return steps
 
 
+class PlannerFailed(Exception):
+    """The Planner call failed or produced nothing usable. Never papered over with
+    a default plan: the UI must show the failure and let the user decide."""
+
+    def __init__(self, data: dict = None, reason: str = ""):
+        super().__init__(reason or (data or {}).get("error", "planner failed"))
+        self.data = data or {}
+        self.reason = reason
+
+
 DEFAULT_PLANS = {
     "Web Design": [
         "1. Decide the stack (static HTML, or Vite + React for a component app).",
@@ -451,7 +461,7 @@ DEFAULT_PLANS = {
 }
 
 
-def _fallback_plan(goal: str, goal_type: str) -> List[str]:
+def _fallback_plan(goal: str, goal_type: str, context_hints: str = "") -> List[str]:
     if goal_type in DEFAULT_PLANS:
         return list(DEFAULT_PLANS[goal_type])
     return [
@@ -528,10 +538,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     data = call_role("planner", prompt, notify=ui_delegate.log_terminal,
                      stop=lambda: ui_delegate._stop_requested)
     if "error" in data:
-        ui_delegate.show_llm_error(data)
-        ui_delegate.log_terminal(
-            f"Brainstorming failed ({data['error']}) - using the default plan.", tag="error")
-        return _fallback_plan(goal, goal_type), {}
+        raise PlannerFailed(data)
 
     ui_delegate._increment_tokens(data.get("eval_count", 0) or 0)
     text = (data.get("response") or "").strip()
@@ -545,10 +552,8 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     brief = {k: v for k, v in sections.items() if k in BRIEF_SECTIONS and v}
 
     if len(steps) < 2:
-        ui_delegate.log_terminal(
-            "Brainstorming model returned no usable plan - using the default plan.",
-            tag="error")
-        return _fallback_plan(goal, goal_type), brief
+        raise PlannerFailed({}, "The Planner returned no usable plan "
+                                "(fewer than 2 steps could be read from its reply).")
     return steps, brief
 
 
@@ -881,9 +886,14 @@ def start_planning_thread(ui_delegate, goal: str, max_steps: int, goal_type: str
         try:
             plan, brief = generate_plan(ui_delegate, goal, goal_type, context_hints,
                                         model, max_steps)
+        except PlannerFailed as e:
+            ui_delegate.show_planner_failure(e.data, e.reason, goal, max_steps,
+                                             goal_type, context_hints)
+            return
         except Exception as e:
-            ui_delegate.log_terminal(f"Brainstorming error: {e}", tag="error")
-            plan = _fallback_plan(goal, goal_type)
+            ui_delegate.show_planner_failure({}, f"Unexpected Planner error: {e}", goal,
+                                             max_steps, goal_type, context_hints)
+            return
         ui_delegate.plan_brief = brief
         ui_delegate.show_plan(plan, goal, max_steps, goal_type, context_hints, brief)
 
