@@ -25,12 +25,12 @@ from config import (MEMORY_ROOT, BRAINSTORMING_MODEL_NAME,
                     CODING_MODEL_NAME, WORKSPACE_ROOT, UIUX_SKILL_DIR)
 from utils import strip_ansi
 from memory import load_memory, save_memory, memory_file
-from telemetry import cpu_power_estimate, gpu_stats
+from telemetry import cpu_power_estimate, gpu_stats, gpu_snapshot, cpu_temperature
 import llm
 import settings as _settings
 from role_panel import RolePanel
 from plan_panel import PlanSection
-from ui_kit import Badge
+from ui_kit import Badge, Collapsible, Sparkline, fmt_duration
 from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
                         fallback_plan)
 from ai_output import StepFeed
@@ -177,13 +177,13 @@ class AgentGUI(ctk.CTk):
         self._refresh_header()
 
     def agents_online(self):
-        """Roles whose provider is enabled and not known to be failing."""
+        """Agents whose provider is enabled and passed its last connection check."""
         cfgs = llm.configs()
         n = 0
         for role in _settings.ROLES:
             pid = llm.resolve_role(role)["provider"]
             c = cfgs.get(pid)
-            if c and c.enabled and llm.status.get(pid, ("ok",))[0] != "fail":
+            if c and c.enabled and llm.status.get(pid, ("",))[0] == "ok":
                 n += 1
         return n
 
@@ -220,9 +220,8 @@ class AgentGUI(ctk.CTk):
         
         # ── Model configuration ──────────────────────────────────────────
         # Two independent roles: one model does the thinking, one does the work.
-        ctk.CTkLabel(sb, text="MODEL ROLES",
-                     font=ctk.CTkFont(size=10, weight="bold"),
-                     text_color="#6e7681").pack(anchor="w", padx=14, pady=(8, 2))
+        ctk.CTkLabel(sb, text="AGENTS", font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold"),
+                     text_color=T.TEXT_TERT).pack(anchor="w", padx=16, pady=(14, 2))
 
         self.role_panel = RolePanel(sb, on_warn=self._check_vram)
         self.role_panel.pack(fill="x")
@@ -230,155 +229,129 @@ class AgentGUI(ctk.CTk):
                                           font=ctk.CTkFont(size=10), text_color="#FF9F0A")
         self.vram_warn_lbl.pack(anchor="w", padx=14, pady=(2, 0))
 
-        self.workspace_lbl = ctk.CTkLabel(sb,
-                     text=f"📁 {os.path.basename(self.current_workspace_path)}",
-                     font=ctk.CTkFont(size=12, weight="bold"), text_color="#3498db")
-        self.workspace_lbl.pack(anchor="w", padx=14, pady=(6, 2))
+        # Run control, always one click away
+        self.stop_btn = ctk.CTkButton(sb, text="\u25a0  Stop agent", height=32,
+                                      fg_color=T.BG_ELEV, hover_color="#3A1E22",
+                                      border_width=1, border_color=T.BORDER_ERR, text_color=T.RED,
+                                      font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"),
+                                      corner_radius=10, command=self.request_stop)
+        self.stop_btn.pack(fill="x", padx=14, pady=(8, 4))
 
-        self._sep(sb)
+        # ── System performance ───────────────────────────────────────────
+        perf = Collapsible(sb, "System performance", key="perf")
+        perf.pack(fill="x", padx=12, pady=(10, 2))
+        grid = ctk.CTkFrame(perf.body, fg_color="transparent")
+        grid.pack(fill="x", pady=(4, 0))
+        grid.grid_columnconfigure((0, 1), weight=1, uniform="m")
+        self.metrics = {}
+        for i, (key, title, colour) in enumerate((("cpu", "CPU", T.PLANNER), ("gpu", "GPU", T.CODER),
+                                                  ("vram", "VRAM", T.ORANGE), ("ram", "RAM", T.REVIEWER))):
+            card = ctk.CTkFrame(grid, fg_color=T.BG_ELEV, corner_radius=10, border_width=1,
+                                border_color=T.BORDER)
+            card.grid(row=i // 2, column=i % 2, sticky="ew", padx=3, pady=3)
+            top = ctk.CTkFrame(card, fg_color="transparent")
+            top.pack(fill="x", padx=8, pady=(6, 0))
+            ctk.CTkLabel(top, text=title, text_color=T.TEXT_TERT,
+                         font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold")).pack(side="left")
+            val = ctk.CTkLabel(top, text="0%", text_color=T.TEXT,
+                               font=ctk.CTkFont(family=T.mono_family(), size=12, weight="bold"))
+            val.pack(side="right")
+            bar = ctk.CTkProgressBar(card, height=4, progress_color=colour, fg_color=T.BG_ELEV_2)
+            bar.set(0)
+            bar.pack(fill="x", padx=8, pady=(4, 2))
+            spark = Sparkline(card, colour=colour, height=24, fixed_max=100)
+            spark.pack(fill="x", padx=8, pady=(0, 7))
+            self.metrics[key] = {"val": val, "bar": bar, "spark": spark, "colour": colour}
+        pw = ctk.CTkFrame(perf.body, fg_color=T.BG_ELEV, corner_radius=10, border_width=1,
+                          border_color=T.BORDER)
+        pw.pack(fill="x", padx=3, pady=(3, 4))
+        row = ctk.CTkFrame(pw, fg_color="transparent")
+        row.pack(fill="x", padx=8, pady=(6, 0))
+        row.grid_columnconfigure((0, 1, 2), weight=1)
+        self.temp_gpu_lbl = ctk.CTkLabel(row, text="GPU  --", text_color=T.TEXT_SEC, anchor="w",
+                                         font=ctk.CTkFont(family=T.mono_family(), size=11))
+        self.temp_gpu_lbl.grid(row=0, column=0, sticky="w")
+        self.temp_cpu_lbl = ctk.CTkLabel(row, text="CPU  --", text_color=T.TEXT_SEC, anchor="w",
+                                         font=ctk.CTkFont(family=T.mono_family(), size=11))
+        self.temp_cpu_lbl.grid(row=0, column=1, sticky="w")
+        self.power_lbl = ctk.CTkLabel(row, text="0.0 W", text_color=T.ORANGE, anchor="e",
+                                      font=ctk.CTkFont(family=T.mono_family(), size=12, weight="bold"))
+        self.power_lbl.grid(row=0, column=2, sticky="e")
+        ctk.CTkLabel(pw, text="TEMPERATURE \u00b7 POWER", text_color=T.TEXT_TERT, anchor="w",
+                     font=ctk.CTkFont(family=T.ui_family(), size=9, weight="bold")
+                     ).pack(fill="x", padx=8)
+        self.power_spark = Sparkline(pw, colour=T.ORANGE, height=26)
+        self.power_spark.pack(fill="x", padx=8, pady=(2, 7))
 
-        # ── Telemetry (Moved above Workspace Files) ──────────────────────
-        tel = ctk.CTkFrame(sb, fg_color="#16161a", corner_radius=12)
-        tel.pack(fill="x", padx=14, pady=4)
-
-        ctk.CTkLabel(tel, text="SYSTEM PERFORMANCE",
-                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").pack(anchor="w", padx=10, pady=(8, 4))
-
-        mono = ctk.CTkFont(family="Courier New", size=11)
-
-        self.cpu_lbl = ctk.CTkLabel(tel, text="CPU    :   0 %", font=mono, text_color="#c9d1d9")
-        self.cpu_lbl.pack(anchor="w", padx=10, pady=1)
-        self.cpu_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#3498db")
-        self.cpu_bar.set(0); self.cpu_bar.pack(fill="x", padx=10, pady=(0, 4))
-
-        self.gpu_lbl = ctk.CTkLabel(tel, text="GPU    :   0 %", font=mono, text_color="#c9d1d9")
-        self.gpu_lbl.pack(anchor="w", padx=10, pady=1)
-        self.gpu_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#9b59b6")
-        self.gpu_bar.set(0); self.gpu_bar.pack(fill="x", padx=10, pady=(0, 4))
-
-        self.vram_lbl = ctk.CTkLabel(tel, text="VRAM   :  0/0 MB", font=mono, text_color="#c9d1d9")
-        self.vram_lbl.pack(anchor="w", padx=10, pady=1)
-        self.vram_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#e74c3c")
-        self.vram_bar.set(0); self.vram_bar.pack(fill="x", padx=10, pady=(0, 4))
-
-        self.ram_lbl = ctk.CTkLabel(tel, text="RAM    :   0 %", font=mono, text_color="#c9d1d9")
-        self.ram_lbl.pack(anchor="w", padx=10, pady=1)
-        self.ram_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#2ecc71")
-        self.ram_bar.set(0); self.ram_bar.pack(fill="x", padx=10, pady=(0, 4))
-
-        ctk.CTkFrame(tel, height=1, fg_color="#2b2b2b").pack(fill="x", padx=10, pady=2)
-
-        # Power sparkline (compact)
-        self.power_canvas = ctk.CTkCanvas(tel, height=36, bg="#0d1117", highlightthickness=0)
-        self.power_canvas.pack(fill="x", padx=10, pady=(2, 2))
-
-        self.power_lbl = ctk.CTkLabel(tel, text="Total Power:  0.0 W",
-                     font=ctk.CTkFont(family="Courier New", size=11, weight="bold"),
-                     text_color="#f39c12")
-        self.power_lbl.pack(anchor="w", padx=10, pady=(2, 8))
-
-        self._sep(sb)
-
-        # ── Stop Agent Button (Moved prominent & above files) ────────────
-        self.stop_btn = ctk.CTkButton(sb, text="⏹ STOP AGENT",
-                      fg_color="#3d1a1a", hover_color="#5a2424",
-                      border_width=1, border_color="#7f1d1d",
-                      text_color="#f87171",
-                      font=ctk.CTkFont(size=11, weight="bold"),
-                      corner_radius=10,
-                      command=self.request_stop)
-        self.stop_btn.pack(fill="x", padx=14, pady=4)
-
-        self._sep(sb)
-
-        # ── Workspace files (Repositioned below Stop button) ────────────────
-        ctk.CTkLabel(sb, text="WORKSPACE FILES",
-                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").pack(anchor="w", padx=14, pady=(4, 2))
-
-        self.file_tree = ctk.CTkScrollableFrame(sb, height=350, fg_color="#16161a", corner_radius=12,
+        # ── Workspace files ───────────────────────────────────────────────
+        def files_tools(parent):
+            f = ctk.CTkFrame(parent, fg_color="transparent")
+            for text, cmd in (("\u21bb", self.refresh_file_tree), ("\U0001F4C1", self.browse_workspace_folder)):
+                ctk.CTkButton(f, text=text, width=26, height=22, corner_radius=6, fg_color="transparent",
+                              hover_color=T.BG_HOVER, text_color=T.TEXT_SEC, font=ctk.CTkFont(size=12),
+                              command=cmd).pack(side="left", padx=1)
+            return f
+        files = Collapsible(sb, "Workspace files", key="files", right=files_tools)
+        files.pack(fill="x", padx=12, pady=(10, 2))
+        self.workspace_lbl = ctk.CTkLabel(files.body, text=f"\u25a3 {os.path.basename(self.current_workspace_path)}",
+                                          anchor="w", text_color=T.BLUE,
+                                          font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"))
+        self.workspace_lbl.pack(fill="x", padx=4, pady=(4, 2))
+        self.file_tree = ctk.CTkScrollableFrame(files.body, height=240, fg_color=T.BG_ELEV, corner_radius=10,
+                                                border_width=1, border_color=T.BORDER,
                                                 scrollbar_button_color="#222230",
                                                 scrollbar_button_hover_color="#333340")
-        self.file_tree.pack(fill="x", padx=14, pady=2)
+        self.file_tree.pack(fill="x", padx=2, pady=2)
 
-        self._sep(sb)
-
-        # ── Memory panel (Relocated down) ────────────────────────────────────
-        ctk.CTkLabel(sb, text="FOLDER MEMORY",
-                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").pack(anchor="w", padx=14, pady=(4, 2))
-
-        mem_frame = ctk.CTkFrame(sb, fg_color="#16161a", corner_radius=12)
-        mem_frame.pack(fill="x", padx=14, pady=2)
-
-        self.mem_sessions_lbl = ctk.CTkLabel(mem_frame, text="Sessions : 0",
-                     font=ctk.CTkFont(family="Courier New", size=11), text_color="#58a6ff")
+        # ── Folder memory ─────────────────────────────────────────────────
+        memory = Collapsible(sb, "Folder memory", key="memory", open_default=False)
+        memory.pack(fill="x", padx=12, pady=(10, 2))
+        mem_frame = ctk.CTkFrame(memory.body, fg_color=T.BG_ELEV, corner_radius=10,
+                                 border_width=1, border_color=T.BORDER)
+        mem_frame.pack(fill="x", padx=2, pady=(4, 2))
+        mono = ctk.CTkFont(family=T.mono_family(), size=11)
+        self.mem_sessions_lbl = ctk.CTkLabel(mem_frame, text="Sessions : 0", font=mono, text_color=T.PLANNER)
         self.mem_sessions_lbl.pack(anchor="w", padx=10, pady=(7, 1))
-
-        self.mem_files_lbl = ctk.CTkLabel(mem_frame, text="Files logged: 0",
-                     font=ctk.CTkFont(family="Courier New", size=11), text_color="#58a6ff")
+        self.mem_files_lbl = ctk.CTkLabel(mem_frame, text="Files logged: 0", font=mono, text_color=T.PLANNER)
         self.mem_files_lbl.pack(anchor="w", padx=10, pady=1)
-
-        self.mem_facts_lbl = ctk.CTkLabel(mem_frame, text="Facts: 0",
-                     font=ctk.CTkFont(family="Courier New", size=11), text_color="#3fb950")
+        self.mem_facts_lbl = ctk.CTkLabel(mem_frame, text="Facts: 0", font=mono, text_color=T.REVIEWER)
         self.mem_facts_lbl.pack(anchor="w", padx=10, pady=(1, 2))
-
-        self.mem_last_lbl = ctk.CTkLabel(mem_frame, text="Last goal: —",
-                     font=ctk.CTkFont(size=10), text_color="#6e7681", wraplength=230, justify="left")
+        self.mem_last_lbl = ctk.CTkLabel(mem_frame, text="Last goal: \u2014", font=ctk.CTkFont(size=10),
+                                         text_color=T.TEXT_TERT, wraplength=240, justify="left")
         self.mem_last_lbl.pack(anchor="w", padx=10, pady=(2, 6))
-
-        # Memory facts inline list
         self.facts_container = ctk.CTkFrame(mem_frame, fg_color="transparent")
         self.facts_container.pack(fill="x", padx=6, pady=(0, 6))
         self._refresh_facts_ui()
 
-        # Memory action buttons
-        btn_row = ctk.CTkFrame(sb, fg_color="transparent")
-        btn_row.pack(fill="x", padx=14, pady=4)
+        btn_row = ctk.CTkFrame(memory.body, fg_color="transparent")
+        btn_row.pack(fill="x", padx=2, pady=4)
         btn_row.grid_columnconfigure((0, 1), weight=1)
-
-        ctk.CTkButton(btn_row, text="🗑 Clear Memory", height=28,
-                      fg_color="#3d1a1a", hover_color="#5a2424",
-                      border_width=1, border_color="#7f1d1d",
+        ctk.CTkButton(btn_row, text="Clear memory", height=28, fg_color=T.BG_ELEV, hover_color="#3A1E22",
+                      border_width=1, border_color=T.BORDER_ERR, text_color=T.RED,
                       font=ctk.CTkFont(size=11), corner_radius=8,
                       command=self.clear_folder_memory).grid(row=0, column=0, padx=(0, 3), sticky="ew")
-
-        ctk.CTkButton(btn_row, text="📋 View Sessions", height=28,
-                      fg_color="#1f2937", hover_color="#2d3a4a",
-                      border_width=1, border_color="#374151",
+        ctk.CTkButton(btn_row, text="View sessions", height=28, fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                      border_width=1, border_color=T.BORDER, text_color=T.TEXT_SEC,
                       font=ctk.CTkFont(size=11), corner_radius=8,
                       command=self.view_memory_sessions).grid(row=0, column=1, padx=(3, 0), sticky="ew")
-
-        # Fact entry
-        fact_row = ctk.CTkFrame(sb, fg_color="transparent")
-        fact_row.pack(fill="x", padx=14, pady=(2, 4))
+        fact_row = ctk.CTkFrame(memory.body, fg_color="transparent")
+        fact_row.pack(fill="x", padx=2, pady=(2, 4))
         fact_row.grid_columnconfigure(0, weight=1)
-
-        self.fact_entry = ctk.CTkEntry(fact_row, placeholder_text="Add a memory fact…",
-                                       height=28, font=ctk.CTkFont(size=11), corner_radius=8)
+        self.fact_entry = ctk.CTkEntry(fact_row, placeholder_text="Add a memory fact\u2026", height=28,
+                                       font=ctk.CTkFont(size=11), corner_radius=8,
+                                       fg_color=T.BG_ELEV_2, border_color=T.BORDER)
         self.fact_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4))
         self.fact_entry.bind("<Return>", lambda e: self.add_fact())
+        ctk.CTkButton(fact_row, text="Add", width=40, height=28, font=ctk.CTkFont(size=11),
+                      corner_radius=8, command=self.add_fact).grid(row=0, column=1)
 
-        ctk.CTkButton(fact_row, text="Add", width=40, height=28,
-                      font=ctk.CTkFont(size=11), corner_radius=8,
-                      command=self.add_fact).grid(row=0, column=1)
-
-        self._sep(sb)
-
-        # ── Active tool indicator ────────────────────────────────────────
-        self.active_tool_lbl = ctk.CTkLabel(sb, text="",
-                     font=ctk.CTkFont(size=11), text_color="#ffb86c")
-        self.active_tool_lbl.pack(anchor="w", padx=14, pady=(2, 2))
-
-        # ── Utility buttons ──────────────────────────────────────────────
-        ctk.CTkButton(sb, text="📁 Browse Workspace Folder",
-                      fg_color="#1f1f1f", hover_color="#2d2d2d",
-                      border_width=1, border_color="#3a3a3a",
-                      font=ctk.CTkFont(size=11), corner_radius=10,
-                      command=self.browse_workspace_folder).pack(fill="x", padx=14, pady=2)
-
-        # Status indicator
-        self.status_lbl = ctk.CTkLabel(sb, text="● SYSTEM READY",
-                     text_color="#2ecc71", font=ctk.CTkFont(size=12, weight="bold"))
-        self.status_lbl.pack(anchor="w", padx=14, pady=(6, 14))
+        # ── Status ────────────────────────────────────────────────────────
+        self.active_tool_lbl = ctk.CTkLabel(sb, text="", anchor="w", font=ctk.CTkFont(size=11),
+                                            text_color=T.ORANGE)
+        self.active_tool_lbl.pack(fill="x", padx=16, pady=(8, 0))
+        self.status_lbl = ctk.CTkLabel(sb, text="\u25cf SYSTEM READY", anchor="w", text_color=T.GREEN,
+                                       font=ctk.CTkFont(size=11, weight="bold"))
+        self.status_lbl.pack(fill="x", padx=16, pady=(2, 14))
 
     def open_settings(self):
         """Settings window (providers, keys, models). Single instance."""
@@ -1066,6 +1039,9 @@ class AgentGUI(ctk.CTk):
         self.ai_status_lbl.configure(text=status,
                                      text_color=colours.get(status, T.TEXT_SEC))
         self.hdr_state.set_state(self._STATUS_TO_STATE.get(status, "idle"))
+        busy = {"Planning": "planner", "Running": "coder", "Preflight": "planner"}.get(status)
+        for role in _settings.ROLES:                      # presence badges in the sidebar cards
+            self.role_panel.set_activity(role, "busy" if role == busy else None)
         self.ai_meta_lbl.configure(text=meta)
 
     def _log_tool_call_impl(self, tool: str, detail: str):
@@ -1084,52 +1060,58 @@ class AgentGUI(ctk.CTk):
     #  FILE TREE
     # ══════════════════════════════════════════════════════════════════════
 
+    _FILE_COLOURS = {".html": T.ORANGE, ".htm": T.ORANGE, ".css": T.PLANNER, ".scss": T.PLANNER,
+                     ".js": T.YELLOW, ".jsx": T.YELLOW, ".ts": T.TEAL, ".tsx": T.TEAL, ".json": T.TEXT_SEC,
+                     ".md": T.TEXT, ".py": T.GREEN, ".svg": T.PINK, ".png": T.PINK, ".jpg": T.PINK}
+
     def _refresh_file_tree_impl(self):
         for child in self.file_tree.winfo_children():
             child.destroy()
-
         base = Path(self.current_workspace_path)
         if not base.exists():
-            ctk.CTkLabel(self.file_tree, text="  (folder not found)",
-                         text_color="#6e7681", font=ctk.CTkFont(size=11)).pack(anchor="w", padx=6, pady=4)
+            ctk.CTkLabel(self.file_tree, text="(folder not found)", text_color=T.TEXT_TERT,
+                         font=ctk.CTkFont(size=11)).pack(anchor="w", padx=8, pady=6)
             return
-
-        count = 0
-        max_items = 150  # limit to avoid huge trees
+        # files the agent wrote or changed in this run get an amber dot
+        touched = set((getattr(self, "written_files", None) or {}).keys()) | \
+            {os.path.basename(p) for p in getattr(self, "file_changes", {})}
+        count, max_items = 0, 150
+        font = ctk.CTkFont(family=T.ui_family(), size=12)
         for root, dirs, files in os.walk(base):
-            # skip hidden / node_modules / __pycache__ etc.
-            dirs[:] = [d for d in sorted(dirs) if not d.startswith('.') and d not in ('node_modules', '__pycache__', '.git', 'venv', '.venv')]
+            dirs[:] = [d for d in sorted(dirs) if not d.startswith(".") and d not in
+                       ("node_modules", "__pycache__", ".git", "venv", ".venv", "dist-ssr")]
             rel = os.path.relpath(root, base)
             depth = 0 if rel == "." else len(Path(rel).parts)
-            indent = "  " * depth
-
             if rel != ".":
-                folder_lbl = ctk.CTkLabel(self.file_tree,
-                    text=f"{indent}📁 {os.path.basename(root)}",
-                    text_color="#8be9fd", font=ctk.CTkFont(size=11), anchor="w")
-                folder_lbl.pack(anchor="w", padx=4, pady=1)
+                ctk.CTkLabel(self.file_tree, text=("   " * (depth - 1)) + "\u25be " + os.path.basename(root),
+                             text_color=T.TEXT_SEC, font=font, anchor="w").pack(fill="x", padx=6, pady=1)
                 count += 1
-
-            file_indent = "  " * (depth + 1)
             for fname in sorted(files):
                 if count >= max_items:
-                    ctk.CTkLabel(self.file_tree, text=f"  … and more",
-                                 text_color="#6e7681", font=ctk.CTkFont(size=10)).pack(anchor="w", padx=4)
+                    ctk.CTkLabel(self.file_tree, text="\u2026 and more", text_color=T.TEXT_TERT,
+                                 font=ctk.CTkFont(size=10)).pack(anchor="w", padx=8)
                     return
                 full_path = Path(root) / fname
-                lbl = ctk.CTkLabel(self.file_tree,
-                    text=f"{file_indent}📄 {fname}",
-                    text_color="#c9d1d9", font=ctk.CTkFont(size=11),
-                    anchor="w", cursor="hand2")
-                lbl.pack(anchor="w", padx=4, pady=1)
-                lbl.bind("<Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp))
-                lbl.bind("<Enter>", lambda e, w=lbl: w.configure(text_color="#58a6ff"))
-                lbl.bind("<Leave>", lambda e, w=lbl: w.configure(text_color="#c9d1d9"))
+                ext = os.path.splitext(fname)[1].lower()
+                row = ctk.CTkFrame(self.file_tree, fg_color="transparent", corner_radius=6, cursor="hand2")
+                row.pack(fill="x", padx=2, pady=0)
+                row.grid_columnconfigure(1, weight=1)
+                ctk.CTkLabel(row, text=("   " * depth) + "\u25a0", width=14 + 18 * depth, anchor="e",
+                             text_color=self._FILE_COLOURS.get(ext, T.TEXT_TERT),
+                             font=ctk.CTkFont(size=8)).grid(row=0, column=0, padx=(2, 4))
+                name = ctk.CTkLabel(row, text=fname, anchor="w", text_color=T.TEXT, font=font)
+                name.grid(row=0, column=1, sticky="ew")
+                if fname in touched:
+                    ctk.CTkLabel(row, text="\u25cf", width=14, text_color=T.ORANGE,
+                                 font=ctk.CTkFont(size=9)).grid(row=0, column=2, padx=(0, 6))
+                for w in (row, name):
+                    w.bind("<Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp))
+                    w.bind("<Enter>", lambda e, r=row: r.configure(fg_color=T.BG_HOVER))
+                    w.bind("<Leave>", lambda e, r=row: r.configure(fg_color="transparent"))
                 count += 1
-
         if count == 0:
-            ctk.CTkLabel(self.file_tree, text="  (empty workspace)",
-                         text_color="#6e7681", font=ctk.CTkFont(size=11)).pack(anchor="w", padx=6, pady=4)
+            ctk.CTkLabel(self.file_tree, text="(empty workspace)", text_color=T.TEXT_TERT,
+                         font=ctk.CTkFont(size=11)).pack(anchor="w", padx=8, pady=6)
 
     def open_file_in_editor(self, path: Path):
         try:
@@ -1200,58 +1182,39 @@ class AgentGUI(ctk.CTk):
     #  TELEMETRY
     # ══════════════════════════════════════════════════════════════════════
 
+    def _set_metric(self, key, text, pct):
+        m = self.metrics[key]
+        pct = max(0.0, min(100.0, float(pct)))
+        colour = T.RED if pct >= 90 else (T.ORANGE if pct >= 75 else T.TEXT)
+        m["val"].configure(text=text, text_color=colour)
+        m["bar"].set(pct / 100)
+        m["spark"].push(pct)
+
     def update_hardware_telemetry(self):
         try:
             cpu_pw, cpu_pct = cpu_power_estimate()
-            self.cpu_lbl.configure(text=f"CPU    : {cpu_pct:>4.0f} %")
-            self.cpu_bar.set(cpu_pct / 100)
-
-            gpu_util, vram_used, vram_total, gpu_pw = gpu_stats()
-            self.gpu_lbl.configure(text=f"GPU    : {gpu_util:>4} %")
-            self.gpu_bar.set(gpu_util / 100)
-
-            if vram_total > 0:
-                self.vram_lbl.configure(text=f"VRAM   : {vram_used}/{vram_total} MB")
-                self.vram_bar.set(vram_used / vram_total)
-            else:
-                self.vram_lbl.configure(text="VRAM   :  N/A")
-                self.vram_bar.set(0)
-
+            g = gpu_snapshot()                      # one nvidia-smi call per tick
             ram = psutil.virtual_memory()
-            self.ram_lbl.configure(text=f"RAM    : {ram.percent:>4.0f} %")
-            self.ram_bar.set(ram.percent / 100)
-
-            total_pw = round(cpu_pw + gpu_pw, 1)
-            self.power_lbl.configure(text=f"Total Power: {total_pw:>5.1f} W")
+            self._set_metric("cpu", f"{cpu_pct:.0f}%", cpu_pct)
+            self._set_metric("gpu", f"{g['util']}%", g["util"])
+            if g["vram_total"] > 0:
+                self._set_metric("vram", f"{g['vram_used'] / 1024:.1f}/{g['vram_total'] / 1024:.0f}G",
+                                 100 * g["vram_used"] / g["vram_total"])
+            else:
+                self._set_metric("vram", "N/A", 0)
+            self._set_metric("ram", f"{ram.percent:.0f}%", ram.percent)
+            ct = cpu_temperature()
+            self.temp_gpu_lbl.configure(text=f"GPU {g['temp']}\u00b0C" if g["temp"] is not None else "GPU --")
+            self.temp_cpu_lbl.configure(text=f"CPU {ct}\u00b0C" if ct is not None else "CPU --")
+            total_pw = round(cpu_pw + g["power"], 1)
+            self.power_lbl.configure(text=f"{total_pw:.1f} W")
             self._power_history.append(total_pw)
-            if len(self._power_history) > 30:
-                self._power_history.pop(0)
-            self._draw_power_sparkline()
+            self._power_history = self._power_history[-30:]
+            self.power_spark.push(total_pw)
         except Exception:
             pass
         self._refresh_header()
         self.after(1500, self.update_hardware_telemetry)
-
-    def _draw_power_sparkline(self):
-        c = self.power_canvas
-        c.delete("all")
-        w = max(c.winfo_width(), 1)
-        h = max(c.winfo_height(), 1)
-        if len(self._power_history) < 2:
-            return
-        mx = max(self._power_history)
-        mn = min(self._power_history)
-        span = mx - mn if mx != mn else 1
-        n = len(self._power_history)
-        step = w / (n - 1)
-        pts = []
-        for i, val in enumerate(self._power_history):
-            x = i * step
-            y = h - 2 - ((val - mn) / span) * (h - 4)
-            pts.append((x, y))
-        for i in range(n - 1):
-            c.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1],
-                          fill="#ffb86c", width=2, smooth=True)
 
     # Hardware telemetry functions moved to telemetry.py
 
@@ -1319,7 +1282,7 @@ class AgentGUI(ctk.CTk):
         if not d:
             return
         self.current_workspace_path = d
-        self.workspace_lbl.configure(text=f"📁 {os.path.basename(d)}")
+        self.workspace_lbl.configure(text=f"▣ {os.path.basename(d)}")
         self.refresh_file_tree()
         self.log_terminal(f"\n📁 Workspace → {d}\n")
         self.refresh_memory_panel()
@@ -1828,6 +1791,7 @@ class AgentGUI(ctk.CTk):
             self._ui_call(self._show_llm_error_impl, card)
 
     def _show_llm_error_impl(self, c: dict):
+        self.role_panel.set_activity(c.get("role", ""), "error")
         lines = [f"Provider : {c['provider']}", f"Model    : {c['model'] or '(none)'}",
                  f"Error    : {c['kind']}" + (f" (HTTP {c['status']})" if c.get("status") else ""),
                  f"Attempts : {c['attempts']}" + (f"   tried: {', '.join(c['tried'])}"

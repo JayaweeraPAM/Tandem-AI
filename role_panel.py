@@ -9,6 +9,7 @@ import llm
 import settings
 import theme as T
 from settings import ROLES, ROLE_LABELS
+from ui_kit import Badge
 
 HINTS = {"planner": "cloud · thinking & planning", "coder": "local · writes code & runs tools",
          "reviewer": "optional · defaults to Planner"}
@@ -21,26 +22,47 @@ ADV = [("temperature", "Temperature", float), ("max_tokens", "Max tokens", int),
 
 class RoleRow(ctk.CTkFrame):
     def __init__(self, master, role, panel):
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=T.BG_ELEV, corner_radius=10,
+                         border_width=1, border_color=T.BORDER)
         self.role, self.panel, self.S = role, panel, settings.get()
-        head = ctk.CTkFrame(self, fg_color="transparent")
-        head.pack(fill="x", padx=14, pady=(6, 0))
-        ctk.CTkLabel(head, text=ROLE_LABELS[role], font=ctk.CTkFont(size=11, weight="bold"),
-                     text_color="#8b949e").pack(side="left")
-        self.dot = ctk.CTkLabel(head, text="●", width=16, font=ctk.CTkFont(size=13))
-        self.dot.pack(side="right")
-        ctk.CTkLabel(self, text=HINTS[role], font=ctk.CTkFont(size=10),
-                     text_color=T.TEXT_TERT).pack(anchor="w", padx=14)
+        self.activity = None            # None | "busy" | "error", set by the app while it runs
+        self._pid = ""
+        self.expanded = False
+        colour = T.AGENT_COLOR.get(role, T.BLUE)
+        self.accent = ctk.CTkFrame(self, width=3, corner_radius=2, fg_color=colour)
+        self.accent.place(x=0, rely=0.12, relheight=0.76)
 
+        head = ctk.CTkFrame(self, fg_color="transparent", cursor="hand2")
+        head.pack(fill="x", padx=(14, 10), pady=(9, 0))
+        self.name_lbl = ctk.CTkLabel(head, text=ROLE_LABELS[role].split(" /")[0], anchor="w",
+                                     font=ctk.CTkFont(family=T.ui_family(), size=13, weight="bold"),
+                                     text_color=colour)
+        self.name_lbl.pack(side="left")
+        self.chev = ctk.CTkLabel(head, text="\u25b8", text_color=T.TEXT_TERT, width=14,
+                                 font=ctk.CTkFont(size=11))
+        self.chev.pack(side="left", padx=(4, 0))
+        self.dot = Badge(head, "Idle", T.TEXT_TERT, dot=True, size=10)
+        self.dot.pack(side="right")
+        self.summary = ctk.CTkLabel(self, text="", anchor="w", justify="left",
+                                    text_color=T.TEXT_SEC, wraplength=235,
+                                    font=ctk.CTkFont(family=T.ui_family(), size=11), cursor="hand2")
+        self.summary.pack(fill="x", padx=(14, 10), pady=(2, 8))
+        for w in (head, self.name_lbl, self.chev, self.summary):
+            w.bind("<Button-1>", lambda e: self.toggle_config())
+
+        # model configuration: collapsed by default so the three agents stay compact
+        self.config = ctk.CTkFrame(self, fg_color="transparent")
+        ctk.CTkLabel(self.config, text=HINTS[role], font=ctk.CTkFont(size=10), anchor="w",
+                     text_color=T.TEXT_TERT).pack(anchor="w", padx=14)
         self.prov_var = ctk.StringVar()
         self.prov_menu = ctk.CTkOptionMenu(
-            self, variable=self.prov_var, values=[""], width=250, height=26,
+            self.config, variable=self.prov_var, values=[""], width=250, height=26,
             font=ctk.CTkFont(size=11), fg_color="#1f2937", button_color="#374151",
             button_hover_color="#4b5563", corner_radius=10, command=self._on_provider)
         self.prov_menu.pack(anchor="w", padx=14, pady=(2, 2))
         self.model_var = ctk.StringVar()
         self.model_box = ctk.CTkComboBox(
-            self, variable=self.model_var, values=[""], width=250, height=26,
+            self.config, variable=self.model_var, values=[""], width=250, height=26,
             font=ctk.CTkFont(size=11), fg_color="#1f2937", button_color="#374151",
             button_hover_color="#4b5563", border_color="#374151", corner_radius=10,
             command=lambda v: self._on_model())
@@ -48,12 +70,12 @@ class RoleRow(ctk.CTkFrame):
         self.model_box._entry.bind("<Return>", lambda e: self._on_model())
         self.model_box._entry.bind("<FocusOut>", lambda e: self._on_model())
 
-        self.adv_btn = ctk.CTkButton(self, text="▸ Advanced", anchor="w", height=20, width=250,
+        self.adv_btn = ctk.CTkButton(self.config, text="▸ Advanced", anchor="w", height=20, width=250,
                                      fg_color="transparent", hover_color="#1f2937",
                                      text_color="#6e7681", font=ctk.CTkFont(size=10),
                                      command=self._toggle_adv)
         self.adv_btn.pack(anchor="w", padx=10)
-        self.adv = ctk.CTkFrame(self, fg_color="#16161a", corner_radius=8)
+        self.adv = ctk.CTkFrame(self.config, fg_color="#16161a", corner_radius=8)
         self.adv_open = False
         self.entries = {}
         for i, (key, label, _) in enumerate(ADV):
@@ -111,7 +133,14 @@ class RoleRow(ctk.CTkFrame):
                 models = [r["model"]] + models
             self.model_box.configure(values=models or [""])
             self.model_var.set(r["model"])
-        self.dot.configure(text_color=llm.status_color(pid))
+        self._pid = pid
+        self._update_presence()
+        if self.role == "reviewer" and self.prov_var.get() == SAME_AS_PLANNER:
+            self.summary.configure(text="Same as Planner")
+        else:
+            prov = self.prov_var.get() or pid
+            model = self.model_var.get() or "no model"
+            self.summary.configure(text=f"{prov} \u00b7 {model}")
         for key, _, _ in ADV:
             v = r.get(key)
             self.entries[key].delete(0, "end")
@@ -166,6 +195,28 @@ class RoleRow(ctk.CTkFrame):
         self.S.set_role(self.role, **upd)
         self.panel.after_change(light=True)
 
+    def toggle_config(self):
+        self.expanded = not self.expanded
+        if self.expanded:
+            self.config.pack(fill="x", pady=(0, 8))
+        else:
+            self.config.pack_forget()
+        self.chev.configure(text="\u25be" if self.expanded else "\u25b8")
+
+    def set_activity(self, state):
+        """None | 'busy' | 'error': what the app is doing with this agent right now."""
+        self.activity = state
+        self._update_presence()
+
+    def _update_presence(self):
+        if self.activity in ("busy", "error"):
+            state = self.activity
+        else:
+            col = llm.status_color(self._pid) if self._pid else ""
+            state = {T.GREEN: "online", "#30D158": "online", T.RED: "error",
+                     "#FF453A": "error"}.get(col, "idle")
+        self.dot.set_state(state)
+
     def _toggle_adv(self):
         self.adv_open = not self.adv_open
         if self.adv_open:
@@ -181,11 +232,15 @@ class RolePanel(ctk.CTkFrame):
         self.on_warn = on_warn           # callable(str) for non-blocking notices
         self.rows = {r: RoleRow(self, r, self) for r in ROLES}
         for row in self.rows.values():
-            row.pack(fill="x")
+            row.pack(fill="x", padx=12, pady=4)
 
     def refresh(self):
         for row in self.rows.values():
             row.refresh()
+
+    def set_activity(self, role, state):
+        if role in self.rows:
+            self.rows[role].set_activity(state)
 
     def after_change(self, light=False):
         self.refresh()
