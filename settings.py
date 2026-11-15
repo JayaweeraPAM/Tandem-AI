@@ -33,6 +33,10 @@ def _default_role(provider, model, timeout, **kw):
     return r
 
 
+DEFAULT_SAFETY = {"max_steps": 60, "max_planner_calls": 25, "max_runtime_min": 45,
+                  "max_consecutive_failures": 4}
+
+
 def default_settings() -> dict:
     return {
         "version": VERSION,
@@ -44,6 +48,16 @@ def default_settings() -> dict:
             "reviewer": _default_role("ollama", "", 240, use_planner=True),
         },
         "ollama": {"keep_alive": "30m"},
+        # Tiers only HINT the Planner at a plan size; they are never limits.
+        "tiers": {
+            "simple": {"label": "Simple", "planning_hint": "small, usually 4-10 steps"},
+            "normal": {"label": "Normal", "planning_hint": "8-20 steps"},
+            "premium": {"label": "Premium", "planning_hint": "15-40 steps"},
+            "custom": {"label": "Custom", "planning_hint": ""},
+        },
+        "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
+        "replan_every_n": 3,          # call the Planner after every N completed steps
+        "safety": dict(DEFAULT_SAFETY),
     }
 
 
@@ -94,6 +108,14 @@ class Settings:
                 d["roles"][role].update(r)
         if isinstance(incoming.get("ollama"), dict):
             d["ollama"].update(incoming["ollama"])
+        for key in ("ui", "safety"):
+            if isinstance(incoming.get(key), dict):
+                d[key].update(incoming[key])
+        for name, t in (incoming.get("tiers") or {}).items():
+            if isinstance(t, dict) and name in d["tiers"]:
+                d["tiers"][name].update(t)
+        if isinstance(incoming.get("replan_every_n"), int):
+            d["replan_every_n"] = max(1, incoming["replan_every_n"])
 
     # -- providers --------------------------------------------------------
     def provider_configs(self) -> Dict[str, ProviderConfig]:
@@ -179,6 +201,39 @@ class Settings:
     @property
     def providers(self) -> dict:
         return self.data["providers"]
+
+    # -- tiers / run mode / safety ------------------------------------------
+    @property
+    def tier(self) -> str:
+        t = self.data["ui"].get("tier", "normal")
+        return t if t in self.data["tiers"] else "normal"
+
+    def planning_hint(self, tier: str = "") -> str:
+        """Hint text for the Planner ('' for custom). Never a limit."""
+        return (self.data["tiers"].get(tier or self.tier, {}).get("planning_hint") or "").strip()
+
+    def tier_labels(self) -> Dict[str, str]:
+        return {k: v.get("label", k.title()) for k, v in self.data["tiers"].items()}
+
+    def set_ui(self, **fields) -> None:
+        with self._lock:
+            self.data["ui"].update(fields)
+            self.save()
+
+    @property
+    def run_mode(self) -> str:
+        return "auto" if self.data["ui"].get("run_mode") == "auto" else "review"
+
+    @property
+    def replan_every_n(self) -> int:
+        return max(1, int(self.data.get("replan_every_n") or 3))
+
+    def safety(self) -> dict:
+        with self._lock:
+            out = dict(DEFAULT_SAFETY)
+            out.update({k: v for k, v in self.data["safety"].items()
+                        if k in out and isinstance(v, (int, float)) and v > 0})
+            return out
 
     @property
     def keep_alive(self) -> str:

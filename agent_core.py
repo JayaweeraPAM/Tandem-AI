@@ -7,6 +7,7 @@ from memory import build_memory_context, append_session
 from llm import call_role
 from tools import execute_tool, parse_tool_call
 import design_intel
+import settings as _settings
 
 # Keeps the prompt from growing without bound over a long session.
 MAX_HISTORY_TURNS = 24
@@ -422,7 +423,7 @@ def _design_headline(design: str) -> str:
     return " · ".join(bits) or "design system ready"
 
 
-def _parse_steps(text: str, limit: int = 12) -> List[str]:
+def _parse_steps(text: str, limit: int = 60) -> List[str]:
     steps = []
     for raw in text.splitlines():
         line = raw.strip().lstrip("-* ").strip()
@@ -530,7 +531,8 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     """
     playbook = PLAYBOOKS.get(goal_type, "")
     hints = f"\nExtra context from the user: {context_hints}" if context_hints else ""
-    step_cap = max(4, min(max_steps, 12))
+    size_hint = _settings.get().planning_hint()
+    hint_txt = (f" (size hint: {size_hint}; a hint, not a limit)" if size_hint else "")
 
     # Resolve the design system once, here, and hand it to both models. Doing it
     # in the brainstorming phase means the plan is made against the real palette
@@ -566,7 +568,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
         "  2-5 sentences on what exists already, what the request needs, and the "
         "implementation strategy you chose and why.\n"
         "PLAN:\n"
-        f"  A numbered, ordered list of at most {step_cap} steps. Each step is ONE "
+        f"  A numbered, ordered list; decide how many steps the goal needs{hint_txt}. Each step is ONE "
         "concrete action (a file to write, a command to run, a check to perform). "
         "Include the dependency install, the build and the browser verification "
         "when they apply.\n"

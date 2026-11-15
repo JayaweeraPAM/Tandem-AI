@@ -130,6 +130,7 @@ class AgentGUI(ctk.CTk):
 
         self._build_sidebar()
         self._build_center_panel()
+        self.center_tabs.set("AI Agent Mode")      # default page on launch
         self._build_footer()
 
     # ── Sidebar ───────────────────────────────────────────────────────────
@@ -360,9 +361,9 @@ class AgentGUI(ctk.CTk):
                                 segmented_button_unselected_hover_color="#30363d",
                                 corner_radius=12)
         center.grid(row=0, column=1, sticky="nsew", padx=(8, 12), pady=(8, 4))
+        center.add("AI Agent Mode")      # default page
         center.add("Terminal")
         center.add("Editor")
-        center.add("AI Agent Mode")
         center.add("Diff View")
         self.center_tabs = center
 
@@ -416,16 +417,9 @@ class AgentGUI(ctk.CTk):
             corner_radius=10)
         self.context_hint_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
-        self.steps_label = ctk.CTkLabel(inp2, text="Steps: 12",
-                     font=ctk.CTkFont(size=11), text_color="#8b949e")
-        self.steps_label.grid(row=0, column=1, padx=(0, 4))
-
-        self.max_steps_slider = ctk.CTkSlider(
-            inp2, from_=1, to=40, number_of_steps=39, width=120,
-            button_color="#1f6feb", button_hover_color="#388bfd",
-            command=self._on_steps_change)
-        self.max_steps_slider.set(18)
-        self.max_steps_slider.grid(row=0, column=2, padx=(0, 4))
+        self.tier_var = ctk.StringVar()
+        self.tier_menu_term = self._tier_menu(inp2, width=120, height=32)
+        self.tier_menu_term.grid(row=0, column=1, padx=(0, 4))
 
         # --- Terminal header row ------------------------------------------
         hdr = ctk.CTkFrame(term_frame, fg_color="transparent")
@@ -586,7 +580,7 @@ class AgentGUI(ctk.CTk):
             dropdown_hover_color=T.BG_HOVER, corner_radius=10)
         self.agent_type_menu.grid(row=0, column=0, sticky="w", padx=(4, 8))
 
-        self._build_steps_stepper(row)
+        self._tier_menu(row, width=104, height=32).grid(row=0, column=1, sticky="w", padx=(0, 8))
 
         self.agent_hint_entry = ctk.CTkEntry(
             row, placeholder_text="Context hints (optional)",
@@ -611,37 +605,27 @@ class AgentGUI(ctk.CTk):
             font=ctk.CTkFont(family=T.ui_family(), size=10))
         self.agent_hint_lbl.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 10))
 
-    def _build_steps_stepper(self, parent):
-        """A compact −/+ stepper reads better here than a second slider."""
-        box = ctk.CTkFrame(parent, fg_color=T.BG_ELEV_2, corner_radius=10, height=32)
-        box.grid(row=0, column=1, sticky="w", padx=(0, 8))
+    # ── plan-size tier: a HINT to the Planner, never a limit ──────────────
 
-        ctk.CTkLabel(box, text="Steps", text_color=T.TEXT_TERT,
-                     font=ctk.CTkFont(family=T.ui_family(), size=11)
-                     ).grid(row=0, column=0, padx=(12, 8), pady=6)
+    def _tier_menu(self, parent, width=110, height=30):
+        labels = _settings.get().tier_labels()
+        if not self.tier_var.get():
+            self.tier_var.set(labels[_settings.get().tier])
+        return ctk.CTkOptionMenu(
+            parent, values=list(labels.values()), variable=self.tier_var,
+            width=width, height=height, command=self._on_tier_change,
+            font=ctk.CTkFont(family=T.ui_family(), size=12),
+            dropdown_font=ctk.CTkFont(family=T.ui_family(), size=12),
+            fg_color=T.BG_ELEV_2, button_color=T.BG_ELEV_2,
+            button_hover_color=T.BG_HOVER, text_color=T.TEXT,
+            dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT,
+            dropdown_hover_color=T.BG_HOVER, corner_radius=10)
 
-        common = dict(width=24, height=24, corner_radius=8,
-                      fg_color="transparent", hover_color=T.BG_HOVER,
-                      text_color=T.TEXT_SEC,
-                      font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold"))
-        ctk.CTkButton(box, text="−", command=lambda: self._nudge_steps(-1), **common
-                      ).grid(row=0, column=1)
-
-        self.agent_steps_lbl = ctk.CTkLabel(
-            box, text=str(int(self.max_steps_slider.get())), width=26,
-            text_color=T.TEXT,
-            font=ctk.CTkFont(family=T.mono_family(), size=12, weight="bold"))
-        self.agent_steps_lbl.grid(row=0, column=2)
-
-        ctk.CTkButton(box, text="+", command=lambda: self._nudge_steps(1), **common
-                      ).grid(row=0, column=3, padx=(0, 8))
-
-    def _nudge_steps(self, delta: int):
-        """Drives the same slider the Terminal tab uses -- one source of truth."""
-        value = int(self.max_steps_slider.get()) + delta
-        value = max(1, min(40, value))
-        self.max_steps_slider.set(value)
-        self._on_steps_change(value)
+    def _on_tier_change(self, label):
+        for tid, lab in _settings.get().tier_labels().items():
+            if lab == label:
+                _settings.get().set_ui(tier=tid)
+                break
 
     # ── placeholder handling (CTkTextbox has none of its own) ─────────────
 
@@ -698,14 +682,6 @@ class AgentGUI(ctk.CTk):
         self.terminal_box.tag_config("tool", foreground="#a8ff78")
         self.terminal_box.tag_config("error", foreground="#f87171")
         self.terminal_box.tag_config("debug", foreground="#6272a4")
-
-    def _sync_steps_label(self, value: int):
-        if hasattr(self, "agent_steps_lbl"):
-            self.agent_steps_lbl.configure(text=str(value))
-
-    def _on_steps_change(self, val):
-        self.steps_label.configure(text=f"Steps: {int(val)}")
-        self._sync_steps_label(int(val))
 
     def toggle_scroll_lock(self):
         self._scroll_locked = not self._scroll_locked
@@ -1232,7 +1208,7 @@ class AgentGUI(ctk.CTk):
 
         self._stop_requested = False
         goal_type = self.goal_type_var.get()
-        max_steps = int(self.max_steps_slider.get())
+        max_steps = _settings.get().safety()["max_steps"]   # safety ceiling, not a plan size
         self.center_tabs.set("AI Agent Mode")   # watch the run where it renders
         if source == "agent_mode":
             # Clear before set_running() disables the box. The box is now empty,
@@ -1427,7 +1403,8 @@ class AgentGUI(ctk.CTk):
         foot.grid(row=3, column=0, sticky="ew", padx=24, pady=(16, 20))
         foot.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(foot, text=f"Up to {max_steps} steps", anchor="w",
+        ctk.CTkLabel(foot, text=f"Planner hint · {_settings.get().planning_hint() or 'none'}",
+                     anchor="w",
                      text_color=T.TEXT_TERT,
                      font=ctk.CTkFont(family=T.ui_family(), size=11)
                      ).grid(row=0, column=0, sticky="w")
