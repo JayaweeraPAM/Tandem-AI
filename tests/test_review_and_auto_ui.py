@@ -146,7 +146,8 @@ def finish():
     a.destroy()
 
 
-a.goal_input.insert(0, "write files")
+a._composer_placeholder_off()
+a.agent_goal_box.insert("1.0", "write files")
 a.after(300, a.start_agent_pipeline)
 if MODE == "review":
     a.after(5000, edit_and_approve)

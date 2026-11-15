@@ -103,6 +103,10 @@ class AgentGUI(ctk.CTk):
         # steps can carry on numbering from where they left off.
         self._timeline_phase_steps: int = 0
 
+        # Mode and tier are shared run state (the Run settings card binds to them)
+        self.goal_type_var = ctk.StringVar(value="Write code")
+        self.tier_var = ctk.StringVar()
+
         # ── Build ──────────────────────────────────────────────────────────
         self._build_layout()
         self.update_hardware_telemetry()
@@ -123,7 +127,7 @@ class AgentGUI(ctk.CTk):
         self.log_terminal("Ready.\n")
 
         # ── Shortcuts ──────────────────────────────────────────────────────
-        self.bind_all("<Control-Return>", lambda e: self.start_agent_pipeline())
+        self.bind_all("<Control-Return>", lambda e: self.start_agent_pipeline(source="agent_mode"))
         self.bind_all("<Escape>", lambda e: self.request_stop())
         self.bind_all("<Control-k>", lambda e: self.clear_log())
 
@@ -401,77 +405,24 @@ class AgentGUI(ctk.CTk):
             pass
         center.grid(row=1, column=1, sticky="nsew", padx=(8, 12), pady=(8, 4))
         center.add("AI Agent Mode")      # default page
-        center.add("Terminal")
-        center.add("Editor")
         center.add("Diff View")
+        center.add("Editor")
+        center.add("Terminal")           # last
         self.center_tabs = center
 
         # ── Terminal Tab ─────────────────────────────────────────────────
+        # A read-only log. Runs are started from AI Agent Mode.
         term_frame = center.tab("Terminal")
         term_frame.grid_columnconfigure(0, weight=1)
-        # row 0 = input row 1 (goal type + goal entry)
-        # row 1 = input row 2 (context + slider label + slider + execute)
-        # row 2 = terminal header
-        # row 3 = terminal box  ← gets weight
-        term_frame.grid_rowconfigure(3, weight=1)
+        term_frame.grid_rowconfigure(1, weight=1)
 
-        # --- Input row 1: goal type + goal entry --------------------------
-        inp1 = ctk.CTkFrame(term_frame, fg_color="transparent")
-        inp1.grid(row=0, column=0, sticky="ew", pady=(0, 4))
-        inp1.grid_columnconfigure(1, weight=1)   # goal entry stretches
-
-        self.goal_type_var = ctk.StringVar(value="Write code")
-        self.goal_type_menu = ctk.CTkOptionMenu(
-            inp1, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
-            variable=self.goal_type_var, width=130, height=38,
-            font=ctk.CTkFont(family=T.ui_family(), size=12),
-            fg_color=T.BG_ELEV_2, button_color=T.BG_ELEV_2,
-            button_hover_color=T.BG_HOVER, text_color=T.TEXT,
-            dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT,
-            dropdown_hover_color=T.BG_HOVER, corner_radius=10)
-        self.goal_type_menu.grid(row=0, column=0, padx=(0, 6), sticky="w")
-
-        self.goal_input = ctk.CTkEntry(
-            inp1, placeholder_text="Enter orchestration goal…",
-            height=38, font=ctk.CTkFont(family=T.ui_family(), size=13),
-            fg_color=T.BG_ELEV_2, border_color=T.BORDER, text_color=T.TEXT,
-            placeholder_text_color=T.TEXT_TERT, corner_radius=10)
-        self.goal_input.grid(row=0, column=1, sticky="ew", padx=(0, 6))
-        self.goal_input.bind("<Return>", lambda e: self.start_agent_pipeline())
-
-        self.run_btn = ctk.CTkButton(
-            inp1, text="▶ EXECUTE", width=120, height=38,
-            font=ctk.CTkFont(family=T.ui_family(), size=13, weight="bold"),
-            fg_color=T.BLUE, hover_color="#3B9BFF",
-            command=self.start_agent_pipeline,
-            corner_radius=10)
-        self.run_btn.grid(row=0, column=2, sticky="e")
-
-        # --- Input row 2: context hints + steps slider --------------------
-        inp2 = ctk.CTkFrame(term_frame, fg_color="transparent")
-        inp2.grid(row=1, column=0, sticky="ew", pady=(0, 6))
-        inp2.grid_columnconfigure(0, weight=1)
-
-        self.context_hint_entry = ctk.CTkEntry(
-            inp2, placeholder_text="Context hints (e.g. Python Flask, React, …)",
-            height=32, font=ctk.CTkFont(family=T.ui_family(), size=12),
-            fg_color=T.BG_ELEV_2, border_color=T.BORDER, text_color=T.TEXT,
-            placeholder_text_color=T.TEXT_TERT, corner_radius=10)
-        self.context_hint_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
-
-        self.tier_var = ctk.StringVar()
-        self.tier_menu_term = self._tier_menu(inp2, width=120, height=32)
-        self.tier_menu_term.grid(row=0, column=1, padx=(0, 4))
-        self._mode_menu(inp2, width=170, height=32).grid(row=0, column=2, padx=(0, 4))
-
-        # --- Terminal header row ------------------------------------------
         hdr = ctk.CTkFrame(term_frame, fg_color="transparent")
-        hdr.grid(row=2, column=0, sticky="ew", pady=(2, 2))
-        hdr.grid_columnconfigure(0, weight=1)
-
+        hdr.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        hdr.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(hdr, text="Terminal", text_color=T.TEXT,
                      font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")
-                     ).grid(row=0, column=0, sticky="w", padx=(2, 0))
+                     ).grid(row=0, column=0, sticky="w", padx=(2, 8))
+        Badge(hdr, "Read-only", T.TEXT_SEC, size=10).grid(row=0, column=1, sticky="w")
 
         self.scroll_lock_btn = ctk.CTkButton(
             hdr, text="🔒 Auto-scroll", width=100, height=24,
@@ -480,24 +431,24 @@ class AgentGUI(ctk.CTk):
             font=ctk.CTkFont(size=10),
             command=self.toggle_scroll_lock,
             corner_radius=8)
-        self.scroll_lock_btn.grid(row=0, column=1, sticky="e", padx=(4, 0))
+        self.scroll_lock_btn.grid(row=0, column=2, sticky="e", padx=(4, 0))
 
         ctk.CTkButton(hdr, text="Clear", width=60, height=24,
                       fg_color=T.BG_ELEV, hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
                       border_width=1, border_color=T.BORDER,
                       font=ctk.CTkFont(size=10),
                       command=self.clear_log,
-                      corner_radius=8).grid(row=0, column=2, sticky="e", padx=(4, 0))
+                      corner_radius=8).grid(row=0, column=3, sticky="e", padx=(4, 0))
 
-        # --- Terminal textbox (row 3, gets all the space) -----------------
         self.terminal_box = ctk.CTkTextbox(
             term_frame,
             font=ctk.CTkFont(family=T.mono_family(), size=12),
             text_color=T.TEXT, fg_color=T.BG_ELEV,
             border_color=T.BORDER, border_width=1,
             corner_radius=T.R_CARD)
-        self.terminal_box.grid(row=3, column=0, sticky="nsew", pady=(2, 0))
+        self.terminal_box.grid(row=1, column=0, sticky="nsew", pady=(2, 0))
         self._setup_terminal_tags()
+        self.terminal_box.configure(state="disabled")     # read-only: only the app writes here
 
         # ── Editor Tab ───────────────────────────────────────────────────
         editor_frame = center.tab("Editor")
@@ -1016,7 +967,9 @@ class AgentGUI(ctk.CTk):
     def _log_terminal_impl(self, msg: str, tag: str = "info"):
         ts_msg = f"{self._timestamp()} {msg}\n"
         clean = strip_ansi(ts_msg)
+        self.terminal_box.configure(state="normal")
         self.terminal_box.insert("end", clean, tag)
+        self.terminal_box.configure(state="disabled")
         if not self._scroll_locked:
             self.terminal_box.see("end")
 
@@ -1139,7 +1092,9 @@ class AgentGUI(ctk.CTk):
         self.active_tool_lbl.configure(text=self._active_tool)
 
     def clear_log(self):
+        self.terminal_box.configure(state="normal")
         self.terminal_box.delete("1.0", "end")
+        self.terminal_box.configure(state="disabled")
 
     # ══════════════════════════════════════════════════════════════════════
     #  FILE TREE
@@ -1386,7 +1341,6 @@ class AgentGUI(ctk.CTk):
         self.log_terminal(f"\n📁 Workspace → {d}\n")
         self.refresh_memory_panel()
         self.session_history.clear()
-        self.goal_input.delete(0, "end")
 
     # ══════════════════════════════════════════════════════════════════════
     #  AGENT LIFECYCLE
@@ -1396,8 +1350,6 @@ class AgentGUI(ctk.CTk):
         self._agent_running = running
         if running:
             self.status_lbl.configure(text="● AGENT PROCESSING", text_color="#f1c40f")
-            self.run_btn.configure(state="disabled", text="RUNNING…")
-            self.goal_input.configure(state="disabled")
             self.agent_send_btn.configure(state="normal", text="Stop \u25a0",
                                           fg_color=T.RED, hover_color="#FF6B62",
                                           text_color="#FFFFFF")
@@ -1411,8 +1363,6 @@ class AgentGUI(ctk.CTk):
         else:
             self._stop_requested = False
             self.status_lbl.configure(text="● SYSTEM READY", text_color="#2ecc71")
-            self.run_btn.configure(state="normal", text="▶ EXECUTE")
-            self.goal_input.configure(state="normal")
             self.agent_send_btn.configure(state="normal", text="Run  \u25b6",
                                           fg_color=T.BLUE, hover_color="#3B9BFF",
                                           text_color="#FFFFFF")
@@ -1459,20 +1409,15 @@ class AgentGUI(ctk.CTk):
     #  AGENT PIPELINE
     # ══════════════════════════════════════════════════════════════════════
 
-    def start_agent_pipeline(self, source: str = "terminal"):
+    def start_agent_pipeline(self, source: str = "agent_mode"):
         if self._agent_running:
             self._refuse_run("An agent run is already in progress.",
                              "Stop it first, or wait for it to finish.", source)
             return
 
-        # Either input can launch a run; the goal type and step count are
-        # shared state, so the two stay in agreement.
-        if source == "agent_mode":
-            goal = self._composer_text()
-            context_hints = self.agent_hint_entry.get().strip()
-        else:
-            goal = self.goal_input.get().strip()
-            context_hints = self.context_hint_entry.get().strip()
+        # The composer in AI Agent Mode is the only way to start a run.
+        goal = self._composer_text()
+        context_hints = self.agent_hint_entry.get().strip()
 
         if not goal:
             # Never fail silently: the button is on a different tab from the
@@ -1574,16 +1519,13 @@ class AgentGUI(ctk.CTk):
             role=T.ROLE_BRAINSTORMING)
         start_planning_thread(self, goal, goal_type, context_hints)
 
-    def _refuse_run(self, reason: str, detail: str = "", source: str = "terminal"):
+    def _refuse_run(self, reason: str, detail: str = "", source: str = "agent_mode"):
         """Say why a Run did nothing, in the panel the user is actually looking at."""
         self.log_terminal(f"⚠️  {reason} {detail}".strip(), tag="error")
         self._log_ai_status_impl("Not started", f"{reason} {detail}".strip())
-        if source == "agent_mode":
-            # Put the caret where the prompt belongs so the fix is one keystroke.
-            self._composer_placeholder_off()
-            self.agent_goal_box.focus_set()
-        else:
-            self.goal_input.focus_set()
+        # Put the caret where the prompt belongs so the fix is one keystroke.
+        self._composer_placeholder_off()
+        self.agent_goal_box.focus_set()
 
     def show_plan(self, plan, goal: str, goal_type: str,
                   context_hints: str = "", brief: dict = None):

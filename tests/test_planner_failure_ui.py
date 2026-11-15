@@ -92,7 +92,8 @@ def check_generic():
     a.destroy()
 
 
-a.goal_input.insert(0, "build a landing page")
+a._composer_placeholder_off()
+a.agent_goal_box.insert("1.0", "build a landing page")
 a.after(300, a.start_agent_pipeline)
 a.after(6000, check_failure)
 a.after(6500, click_generic)
