@@ -100,6 +100,7 @@ class AgentGUI(ctk.CTk):
         self.refresh_memory_panel()
         self.refresh_file_tree()          # auto-populate on launch
         self.role_panel.probe_async()     # status dots + model lists, off the UI thread
+        self._check_vram()
 
         self.log_terminal("=== Tandem AI — Console Initialized ===")
         for note in paths.migration_notes:
@@ -166,6 +167,9 @@ class AgentGUI(ctk.CTk):
 
         self.role_panel = RolePanel(sb, on_warn=self._check_vram)
         self.role_panel.pack(fill="x")
+        self.vram_warn_lbl = ctk.CTkLabel(sb, text="", justify="left", wraplength=240,
+                                          font=ctk.CTkFont(size=10), text_color="#FF9F0A")
+        self.vram_warn_lbl.pack(anchor="w", padx=14, pady=(2, 0))
 
         self.workspace_lbl = ctk.CTkLabel(sb,
                      text=f"📁 {os.path.basename(self.current_workspace_path)}",
@@ -1462,9 +1466,50 @@ class AgentGUI(ctk.CTk):
             self.log_terminal(f"⚠️  Diff error: {e}", tag="error")
 
     # Browser actions moved to browser.py
+    def show_llm_error(self, data: dict):
+        """Final provider failure (after retries/fallback): one clear error card."""
+        card = data.get("error_card")
+        if card:
+            self._ui_call(self._show_llm_error_impl, card)
+
+    def _show_llm_error_impl(self, c: dict):
+        lines = [f"Provider : {c['provider']}", f"Model    : {c['model'] or '(none)'}",
+                 f"Error    : {c['kind']}" + (f" (HTTP {c['status']})" if c.get("status") else ""),
+                 f"Attempts : {c['attempts']}" + (f"   tried: {', '.join(c['tried'])}"
+                                                   if len(c.get("tried", [])) > 1 else ""),
+                 "", c["message"], "", c["hint"]]
+        self._timeline_phase_steps += 1
+        self.ai_feed.add_step(self._timeline_phase_steps, 0, "error",
+                              target=f"{c['role'].title()} model failed",
+                              timestamp=self._clock(), payload=_redact.redact("
+".join(lines)),
+                              payload_label="Detail", prose=False, role=c["role"])
+        self.ai_feed.set_result(False, f"{c['role'].title()} call failed: {c['kind']}")
+
     def _check_vram(self):
-        """Hook for the non-blocking VRAM warning (Step 6)."""
-        pass
+        """Non-blocking VRAM warning for local models that probably won't fit."""
+        import vram
+        from telemetry import gpu_stats
+        try:
+            total_mb = gpu_stats()[2]
+        except Exception:
+            total_mb = 0
+        limit = round(total_mb / 1024, 1) if total_mb else 8.0
+        msgs = []
+        cfgs = llm.configs()
+        for role in _settings.ROLES:
+            r = llm.resolve_role(role)
+            cfg = cfgs.get(r["provider"])
+            if cfg and cfg.local:
+                w = vram.warning(r["model"], r.get("num_ctx") or 0, limit)
+                if w and w not in msgs:
+                    msgs.append(w)
+        text = "
+".join("⚠ " + m for m in msgs)
+        self.vram_warn_lbl.configure(text=text)
+        if text and text != getattr(self, "_last_vram_msg", ""):
+            self.log_terminal(text, tag="error")
+        self._last_vram_msg = text
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

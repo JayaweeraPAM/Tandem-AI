@@ -531,8 +531,10 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
 
     ui_delegate.log_terminal("Brainstorming model: analysing the task...", tag="info")
     ui_delegate.log_ai_status("Planning", "brainstorming model analysing the task")
-    data = call_role("planner", prompt)
+    data = call_role("planner", prompt, notify=ui_delegate.log_terminal,
+                     stop=lambda: ui_delegate._stop_requested)
     if "error" in data:
+        ui_delegate.show_llm_error(data)
         ui_delegate.log_terminal(
             f"Brainstorming failed ({data['error']}) - using the default plan.", tag="error")
         return _fallback_plan(goal, goal_type), {}
@@ -588,8 +590,10 @@ def consult_brainstorming(ui_delegate, model: str, goal: str, goal_type: str,
                              tag="info")
     ui_delegate.log_ai_role_step("analyze", "Diagnose blocked implementation",
                                  role="brainstorming")
-    data = call_role("reviewer", prompt)
+    data = call_role("reviewer", prompt, notify=ui_delegate.log_terminal,
+                     stop=lambda: ui_delegate._stop_requested)
     if "error" in data:
+        ui_delegate.show_llm_error(data)
         ui_delegate.log_ai_result(False, f"Brainstorming consult failed: {data['error']}")
         return ""
 
@@ -741,9 +745,11 @@ def agent_loop(ui_delegate, goal: str, max_steps: int, goal_type: str,
             full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
                             f"{TOOL_REMINDER}\nAgent Choice:")
 
-            response_data = call_role("coder", full_prompt)
+            response_data = call_role("coder", full_prompt, notify=ui_delegate.log_terminal,
+                                      stop=lambda: ui_delegate._stop_requested)
 
             if "error" in response_data:
+                ui_delegate.show_llm_error(response_data)
                 # json.dumps so quotes/newlines in the error text can't produce invalid JSON.
                 response = json.dumps({"tool": "complete",
                                        "message": f"LLM error: {response_data['error']}"})

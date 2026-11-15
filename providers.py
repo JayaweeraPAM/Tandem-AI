@@ -30,6 +30,7 @@ class ProviderError(Exception):
                  provider: str = ""):
         super().__init__(message)
         self.kind, self.message, self.status, self.provider = kind, message, status, provider
+        self.retry_after: Optional[float] = None     # seconds, from a Retry-After header
 
     @property
     def retryable(self) -> bool:
@@ -167,7 +168,12 @@ class LLMProvider:
         kind = ("auth" if s in (401, 403) else "rate_limit" if s == 429
                 else "server" if s >= 500 else "bad_request" if s in (400, 404, 422)
                 else "unknown")
-        return self._err(kind, detail or f"HTTP {s}", s)
+        err = self._err(kind, detail or f"HTTP {s}", s)
+        try:
+            err.retry_after = float(r.headers.get("Retry-After"))
+        except (TypeError, ValueError):
+            pass
+        return err
 
     def _request(self, method: str, url: str, *, stream=False, timeout=120, **kw):
         try:

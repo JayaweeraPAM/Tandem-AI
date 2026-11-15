@@ -2,7 +2,9 @@
 
 Everything here blocks on the network: call from worker threads only.
 """
+import random
 import threading
+import time
 from typing import Dict, List, Tuple
 
 import redact
@@ -84,24 +86,95 @@ def role_options(r: dict, provider_kind: str) -> ChatOptions:
         timeout=float(r.get("timeout") or 120))
 
 
-def call_role(role: str, prompt: str) -> dict:
-    """Run one prompt on a role's provider/model.
+def _backoff_delay(attempt: int, err: ProviderError) -> float:
+    base = min(30.0, 2.0 ** attempt)                    # 1, 2, 4, 8, ...
+    if err.retry_after:
+        base = max(base, min(err.retry_after, 60.0))
+    return base + random.uniform(0, 0.5)
+
+
+def _sleep(seconds: float, stop) -> bool:
+    """Interruptible sleep. Returns False if a stop was requested."""
+    end = time.time() + seconds
+    while time.time() < end:
+        if stop and stop():
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def _chat_with_retry(pid, model, prompt, r, notify, stop, label):
+    """One provider/model with exponential backoff on 429/5xx/timeout/connection."""
+    retries = max(0, int(r.get("retries") or 0))
+    prov = get_provider(pid)
+    last = None
+    for attempt in range(retries + 1):
+        try:
+            return prov.chat(model, [{"role": "user", "content": prompt}],
+                             role_options(r, prov.cfg.kind)), attempt + 1
+        except ProviderError as e:
+            last = e
+            if not e.retryable or attempt >= retries:
+                last.attempts = attempt + 1
+                raise
+            delay = _backoff_delay(attempt, e)
+            if notify:
+                notify(f"{label}: {e.kind} - retrying in {delay:.0f}s "
+                       f"(attempt {attempt + 2}/{retries + 1})")
+            if not _sleep(delay, stop):
+                last.attempts = attempt + 1
+                raise
+    raise last  # pragma: no cover
+
+
+def call_role(role: str, prompt: str, notify=None, stop=None) -> dict:
+    """Run one prompt on a role's provider/model, with retries and fallback.
 
     Returns the legacy dict shape the agent loop expects:
     {"response", "thinking", "eval_count", "prompt_eval_count", "provider", "model"}
-    or {"error": "..."} on failure. Blocking: call from a worker thread.
+    or {"error": "...", "error_card": {...}} on final failure.
+    Blocking: call from a worker thread. `notify(str)` receives progress lines
+    (retries, fallback); `stop()` aborts backoff waits.
     """
     r = resolve_role(role)
-    pid, model = r["provider"], r["model"]
-    try:
-        if not model:
-            raise ProviderError("bad_request", f"No model selected for the {role} role")
-        prov = get_provider(pid)
-        res = prov.chat(model, [{"role": "user", "content": prompt}],
-                        role_options(r, prov.cfg.kind))
-    except ProviderError as e:
-        return {"error": redact.redact(str(e)), "kind": e.kind}
-    return {"response": res.text, "thinking": res.thinking,
-            "eval_count": res.usage.completion_tokens,
-            "prompt_eval_count": res.usage.prompt_tokens,
-            "provider": pid, "model": model, "latency_ms": res.latency_ms}
+    targets = [(r["provider"], r["model"], "primary")]
+    if r.get("fallback_provider") and r.get("fallback_model"):
+        targets.append((r["fallback_provider"], r["fallback_model"], "fallback"))
+    errors = []
+    for pid, model, kind in targets:
+        label = f"{role} on {pid}/{model}"
+        try:
+            if not model:
+                raise ProviderError("bad_request", f"No model selected for the {role} role")
+            res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label)
+        except ProviderError as e:
+            errors.append((pid, model, e))
+            if notify and kind == "primary" and len(targets) > 1:
+                notify(f"{label} failed ({e.kind}) - switching to fallback provider")
+            if stop and stop():
+                break
+            continue
+        out = {"response": res.text, "thinking": res.thinking,
+               "eval_count": res.usage.completion_tokens,
+               "prompt_eval_count": res.usage.prompt_tokens,
+               "provider": pid, "model": model, "latency_ms": res.latency_ms}
+        if kind == "fallback":
+            out["used_fallback"] = True
+        return out
+    pid, model, e = errors[-1]
+    card = {"role": role, "provider": pid, "model": model, "kind": e.kind,
+            "status": e.status, "message": redact.redact(e.message),
+            "attempts": getattr(e, "attempts", 1),
+            "tried": [f"{p}/{m}" for p, m, _ in errors],
+            "hint": _hint(e)}
+    return {"error": redact.redact(str(e)), "kind": e.kind, "error_card": card}
+
+
+def _hint(e: ProviderError) -> str:
+    return {"auth": "Check the API key in Settings (gear icon) and test the connection.",
+            "rate_limit": "Rate limited - wait a bit, lower the request rate, or set a fallback provider.",
+            "server": "The provider is having problems - retry later or set a fallback provider.",
+            "timeout": "Increase the role's timeout in Advanced, or use a smaller/faster model.",
+            "connection": "Is the server running and the base URL correct? Test it in Settings.",
+            "bad_request": "Check the model name for this provider (Fetch models in Settings)."
+            }.get(e.kind, "See the message above.")
