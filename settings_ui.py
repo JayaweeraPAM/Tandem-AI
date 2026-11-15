@@ -285,11 +285,33 @@ class SettingsWindow(ctk.CTkToplevel):
         self.keep.bind("<FocusOut>", lambda e: self._save_keep())
         ctk.CTkLabel(gen, text="How long Ollama keeps a model in memory after a call (e.g. 30m, 1h, -1 = forever).",
                      text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=12, pady=2)
+        # Planner review cadence (Planner is also called on failures and milestones)
+        ctk.CTkLabel(gen, text="Planner review every N completed steps", text_color=T.TEXT_SEC
+                     ).pack(anchor="w", padx=12, pady=(18, 2))
+        self.replan_n = ctk.CTkEntry(gen, width=80, fg_color=T.BG_ELEV_2)
+        self.replan_n.insert(0, str(self.S.replan_every_n))
+        self.replan_n.pack(anchor="w", padx=12)
+        self.replan_n.bind("<FocusOut>", lambda e: self._save_replan_n())
+        self.replan_n.bind("<Return>", lambda e: self._save_replan_n())
+        ctk.CTkLabel(gen, text="The Planner also reviews the plan when a step fails after its retries "
+                               "and at milestones (build passes, browser check passes).",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=620,
+                     justify="left").pack(anchor="w", padx=12, pady=2)
         row = ctk.CTkFrame(gen, fg_color="transparent")
         row.pack(anchor="w", padx=12, pady=18)
         ctk.CTkButton(row, text="Export settings (no keys)", command=self._export).pack(side="left")
         ctk.CTkButton(row, text="Import settings", fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
                       command=self._import).pack(side="left", padx=8)
+
+    def _save_replan_n(self):
+        try:
+            n = max(1, int(self.replan_n.get().strip()))
+        except ValueError:
+            n = self.S.replan_every_n
+        self.S.data["replan_every_n"] = n
+        self.S.save()
+        self.replan_n.delete(0, "end")
+        self.replan_n.insert(0, str(n))
 
     def _save_keep(self):
         v = self.keep.get().strip()

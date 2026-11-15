@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import time
 import threading
 from typing import List
 from memory import build_memory_context, append_session
@@ -8,7 +9,8 @@ from llm import call_role
 from tools import execute_tool, parse_tool_call
 import design_intel
 import settings as _settings
-from plan import Plan, PlanError, extract_json
+from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
+                  parse_ops_reply)
 
 # Keeps the prompt from growing without bound over a long session.
 MAX_HISTORY_TURNS = 24
@@ -223,12 +225,12 @@ TOOLS_BLOCK = """Available tools - reply with ONE raw JSON object and nothing el
 3. {"tool":"run_command","command":"npm install"}
 4. {"tool":"browser_action","action":"navigate","url_or_path":"dist/index.html"}
    {"tool":"browser_action","action":"click","selector":"#buy","url_or_path":"dist/index.html"}
-5. {"tool":"complete","message":"what you built and how you verified it"}
+5. {"tool":"step_done","message":"what you did for the current step and how you checked it"}
 
 Rules:
 - No markdown, no code fences, no commentary - JSON only.
 - One tool per response. Paths are relative to the working directory.
-- Never call complete until the page has loaded clean in the browser.
+- Call step_done only after the current step's acceptance check is met. The Planner decides when the whole job is finished.
 """
 
 
@@ -243,7 +245,7 @@ Do not narrate, do not think out loud, do not use code fences.
   {"tool":"read_file","path":"..."}
   {"tool":"run_command","command":"..."}
   {"tool":"browser_action","action":"navigate","url_or_path":"..."}
-  {"tool":"complete","message":"..."}
+  {"tool":"step_done","message":"..."}
 """
 
 #: A read costs a step, so re-reading a file the agent itself just wrote is the
@@ -262,17 +264,18 @@ def requires_verification(goal_type: str) -> bool:
 # ══════════════════════════════════════════════════════════════════════════════
 
 def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
-                        plan: List[str] = None, context_hints: str = "",
-                        step: int = 0, max_steps: int = 0) -> str:
+                        plan=None, context_hints: str = "", step=None) -> str:
     workspace = ui_delegate.current_workspace_path
     tree = workspace_tree(workspace)
     mem_ctx = build_memory_context(workspace)
     playbook = PLAYBOOKS.get(goal_type, "")
 
     plan_block = ""
-    if plan:
-        plan_block = "APPROVED PLAN (follow it, adapt only when something fails):\n" + \
-                     "\n".join(f"  {line}" for line in plan) + "\n\n"
+    if plan is not None and hasattr(plan, "state_text"):
+        plan_block = ("PLAN (managed by the Planner; you work on ONE step at a time):\n"
+                      + plan.state_text() + "\n\n")
+    elif plan:
+        plan_block = "APPROVED PLAN:\n" + "\n".join(f"  {line}" for line in plan) + "\n\n"
 
     # The brainstorming model's analysis, handed over once. It is static for the
     # whole run, so the coding model carries it without re-consulting the planner.
@@ -292,24 +295,25 @@ def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
     hints_block = f"USER CONTEXT HINTS: {context_hints}\n\n" if context_hints else ""
 
     progress = ""
-    if max_steps:
-        left = max_steps - step
-        progress = f"Step {step + 1} of {max_steps} ({left} remaining).\n"
-        if left <= 3:
-            progress += ("Few steps left: finish the essential work, verify it in the "
-                         "browser, then complete.\n")
+    if step is not None:
+        progress = (f"CURRENT STEP {step.id}: {step.title}\n"
+                    f"  Instruction: {step.instruction}\n"
+                    + (f"  Files: {', '.join(step.files)}\n" if step.files else "")
+                    + (f"  Acceptance check: {step.acceptance_check}\n" if step.acceptance_check else "")
+                    + "Work ONLY on this step. When its acceptance check is met, reply with "
+                      '{"tool":"step_done","message":"what you did and how you checked it"}.\n')
 
     state = getattr(ui_delegate, "verify_state", {}) or {}
     if requires_verification(goal_type):
         if state.get("ok"):
-            verify_block = "VERIFICATION STATUS: last browser check PASSED. You may complete.\n"
+            verify_block = "VERIFICATION STATUS: last browser check PASSED. Your steps may finish.\n"
         elif state.get("errors"):
             verify_block = ("VERIFICATION STATUS: last browser check FAILED:\n"
                             + "\n".join(f"  - {e}" for e in state["errors"][:6])
-                            + "\nFix these before completing.\n")
+                            + "\nFix these before calling step_done.\n")
         else:
             verify_block = ("VERIFICATION STATUS: not verified yet. You must open the page "
-                            "with browser_action and get a clean load before completing.\n")
+                            "with browser_action and get a clean load before the final step.\n")
     else:
         verify_block = ""
 
@@ -643,54 +647,6 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-#  OPTIONAL REASONING RE-ENTRY
-#  The coding model owns the loop. Only when it is genuinely stuck does a
-#  compact problem summary -- never the whole history -- go back to the
-#  brainstorming model for guidance.
-# ══════════════════════════════════════════════════════════════════════════════
-
-MAX_CONSULTS = 2               # per run; this is a fallback, not a second loop
-CONSULT_AFTER_FAILURES = 3     # consecutive failed steps before asking
-CONSULT_EVIDENCE_CHARS = 1500
-
-
-def consult_brainstorming(ui_delegate, model: str, goal: str, goal_type: str,
-                          plan: List[str], brief: dict, problem: str) -> str:
-    """Ask the brainstorming model how to get unstuck. Returns guidance text."""
-    plan_text = "\n".join(plan or []) or "(no plan)"
-    prompt = (
-        "You are the BRAINSTORMING model of a two-model engineering agent. The "
-        "CODING model is stuck. Diagnose the cause and give it a way forward.\n\n"
-        f"ORIGINAL TASK ({goal_type}): {goal}\n\n"
-        f"APPROVED PLAN:\n{plan_text}\n\n"
-        f"{format_brief(brief)}"
-        f"CURRENT PROBLEM (error output, test results and browser/DOM "
-        f"observations):\n{problem[-CONSULT_EVIDENCE_CHARS:]}\n\n"
-        "Reply with at most 6 short lines: the likely root cause, then the exact "
-        "next actions to take. Name real files and commands. No code blocks."
-    )
-
-    ui_delegate.log_terminal("Coding model stuck - consulting the brainstorming model.",
-                             tag="info")
-    ui_delegate.log_ai_role_step("analyze", "Diagnose blocked implementation",
-                                 role="brainstorming")
-    data = call_role("reviewer", prompt, notify=ui_delegate.log_terminal,
-                     stop=lambda: ui_delegate._stop_requested)
-    if "error" in data:
-        ui_delegate.show_llm_error(data)
-        ui_delegate.log_ai_result(False, f"Brainstorming consult failed: {data['error']}")
-        return ""
-
-    ui_delegate._increment_tokens(data.get("eval_count", 0) or 0)
-    text = (data.get("response") or "").strip()
-    if "</think>" in text:
-        text = text.split("</think>")[-1].strip()
-    text = text[:1200].strip()
-    ui_delegate.log_ai_result(bool(text), text or "(no guidance returned)")
-    return text
-
-
-# ══════════════════════════════════════════════════════════════════════════════
 #  AGENT LOOP
 # ══════════════════════════════════════════════════════════════════════════════
 
@@ -765,16 +721,6 @@ def _record_write(ui_delegate, tool_json: str, result: str):
     ledger[os.path.basename(path)] = len(body)
 
 
-def _problem_context(ui_delegate, protocol_failures: int = 0) -> str:
-    """The last few failing turns only -- the planner never sees the full run."""
-    tail = ui_delegate.session_history[-6:]
-    body = "\n".join(_shrink(turn) for turn in tail)
-    if protocol_failures:
-        body += (f"\n\nThe coding model also produced {protocol_failures} reply/replies "
-                 "with no valid tool call.")
-    return body
-
-
 #: Nudges for a coding model that answered without a usable tool call. The
 #: existing loop already carries on after one; this just tells it how to recover.
 PROTOCOL_RECOVERY = (
@@ -789,171 +735,406 @@ PROTOCOL_RECOVERY = (
 MAX_FREE_RETRIES = 6
 
 
-def agent_loop(ui_delegate, goal: str, max_steps: int, goal_type: str,
-               coding_model: str, plan: List[str] = None, context_hints: str = "",
-               brainstorming_model: str = ""):
-    """Coding phase: the coding model drives the tools until the plan is done."""
-    current_input = f"Task Goal: {goal}"
-    ui_delegate.verify_state = {"ok": False, "rejections": 0, "errors": [], "built": False}
-    ui_delegate.require_verification = requires_verification(goal_type)
-    ui_delegate.written_files = {}
-    brief = getattr(ui_delegate, "plan_brief", None) or {}
+# ══════════════════════════════════════════════════════════════════════════════
+#  LIVING PLAN
+#  The Planner owns the plan; the coder works one plan step at a time. The
+#  Planner is called only at plan creation, after a step that failed its local
+#  retries, at milestones, every N completed steps, and to confirm completion.
+# ══════════════════════════════════════════════════════════════════════════════
 
-    protocol_failures = 0      # consecutive replies with no tool call
-    step_failures = 0          # consecutive failed steps, whatever the cause
-    consults = 0
-    free_retries = 0           # malformed replies that did not cost a step
-    attempt = 1                # attempt number within the current step
-    step = 0
-    hit_limit = False
+LOCAL_RETRIES = 2              # coder retries of a failed step before the Planner is asked
+ATTEMPT_FAIL_AFTER = 3         # consecutive failed tool calls that fail one attempt
+STEP_TOOL_CALL_CAP = 30        # tool calls in one attempt before it counts as failed
+MAX_FINAL_NUDGES = 2           # Planner replies that neither finish nor add work
+VERIFY_TAIL_CHARS = 1500
+
+REPLAN_OPS = """Reply with ONE raw JSON object and nothing else:
+{"ops": [ <one or more operations> ], "note": "<one short sentence>"}
+Operations (use only these):
+  {"op":"continue"}                                  the plan is still right
+  {"op":"add_step","after":"<step id or null>","step":{"title":"..","instruction":"..","files":[],"acceptance_check":"..","depends_on":[]}}
+  {"op":"split_step","id":"<step id>","into":[{"title":"..","instruction":"..","files":[],"acceptance_check":"..","depends_on":[]}, ...]}
+  {"op":"drop_step","id":"<step id>","reason":".."}
+  {"op":"reorder","order":["<pending step ids in the new order>"]}
+  {"op":"mark_done","id":"<step id>","note":".."}
+  {"op":"done","summary":"<what was built and how it was verified>"}   ONLY when every step is done and the acceptance checks passed"""
+
+
+class RunStopped(Exception):
+    """Unwinds the run: the user pressed Stop or declined to continue past a limit."""
+
+
+class RunState:
+    """Counters the safety limits are measured against."""
+
+    def __init__(self):
+        self.started = time.time()
+        self.steps_started = 0
+        self.consecutive_failures = 0
+        self.tool_calls = 0
+        self.bonus = {"max_steps": 0, "max_planner_calls": 0, "max_runtime_min": 0,
+                      "max_consecutive_failures": 0}
+
+
+def limit_hit(ui, st: RunState, only=None):
+    """(limit_name, message) when a safety limit is reached, else None. `only` restricts
+    the check to some limits (inside a step only the runtime limit can newly trip)."""
+    s = _settings.get().safety()
+    b = st.bonus
+    lim = {k: s[k] + b[k] for k in s}
+    want = (lambda k: only is None or k in only)
+    if want("max_steps") and st.steps_started >= lim["max_steps"]:
+        return "max_steps", f"The run has started {st.steps_started} steps (limit {lim['max_steps']:g})."
+    if want("max_planner_calls") and getattr(ui, "planner_calls", 0) >= lim["max_planner_calls"]:
+        return "max_planner_calls", (f"The Planner has been called {ui.planner_calls} times "
+                                     f"(limit {lim['max_planner_calls']:g}).")
+    minutes = (time.time() - st.started) / 60
+    if want("max_runtime_min") and minutes >= lim["max_runtime_min"]:
+        return "max_runtime_min", (f"The run has been going for {minutes:.0f} minutes "
+                                   f"(limit {lim['max_runtime_min']:g}).")
+    if want("max_consecutive_failures") and st.consecutive_failures >= lim["max_consecutive_failures"]:
+        return "max_consecutive_failures", (f"{st.consecutive_failures} steps in a row have "
+                                            f"failed (limit {lim['max_consecutive_failures']:g}).")
+    return None
+
+
+def enforce_limits(ui, st: RunState, only=None) -> None:
+    """Pause and ask when a limit is hit. Continue extends that limit by its own
+    base amount; Stop ends the run. The plan is never silently truncated."""
+    while True:
+        hit = limit_hit(ui, st, only)
+        if not hit:
+            return
+        name, msg = hit
+        ui.log_terminal(f"Safety limit: {msg}", tag="error")
+        choice = ui.ask_user("Limit reached", f"{msg}\n\nLimit reached. Continue / Stop",
+                             ["Continue", "Stop"])
+        if choice != "Continue":
+            raise RunStopped(msg)
+        base = _settings.get().safety()[name]
+        if name == "max_consecutive_failures":
+            st.consecutive_failures = 0
+        else:
+            st.bonus[name] += base
+        ui.log_terminal(f"Continuing past the {name.replace('_', ' ')} limit.", tag="info")
+
+
+def _tail(text: str, n: int = VERIFY_TAIL_CHARS) -> str:
+    text = (text or "").strip()
+    return text if len(text) <= n else "..." + text[-n:]
+
+
+def build_replan_prompt(ui, goal: str, goal_type: str, plan: Plan, trigger: str,
+                        last: dict) -> str:
+    """Only what the Planner needs: the plan state, the verify output tail and a
+    one-line summary of the changes (plus the goal, truncated, so it can judge)."""
+    verify_line = ""
+    if requires_verification(goal_type):
+        ok = (_verify_state(ui) or {}).get("ok")
+        verify_line = ("BROWSER VERIFICATION: last check PASSED.\n" if ok
+                       else "BROWSER VERIFICATION: not passed yet - do not declare done.\n")
+    final = ("All steps are done. If the acceptance checks pass, reply with a single "
+             "`done` operation and a summary. If something is missing, add steps.\n"
+             if trigger == "final" else "")
+    return (
+        "You are the PLANNER of a two-model engineering agent. A run is in progress; the "
+        "CODING model executes your plan one step at a time. Review the state below and "
+        "adjust the plan only if needed. Prefer {\"op\":\"continue\"} when the plan is "
+        "still right; do not pad the plan.\n\n"
+        f"GOAL ({goal_type}): {goal[:300]}\n\n"
+        f"{plan.state_text()}\n\n"
+        f"WHY YOU ARE BEING CALLED: {trigger}\n"
+        f"LAST STEP: {last.get('step', '-')} -> {last.get('status', '-')}\n"
+        f"CHANGES: {last.get('changes') or 'none recorded'}\n"
+        f"{verify_line}"
+        f"VERIFY OUTPUT (tail):\n{_tail(last.get('verify_tail', '')) or '(none)'}\n\n"
+        f"{final}{REPLAN_OPS}"
+    )
+
+
+def replan(ui, st: RunState, goal: str, goal_type: str, plan: Plan, trigger: str,
+           last: dict) -> bool:
+    """One Planner review. Applies its operations, logs each change as a card and
+    refreshes the checklist. Returns False if the user chose to skip replanning."""
+    enforce_limits(ui, st, only=("max_planner_calls", "max_runtime_min"))
+    prompt = build_replan_prompt(ui, goal, goal_type, plan, trigger, last)
+    ui.log_ai_status("Planning", f"Planner reviewing the plan ({trigger})")
+    while True:
+        try:
+            ops, note = _planner_json(ui, prompt, parse_ops_reply)
+            break
+        except PlannerFailed as e:
+            if e.data.get("error_card"):
+                ui.show_llm_error(e.data)
+            msg = (e.data.get("error") if e.data else e.reason) or "unknown error"
+            choice = ui.ask_user("Planner failed",
+                                 f"The Planner could not review the plan:\n{msg}",
+                                 ["Retry", "Skip replanning", "Stop"])
+            if choice == "Retry":
+                continue
+            if choice == "Skip replanning":
+                ui.log_terminal("Replanning skipped; carrying on with the current plan.",
+                                tag="error")
+                return False
+            raise RunStopped("Planner unavailable")
+    for kind, text in plan.apply_ops(ops):
+        ui.log_plan_change(kind, text)
+    if note:
+        ui.log_terminal(f"Planner: {note}")
+    ui.update_checklist(plan)
+    return True
+
+
+def _is_build(tool_json: str) -> bool:
+    d = parse_tool_call(tool_json) or {}
+    cmd = str(d.get("command") or "")
+    return d.get("tool") == "run_command" and bool(re.search(r"\bbuild\b", cmd))
+
+
+def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_model,
+                 failure_note: str) -> dict:
+    """One attempt at a step: the coder drives the tools until it calls step_done, the
+    attempt fails, or the user stops. Returns a result dict (see _run_step)."""
+    brief = getattr(ui, "plan_brief", None) or {}
+    current_input = (f"Current step: {step.title}\n{step.instruction}"
+                     + (f"\n\nA PREVIOUS ATTEMPT FAILED:\n{failure_note}\nTry a different approach."
+                        if failure_note else ""))
+    protocol_failures = step_failures = free_retries = calls = 0
+    attempt_no = 1
+    results, written, milestone = [], [], ""
+    verified_before = bool((_verify_state(ui) or {}).get("ok"))
+
+    while True:
+        if ui._stop_requested:
+            raise RunStopped("stopped by user")
+        enforce_limits(ui, st, only=("max_runtime_min",))
+        if calls >= STEP_TOOL_CALL_CAP:
+            return {"ok": False, "reason": f"{STEP_TOOL_CALL_CAP} tool calls without finishing the step",
+                    "tail": results, "written": written, "milestone": milestone}
+
+        ui.log_terminal(f"\n--- {step.id}: {step.title}"
+                        + (f"  (retry {attempt_no})" if attempt_no > 1 else "") + " ---")
+        full_prompt = build_system_prompt(ui, goal_type, goal, plan, context_hints, step) + "\n\n"
+        for turn in ui.session_history[-MAX_HISTORY_TURNS:]:
+            full_prompt += _shrink(turn) + "\n"
+        full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
+                        f"{TOOL_REMINDER}\nAgent Choice:")
+
+        data = call_role("coder", full_prompt, notify=ui.log_terminal,
+                         stop=lambda: ui._stop_requested)
+        if "error" in data:
+            ui.show_llm_error(data)
+            return {"ok": False, "reason": f"coder LLM error: {data['error']}",
+                    "tail": results, "written": written, "milestone": milestone}
+        ui._increment_tokens(data.get("eval_count", 0) or 0)
+        response = (data.get("response") or "").strip()
+
+        echo = response if len(response) <= 400 else response[:400] + " ...[truncated]"
+        ui.log_terminal(f"Raw response:\n{echo}", tag="agent")
+        clean = response.replace("```json", "").replace("```", "").strip()
+        if "</think>" in clean:
+            clean = clean.split("</think>")[-1].strip()
+        a, b = clean.find("{"), clean.rfind("}")
+        preamble = ""
+        if a != -1 and b > a:
+            preamble, clean = clean[:a].strip(), clean[a:b + 1]
+
+        st.tool_calls += 1
+        calls += 1
+        ui.log_ai_step(st.tool_calls, 0, clean, preamble, attempt_no)
+        if not clean:
+            result = "Empty response from the model - no tool call to run."
+            ui.log_terminal(result, tag="error")
+        else:
+            result = execute_tool(clean, ui)
+        ok = not _step_failed(clean, result)
+        ui.log_ai_result(ok, result)
+
+        turn_a, turn_s = f"Agent: {clean}", f"System Output: {result}"
+        ui.session_history.extend([turn_a, turn_s])
+        ui.current_turns.extend([turn_a, turn_s])
+
+        if result == "STEP_DONE":
+            msg = (parse_tool_call(clean) or {}).get("message", "")
+            return {"ok": True, "message": msg, "tail": results, "written": written,
+                    "milestone": milestone}
+
+        current_input = result
+        _record_write(ui, clean, result)
+        if result.startswith("Written ->"):
+            wp = (parse_tool_call(clean) or {}).get("path") or ""
+            if wp and os.path.basename(wp) not in written:
+                written.append(os.path.basename(wp))
+        results.append(f"{(parse_tool_call(clean) or {}).get('tool', '?')}: {_shrink(result)}")
+        results[:] = results[-3:]
+
+        if ok and _is_build(clean):
+            milestone = "build passed"
+        if ok and not verified_before and (_verify_state(ui) or {}).get("ok"):
+            milestone = "browser check passed"
+
+        protocol = _protocol_failed(clean, result)
+        if protocol:
+            protocol_failures += 1
+            current_input = f"{result}\n\n{PROTOCOL_RECOVERY}"
+        else:
+            protocol_failures = 0
+        step_failures = 0 if ok else step_failures + 1
+
+        if step_failures >= ATTEMPT_FAIL_AFTER:
+            return {"ok": False, "reason": f"{step_failures} failed tool calls in a row. Last: {_tail(result, 400)}",
+                    "tail": results, "written": written, "milestone": milestone}
+
+        if protocol and free_retries < MAX_FREE_RETRIES:
+            free_retries += 1
+            calls -= 1                       # a malformed reply did no work
+            attempt_no += 1
+            ui.log_terminal(f"Protocol failure {protocol_failures} - retrying without "
+                            f"spending a step ({free_retries}/{MAX_FREE_RETRIES}).", tag="error")
+
+
+def _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model) -> dict:
+    """Run one plan step with up to LOCAL_RETRIES retries. Marks it done or failed.
+    Returns {"status", "verify_tail", "changes", "milestone", "attempts"}."""
+    step.status = ACTIVE
+    ui.update_checklist(plan)
+    ui.log_ai_status("Running", f"{step.id}: {step.title}")
+    ui.session_history.append(f"=== STEP {step.id}: {step.title} ===")
+    failure_note, res = "", {}
+    for attempt in range(1, LOCAL_RETRIES + 2):
+        step.attempts = attempt
+        res = _run_attempt(ui, goal, goal_type, plan, step, context_hints, st,
+                           coding_model, failure_note)
+        if res["ok"]:
+            step.status = DONE
+            break
+        failure_note = res["reason"]
+        if attempt <= LOCAL_RETRIES:
+            ui.log_terminal(f"Step {step.id} failed ({res['reason'][:160]}) - "
+                            f"local retry {attempt}/{LOCAL_RETRIES}.", tag="error")
+        else:
+            step.status = FAILED
+    changes = (f"wrote {', '.join(res['written'])}" if res.get("written") else "no files written")
+    if res.get("message"):
+        changes += f"; coder says: {res['message'][:160]}"
+    out = {"status": "done" if step.status == DONE else "failed",
+           "verify_tail": "\n".join(res.get("tail") or []) or res.get("reason", ""),
+           "changes": changes, "milestone": res.get("milestone", ""), "attempts": step.attempts}
+    ui.update_checklist(plan)
+    ui.log_ai_result(step.status == DONE,
+                     f"{step.id} {'done' if step.status == DONE else 'FAILED'}: {step.title}")
+    return out
+
+
+def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
+               context_hints: str = "", brainstorming_model: str = ""):
+    """Execution phase: the coder works through the plan one step at a time while the
+    Planner keeps the plan up to date. Ends when the Planner confirms completion,
+    the user stops, or the user declines to continue past a safety limit."""
+    ui.verify_state = {"ok": False, "rejections": 0, "errors": [], "built": False}
+    ui.require_verification = requires_verification(goal_type)
+    ui.written_files = {}
+    ui.plan = plan
+    st = RunState()
+    every_n = _settings.get().replan_every_n
+    since_replan = final_nudges = 0
+    last = {"step": "-", "status": "plan created", "changes": "", "verify_tail": ""}
+    stopped = None
 
     try:
+        ui.update_checklist(plan)
         while True:
-            if step >= max_steps:
-                hit_limit = True
-                break
-            if ui_delegate._stop_requested:
-                ui_delegate.log_terminal("Agent stopped by user.\n")
-                ui_delegate.log_ai_status("Stopped", f"halted at step {step + 1}")
-                break
+            if ui._stop_requested:
+                raise RunStopped("stopped by user")
+            enforce_limits(ui, st)
 
-            retry_note = f"  (attempt {attempt})" if attempt > 1 else ""
-            ui_delegate.log_terminal(f"\n--- Step {step + 1}/{max_steps}{retry_note} ---")
+            step = plan.next_runnable()
+            if step is None:
+                if plan.all_done():
+                    if not replan(ui, st, goal, goal_type, plan, "final", last):
+                        break                                  # replanning skipped: finish
+                    if plan.finished and ui.require_verification \
+                            and not (_verify_state(ui) or {}).get("ok"):
+                        plan.finished, plan.summary = False, ""
+                        for kind, text in plan.apply_ops([{"op": "add_step", "step": {
+                                "title": "Verify the result in the browser",
+                                "instruction": "Open the page with browser_action and fix anything "
+                                               "reported until the check passes.",
+                                "acceptance_check": "browser check passes with no errors"}}]):
+                            ui.log_plan_change(kind, text + " (completion needs a browser check)")
+                        ui.update_checklist(plan)
+                    if plan.finished:
+                        break
+                    if plan.all_done():
+                        final_nudges += 1
+                        if final_nudges >= MAX_FINAL_NUDGES:
+                            ui.log_terminal("Planner did not confirm completion or add work; "
+                                            "finishing.", tag="error")
+                            break
+                    since_replan = 0
+                    continue
+                # open steps exist but none is runnable (waiting on failed/blocked deps)
+                if not replan(ui, st, goal, goal_type, plan, "no step can run (blocked or failed)", last):
+                    break
+                if plan.next_runnable() is None and not plan.all_done():
+                    raise RunStopped("no runnable step and the Planner did not unblock the plan")
+                continue
 
-            full_prompt = build_system_prompt(ui_delegate, goal_type, goal, plan,
-                                              context_hints, step, max_steps) + "\n\n"
-            for turn in ui_delegate.session_history[-MAX_HISTORY_TURNS:]:
-                full_prompt += _shrink(turn) + "\n"
-            # The protocol goes last, after the tool result: a long result used
-            # to sit between the rules and the decision and crowd them out.
-            full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
-                            f"{TOOL_REMINDER}\nAgent Choice:")
-
-            response_data = call_role("coder", full_prompt, notify=ui_delegate.log_terminal,
-                                      stop=lambda: ui_delegate._stop_requested)
-
-            if "error" in response_data:
-                ui_delegate.show_llm_error(response_data)
-                # json.dumps so quotes/newlines in the error text can't produce invalid JSON.
-                response = json.dumps({"tool": "complete",
-                                       "message": f"LLM error: {response_data['error']}"})
+            st.steps_started += 1
+            res = _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model)
+            last = {"step": f"{step.id} {step.title}", "status": res["status"]
+                    + (f" after {res['attempts']} attempts" if res["status"] == "failed" else ""),
+                    "changes": res["changes"], "verify_tail": res["verify_tail"]}
+            if res["status"] == "done":
+                since_replan += 1
+                st.consecutive_failures = 0
             else:
-                ui_delegate._increment_tokens(response_data.get("eval_count", 0) or 0)
-                response = (response_data.get("response") or "").strip()
+                st.consecutive_failures += 1
+            reason = ""
+            if res["status"] == "failed":
+                step.replans += 1
+                reason = f"step {step.id} failed after {res['attempts']} attempts"
+            elif res["milestone"]:
+                reason = f"milestone: {res['milestone']}"
+            elif since_replan >= every_n:
+                reason = f"{since_replan} steps completed since the last review"
+            if reason and not plan.all_done():
+                replan(ui, st, goal, goal_type, plan, reason, last)
+                since_replan = 0
+                if step.status == FAILED and plan.get(step.id) and \
+                        plan.get(step.id).status == FAILED:
+                    # Planner said continue on a failed step: retry it, but not forever.
+                    if step.replans >= 3:
+                        keep = ui.ask_user(
+                            "Step keeps failing",
+                            f"{step.id} {step.title} has failed {step.replans} reviews in a row.",
+                            ["Keep trying", "Stop"])
+                        if keep != "Keep trying":
+                            raise RunStopped("step keeps failing")
+                    step.status, step.attempts = PENDING, 0
 
-            # The terminal keeps a short echo; the AI Agent Mode tab holds the
-            # structured, expandable version of the same response.
-            echo = response if len(response) <= 400 else response[:400] + " …[truncated]"
-            ui_delegate.log_terminal(f"Raw response:\n{echo}", tag="agent")
-
-            clean = response.replace("```json", "").replace("```", "").strip()
-            if "</think>" in clean:
-                clean = clean.split("</think>")[-1].strip()
-
-            # Models often narrate before emitting JSON; keep that prose to show
-            # as the card's reasoning line rather than throwing it away.
-            start_idx = clean.find("{")
-            end_idx = clean.rfind("}")
-            preamble = ""
-            if start_idx != -1 and end_idx > start_idx:
-                preamble = clean[:start_idx].strip()
-                clean = clean[start_idx:end_idx + 1]
-
-            ui_delegate.log_ai_step(step + 1, max_steps, clean, preamble, attempt)
-
-            if not clean:
-                result = "Empty response from the model - no tool call to run."
-                ui_delegate.log_terminal(result, tag="error")
-            else:
-                result = execute_tool(clean, ui_delegate)
-
-            ok = not _step_failed(clean, result)
-            ui_delegate.log_ai_result(ok, result)
-
-            turn_a = f"Agent: {clean}"
-            turn_s = f"System Output: {result}"
-            ui_delegate.session_history.extend([turn_a, turn_s])
-            ui_delegate.current_turns.extend([turn_a, turn_s])
-
-            if result == "COMPLETE":
-                ui_delegate.log_ai_status("Complete", f"finished in {step + 1} steps")
-                break
-
-            current_input = result
-            _record_write(ui_delegate, clean, result)
-
-            # ── recovery ────────────────────────────────────────────────
-            protocol = _protocol_failed(clean, result)
-            if protocol:
-                protocol_failures += 1
-                current_input = f"{result}\n\n{PROTOCOL_RECOVERY}"
-            else:
-                protocol_failures = 0
-            step_failures = 0 if ok else step_failures + 1
-
-            # Only a genuinely stuck run goes back to the brainstorming model,
-            # and it gets a compact problem summary rather than the history.
-            # Checked before the retry branch below, so a run stuck on the
-            # protocol can still get guidance instead of silently retrying.
-            if (not ok and brainstorming_model
-                    and step_failures >= CONSULT_AFTER_FAILURES
-                    and consults < MAX_CONSULTS):
-                consults += 1
-                step_failures = 0
-                guidance = consult_brainstorming(
-                    ui_delegate, brainstorming_model, goal, goal_type, plan, brief,
-                    _problem_context(ui_delegate, protocol_failures))
-                if guidance:
-                    current_input = (f"{current_input}\n\nGUIDANCE FROM THE "
-                                     f"BRAINSTORMING MODEL (follow it):\n{guidance}")
-
-            # A malformed reply did no work, so it does not spend a step of the
-            # plan's budget -- that is how runs used to hit the step limit with
-            # the build unfinished. Retries are capped so a model that can never
-            # emit JSON still terminates.
-            if protocol:
-                if free_retries < MAX_FREE_RETRIES:
-                    free_retries += 1
-                    attempt += 1
-                    ui_delegate.log_terminal(
-                        f"Protocol failure {protocol_failures} - retrying without "
-                        f"spending a step ({free_retries}/{MAX_FREE_RETRIES}).",
-                        tag="error")
-                    continue          # same step index, no budget consumed
-                ui_delegate.log_terminal(
-                    f"Protocol failure {protocol_failures} - free retries exhausted, "
-                    "this one counts as a step.", tag="error")
-
-            step += 1
-            attempt = 1
-
-        if hit_limit:
-            # Say what state the work is actually in: "Failed" alone sent people
-            # looking for a crash when the files were written and verified.
-            verified = bool(_verify_state(ui_delegate).get("ok"))
-            wrote = len(getattr(ui_delegate, "written_files", None) or {})
-            status = (f"coding step limit ({max_steps}) reached · {wrote} file(s) written · "
-                      + ("last browser check passed" if verified
-                         else "not verified in the browser"))
-            ui_delegate.log_terminal(
-                f"\nCoding step limit ({max_steps}) reached without an explicit "
-                f"complete. {wrote} file(s) written; "
-                + ("the last browser check passed.\n" if verified
-                   else "the result was not verified.\n")
-                + "Raise the step slider for a build this size.\n", tag="error")
-            ui_delegate.log_ai_status("Stopped" if verified else "Failed", status)
+        summary = plan.summary or "Planner confirmed completion"
+        ui.log_ai_status("Complete", summary[:160])
+        ui.log_terminal(f"\nDone: {summary}", tag="info")
+    except RunStopped as e:
+        stopped = str(e)
+        verified = bool((_verify_state(ui) or {}).get("ok"))
+        wrote = len(getattr(ui, "written_files", None) or {})
+        c = plan.counts()
+        ui.log_terminal(f"\nRun stopped: {stopped}. {c[DONE]} of {plan.live_count()} steps done, "
+                        f"{wrote} file(s) written"
+                        + ("; last browser check passed.\n" if verified else ".\n"), tag="error")
+        ui.log_ai_status("Stopped", f"{stopped} - {c[DONE]}/{plan.live_count()} steps done")
     except Exception as e:
-        # Without this the worker thread died silently and the UI stayed on "RUNNING".
-        ui_delegate.log_terminal(f"Agent crashed: {type(e).__name__}: {e}", tag="error")
-        ui_delegate.log_ai_status("Failed", f"{type(e).__name__}: {e}")
+        ui.log_terminal(f"Agent crashed: {type(e).__name__}: {e}", tag="error")
+        ui.log_ai_status("Failed", f"{type(e).__name__}: {e}")
     finally:
         try:
-            append_session(ui_delegate.current_workspace_path, goal, ui_delegate.current_turns)
-            ui_delegate.log_terminal(
-                f"\nSession saved ({len(ui_delegate.current_turns) // 2} turns).\n")
+            append_session(ui.current_workspace_path, goal, ui.current_turns)
+            ui.log_terminal(f"\nSession saved ({len(ui.current_turns) // 2} turns).\n")
         except Exception as e:
-            ui_delegate.log_terminal(f"Could not save session: {e}", tag="error")
-        ui_delegate.set_running(False)
+            ui.log_terminal(f"Could not save session: {e}", tag="error")
+        ui.set_running(False)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -986,13 +1167,15 @@ def start_planning_thread(ui_delegate, goal: str, max_steps: int, goal_type: str
 
 
 def start_agent_thread(ui_delegate, goal: str, max_steps: int, goal_type: str,
-                       plan: List[str] = None, context_hints: str = ""):
+                       plan=None, context_hints: str = ""):
+    """Run the approved Plan on a worker thread. (`max_steps` is unused; kept so the
+    UI call sites stay stable until they are cleaned up.)"""
     # Tk access must happen on the main thread, so resolve both roles here.
     coding_model = ui_delegate.get_coding_model()
     brainstorming_model = ui_delegate.get_brainstorming_model()
     t = threading.Thread(target=agent_loop,
-                         args=(ui_delegate, goal, max_steps, goal_type, coding_model,
-                               plan, context_hints, brainstorming_model),
+                         args=(ui_delegate, goal, goal_type, coding_model, plan,
+                               context_hints, brainstorming_model),
                          daemon=True)
     t.start()
     return t

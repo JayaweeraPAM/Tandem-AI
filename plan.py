@@ -31,6 +31,7 @@ class Step:
     status: str = PENDING
     attempts: int = 0
     note: str = ""
+    replans: int = 0          # Planner reviews that left this step failed
 
     def to_dict(self) -> dict:
         return {"id": self.id, "title": self.title, "files": self.files,
@@ -198,7 +199,8 @@ class Plan:
             try:
                 log.extend(self._apply_one(op))
             except PlanError as e:
-                log.append(("rejected", f"{(op or {}).get('op', '?')}: {e}"))
+                name = op.get("op", "?") if isinstance(op, dict) else "?"
+                log.append(("rejected", f"{name}: {e}"))
         return log
 
     def _apply_one(self, op) -> List[Tuple[str, str]]:

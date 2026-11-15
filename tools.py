@@ -133,11 +133,11 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
             return _run_command(data, ui_delegate, workspace)
         elif tool == "browser_action":
             return _browser(data, ui_delegate, workspace)
-        elif tool == "complete":
-            return _complete(data, ui_delegate)
+        elif tool in ("step_done", "complete"):
+            return _step_done(data, ui_delegate)
         else:
             msg = (f"Unknown tool: {tool!r}. Valid tools: write_file, read_file, "
-                   "run_command, browser_action, complete")
+                   "run_command, browser_action, step_done")
             ui_delegate.log_terminal(msg, tag="error")
             return msg
 
@@ -255,6 +255,14 @@ def _browser(data, ui_delegate, workspace) -> str:
     state["ok"] = bool(result.get("ok"))
     state["errors"] = result.get("errors", [])
     return result.get("text", "")
+
+
+def _step_done(data, ui_delegate) -> str:
+    """The coder says the current plan step is finished. Whether the whole job is
+    finished is the Planner's call, made against the acceptance checks."""
+    msg = f"Step done: {data.get('message', '')}"
+    ui_delegate.log_terminal(msg, tag="info")
+    return "STEP_DONE"
 
 
 def _complete(data, ui_delegate) -> str:

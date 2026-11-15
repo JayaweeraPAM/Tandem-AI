@@ -29,6 +29,7 @@ from telemetry import cpu_power_estimate, gpu_stats
 import llm
 import settings as _settings
 from role_panel import RolePanel
+from checklist_panel import ChecklistPanel
 from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
                         fallback_plan)
 from ai_output import StepFeed
@@ -486,10 +487,11 @@ class AgentGUI(ctk.CTk):
         ai_frame.configure(fg_color=T.BG_APP)
         ai_frame.grid_rowconfigure(1, weight=1)
         ai_frame.grid_columnconfigure(0, weight=1)
+        ai_frame.grid_columnconfigure(1, weight=0)
 
         # Toolbar: run status on the left, controls on the right.
         ai_bar = ctk.CTkFrame(ai_frame, fg_color="transparent", height=34)
-        ai_bar.grid(row=0, column=0, sticky="ew", padx=2, pady=(2, 8))
+        ai_bar.grid(row=0, column=0, columnspan=2, sticky="ew", padx=2, pady=(2, 8))
         ai_bar.grid_columnconfigure(1, weight=1)
 
         self.ai_status_lbl = ctk.CTkLabel(
@@ -514,6 +516,8 @@ class AgentGUI(ctk.CTk):
         # the composer off the bottom of the window.
         self.ai_feed = StepFeed(ai_frame, height=180)
         self.ai_feed.grid(row=1, column=0, sticky="nsew")
+        self.checklist = ChecklistPanel(ai_frame)
+        self.checklist.grid(row=1, column=1, sticky="ns", padx=(8, 2))
 
         self._build_composer(ai_frame)
 
@@ -545,7 +549,7 @@ class AgentGUI(ctk.CTk):
     def _build_composer(self, parent):
         shell = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=18,
                              border_width=1, border_color=T.BORDER)
-        shell.grid(row=2, column=0, sticky="ew", pady=(10, 2))
+        shell.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 2))
         shell.grid_columnconfigure(0, weight=1)
 
         # ── the prompt itself ─────────────────────────────────────────────
@@ -1220,6 +1224,9 @@ class AgentGUI(ctk.CTk):
         self.current_goal = goal
         self.current_turns = []
         self.plan_brief = {}
+        self.plan = None
+        self.planner_calls = 0
+        self.checklist.clear()
         self._timeline_phase_steps = 0
         self.ai_feed.add_goal(goal, goal_type, context_hints, self._clock())
         self._log_ai_status_impl("Planning", "brainstorming model analysing the task")
@@ -1473,7 +1480,7 @@ class AgentGUI(ctk.CTk):
         self.log_terminal(f"✅ Plan approved — coding model takes over "
                           f"({self.get_coding_model()}).")
         self.plan = plan
-        start_agent_thread(self, goal, max_steps, goal_type, plan.to_lines(), context_hints)
+        start_agent_thread(self, goal, max_steps, goal_type, plan, context_hints)
 
     def _cancel_plan(self, modal):
         modal.destroy()
@@ -1608,6 +1615,63 @@ class AgentGUI(ctk.CTk):
                       hover_color=T.BG_HOVER, text_color=T.TEXT_TERT, command=cancel
                       ).grid(row=6, column=0, pady=(0, 14))
         dlg.protocol("WM_DELETE_WINDOW", cancel)
+        dlg.after(80, lambda: dlg.winfo_exists() and dlg.grab_set())
+
+    # ── living plan hooks (called from the worker thread) ───────────────────
+    def update_checklist(self, plan):
+        snap = [(s.id, s.title, s.status) for s in plan.steps]
+        self._ui_call(self.checklist.update_plan, snap, plan.complexity)
+
+    def log_plan_change(self, kind: str, text: str):
+        self._ui_call(self._log_plan_change_impl, kind, _redact.redact(text))
+
+    def _log_plan_change_impl(self, kind: str, text: str):
+        self._timeline_phase_steps += 1
+        self.ai_feed.add_step(self._timeline_phase_steps, 0,
+                              "note" if kind in ("rejected", "continue") else "plan",
+                              target=text, timestamp=self._clock(), role=T.ROLE_BRAINSTORMING)
+        self.log_terminal(text, tag="info")
+
+    def ask_user(self, title: str, message: str, buttons) -> str:
+        """Blocking prompt for worker threads. Returns the clicked button label; closing
+        the dialog answers with the last button (the safe one: Stop / Skip)."""
+        done, box = threading.Event(), {}
+        self._ui_call(self._ask_user_impl, title, message, list(buttons), box, done)
+        done.wait()
+        return box.get("choice", buttons[-1])
+
+    def _ask_user_impl(self, title, message, buttons, box, done):
+        dlg = ctk.CTkToplevel(self)
+        dlg.title(title)
+        dlg.configure(fg_color=T.BG_APP)
+        dlg.transient(self)
+        dlg.resizable(False, False)
+        self._centre_on_parent(dlg, 520, 240)
+        dlg.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(dlg, text=title, anchor="w", text_color=T.ORANGE,
+                     font=ctk.CTkFont(size=17, weight="bold")
+                     ).grid(row=0, column=0, sticky="ew", padx=22, pady=(20, 6))
+        ctk.CTkLabel(dlg, text=_redact.redact(message), anchor="w", justify="left", wraplength=470,
+                     text_color=T.TEXT_SEC, font=ctk.CTkFont(size=12)
+                     ).grid(row=1, column=0, sticky="ew", padx=22)
+
+        def choose(label):
+            if "choice" in box:
+                return
+            box["choice"] = label
+            if dlg.winfo_exists():
+                dlg.destroy()
+            done.set()
+        foot = ctk.CTkFrame(dlg, fg_color="transparent")
+        foot.grid(row=2, column=0, sticky="w", padx=22, pady=(18, 18))
+        for i, label in enumerate(buttons):
+            primary = i == 0
+            ctk.CTkButton(foot, text=label, width=130, height=34,
+                          fg_color=T.BLUE if primary else T.BG_ELEV_2,
+                          hover_color="#3B9BFF" if primary else T.BG_HOVER,
+                          text_color="#FFFFFF" if primary else T.TEXT_SEC,
+                          command=lambda l=label: choose(l)).pack(side="left", padx=(0, 8))
+        dlg.protocol("WM_DELETE_WINDOW", lambda: choose(buttons[-1]))
         dlg.after(80, lambda: dlg.winfo_exists() and dlg.grab_set())
 
     def show_llm_error(self, data: dict):
