@@ -147,9 +147,14 @@ class AgentGUI(ctk.CTk):
         self.sidebar = sb
 
         # ── Branding ─────────────────────────────────────────────────────
-        ctk.CTkLabel(sb, text="TANDEM AI",
+        brand = ctk.CTkFrame(sb, fg_color="transparent")
+        brand.pack(fill="x", padx=14, pady=(14, 2))
+        ctk.CTkLabel(brand, text="TANDEM AI",
                      font=ctk.CTkFont(size=17, weight="bold"),
-                     text_color="#3498db").pack(anchor="w", padx=14, pady=(14, 2))
+                     text_color="#3498db").pack(side="left")
+        ctk.CTkButton(brand, text="⚙", width=30, height=28, fg_color="#1f2937",
+                      hover_color="#374151", font=ctk.CTkFont(size=16),
+                      command=self.open_settings).pack(side="right")
         
         # ── Model configuration ──────────────────────────────────────────
         # Two independent roles: one model does the thinking, one does the work.
@@ -333,6 +338,19 @@ class AgentGUI(ctk.CTk):
             corner_radius=10)
         menu.pack(anchor="w", padx=14, pady=(1, 4))
         return menu
+
+    def open_settings(self):
+        """Settings window (providers, keys, models). Single instance."""
+        win = getattr(self, "_settings_win", None)
+        if win is not None and win.winfo_exists():
+            win.focus_force()
+            return
+        from settings_ui import SettingsWindow
+        self._settings_win = SettingsWindow(self, on_change=self._providers_changed)
+
+    def _providers_changed(self):
+        """Hook: provider/model data changed in Settings."""
+        pass
 
     def _sep(self, parent):
         """Draw a thin horizontal separator."""

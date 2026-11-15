@@ -1,0 +1,353 @@
+"""Settings window: Providers tab (one card per provider) + General tab."""
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
+
+import llm
+import redact
+import secrets_store
+import settings
+import theme as T
+from providers import ProviderError
+
+
+def _bg(widget, work, done):
+    """Run work() off the UI thread, then done(result, error) on it."""
+    def run():
+        try:
+            res, err = work(), None
+        except ProviderError as e:
+            res, err = None, e.message
+        except Exception as e:
+            res, err = None, str(e)
+        err = redact.redact(err) if err else err
+        try:
+            widget.after(0, lambda: done(res, err))
+        except (RuntimeError, tk.TclError):
+            pass  # window closed meanwhile
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _headers_to_text(h: dict) -> str:
+    return "\n".join(f"{k}: {v}" for k, v in (h or {}).items())
+
+
+def _text_to_headers(t: str) -> dict:
+    out = {}
+    for line in t.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            if k.strip():
+                out[k.strip()] = v.strip()
+    return out
+
+
+class ProviderCard(ctk.CTkFrame):
+    def __init__(self, master, cfg, on_change, on_remove=None):
+        super().__init__(master, fg_color=T.BG_ELEV, corner_radius=12,
+                         border_width=1, border_color=T.BORDER)
+        self.pid, self.cfg, self.on_change = cfg.id, cfg, on_change
+        self.S = settings.get()
+        self.grid_columnconfigure(1, weight=1)
+
+        # header: dot, name, enable switch
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, columnspan=3, sticky="ew", padx=12, pady=(10, 4))
+        head.grid_columnconfigure(1, weight=1)
+        self.dot = ctk.CTkLabel(head, text="●", font=ctk.CTkFont(size=16), width=18)
+        self.dot.grid(row=0, column=0)
+        tag = "local" if cfg.local else "cloud"
+        ctk.CTkLabel(head, text=f"{cfg.name}", font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color=T.TEXT).grid(row=0, column=1, sticky="w", padx=6)
+        ctk.CTkLabel(head, text=tag, text_color=T.TEXT_TERT,
+                     font=ctk.CTkFont(size=11)).grid(row=0, column=2, padx=6)
+        self.enabled = ctk.BooleanVar(value=cfg.enabled)
+        ctk.CTkSwitch(head, text="", variable=self.enabled, width=40,
+                      command=self._toggle).grid(row=0, column=3)
+        if on_remove:
+            ctk.CTkButton(head, text="Remove", width=64, height=24, fg_color=T.BG_ELEV_2,
+                          hover_color=T.BG_HOVER, text_color=T.RED,
+                          command=lambda: on_remove(cfg.id)).grid(row=0, column=4, padx=(8, 0))
+
+        # base url
+        ctk.CTkLabel(self, text="Base URL", text_color=T.TEXT_SEC,
+                     font=ctk.CTkFont(size=11)).grid(row=1, column=0, sticky="w", padx=(12, 6))
+        self.url = ctk.CTkEntry(self, fg_color=T.BG_ELEV_2, border_color=T.BORDER)
+        self.url.insert(0, cfg.base_url)
+        self.url.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 12), pady=2)
+        self.url.bind("<FocusOut>", lambda e: self._save_url())
+
+        # api key
+        self.key_row = 2
+        if cfg.needs_key or cfg.kind != "ollama":
+            ctk.CTkLabel(self, text="API key", text_color=T.TEXT_SEC,
+                         font=ctk.CTkFont(size=11)).grid(row=2, column=0, sticky="w", padx=(12, 6))
+            self.key = ctk.CTkEntry(self, show="•", fg_color=T.BG_ELEV_2, border_color=T.BORDER,
+                                    placeholder_text="stored in Windows Credential Manager"
+                                    if not cfg.needs_key else "paste key, then Save")
+            if secrets_store.has_key(cfg.id):
+                self.key.insert(0, "•" * 12)       # placeholder only; real key never shown
+                self._key_untouched = True
+            else:
+                self._key_untouched = False
+            self.key.grid(row=2, column=1, sticky="ew", pady=2)
+            self.key.bind("<Key>", lambda e: self._key_edit())
+            btns = ctk.CTkFrame(self, fg_color="transparent")
+            btns.grid(row=2, column=2, padx=(6, 12))
+            self.show_btn = ctk.CTkButton(btns, text="Show", width=48, height=26,
+                                          fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                                          command=self._toggle_show)
+            self.show_btn.pack(side="left", padx=2)
+            ctk.CTkButton(btns, text="Save", width=48, height=26, command=self._save_key
+                          ).pack(side="left", padx=2)
+            ctk.CTkButton(btns, text="Clear", width=48, height=26, fg_color=T.BG_ELEV_2,
+                          hover_color=T.BG_HOVER, text_color=T.RED,
+                          command=self._clear_key).pack(side="left", padx=2)
+        else:
+            self.key = None
+
+        # custom headers (collapsible)
+        self.hdr_toggle = ctk.CTkButton(self, text="▸ Custom headers", anchor="w", height=22,
+                                        fg_color="transparent", hover_color=T.BG_HOVER,
+                                        text_color=T.TEXT_SEC, command=self._toggle_headers)
+        self.hdr_toggle.grid(row=3, column=0, columnspan=3, sticky="w", padx=8)
+        self.hdr_box = ctk.CTkTextbox(self, height=56, fg_color=T.BG_ELEV_2,
+                                      border_color=T.BORDER, border_width=1)
+        self.hdr_box.insert("1.0", _headers_to_text(cfg.headers))
+        self.hdr_box.bind("<FocusOut>", lambda e: self._save_headers())
+        self._hdr_open = False
+
+        # actions + result
+        act = ctk.CTkFrame(self, fg_color="transparent")
+        act.grid(row=5, column=0, columnspan=3, sticky="ew", padx=12, pady=(4, 10))
+        self.test_btn = ctk.CTkButton(act, text="Test connection", width=120, height=28,
+                                      command=self.test)
+        self.test_btn.pack(side="left")
+        self.fetch_btn = ctk.CTkButton(act, text="Fetch models", width=110, height=28,
+                                       fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                                       command=self.fetch)
+        self.fetch_btn.pack(side="left", padx=8)
+        self.result = ctk.CTkLabel(act, text="", anchor="w", justify="left", wraplength=420,
+                                   font=ctk.CTkFont(size=11), text_color=T.TEXT_SEC)
+        self.result.pack(side="left", fill="x", expand=True, padx=4)
+        self.models_lbl = ctk.CTkLabel(self, text="", anchor="w", justify="left", wraplength=560,
+                                       font=ctk.CTkFont(size=10), text_color=T.TEXT_TERT)
+        self.models_lbl.grid(row=6, column=0, columnspan=3, sticky="w", padx=12, pady=(0, 8))
+        self.refresh_models_label()
+        self.refresh_dot()
+
+    # -- persistence -----------------------------------------------------
+    def _save_url(self):
+        self.S.set_provider(self.pid, base_url=self.url.get().strip())
+
+    def _save_headers(self):
+        self.S.set_provider(self.pid, headers=_text_to_headers(self.hdr_box.get("1.0", "end")))
+        redact.refresh()
+
+    def _toggle(self):
+        self.S.set_provider(self.pid, enabled=bool(self.enabled.get()))
+        self.refresh_dot()
+        self.on_change()
+
+    def _key_edit(self):
+        if getattr(self, "_key_untouched", False):
+            self.key.delete(0, "end")          # first keystroke replaces the placeholder
+            self._key_untouched = False
+
+    def _save_key(self):
+        if getattr(self, "_key_untouched", False):
+            return
+        try:
+            secrets_store.set_key(self.pid, self.key.get())
+        except Exception as e:
+            messagebox.showerror("Tandem AI", f"Could not save key: {e}")
+            return
+        self.key.delete(0, "end")
+        if secrets_store.has_key(self.pid):
+            self.key.insert(0, "•" * 12)
+            self._key_untouched = True
+        self.key.configure(show="•")
+        self.show_btn.configure(text="Show")
+        self.result.configure(text="Key saved to Credential Manager", text_color=T.TEXT_SEC)
+
+    def _clear_key(self):
+        secrets_store.delete_key(self.pid)
+        self.key.delete(0, "end")
+        self._key_untouched = False
+        self.result.configure(text="Key removed", text_color=T.TEXT_SEC)
+        llm.status.pop(self.pid, None)
+        self.refresh_dot()
+        self.on_change()
+
+    def _toggle_show(self):
+        if self.key.cget("show"):
+            if getattr(self, "_key_untouched", False):
+                self.key.delete(0, "end")
+                self.key.insert(0, secrets_store.get_key(self.pid))
+                self._key_untouched = False
+            self.key.configure(show="")
+            self.show_btn.configure(text="Hide")
+        else:
+            self.key.configure(show="•")
+            self.show_btn.configure(text="Show")
+
+    def _toggle_headers(self):
+        self._hdr_open = not self._hdr_open
+        if self._hdr_open:
+            self.hdr_box.grid(row=4, column=0, columnspan=3, sticky="ew", padx=12, pady=2)
+        else:
+            self.hdr_box.grid_forget()
+        self.hdr_toggle.configure(text=("▾" if self._hdr_open else "▸") + " Custom headers")
+
+    # -- actions ---------------------------------------------------------
+    def _commit(self):
+        self._save_url()
+        self._save_headers()
+        if self.key is not None and not getattr(self, "_key_untouched", False) \
+                and self.key.get().strip():
+            self._save_key()
+
+    def test(self):
+        self._commit()
+        self.test_btn.configure(state="disabled", text="Testing…")
+        self.result.configure(text="", text_color=T.TEXT_SEC)
+
+        def done(res, err):
+            self.test_btn.configure(state="normal", text="Test connection")
+            ok, ms, msg = res if res else (False, 0, err)
+            self.result.configure(text=f"{'✓' if ok else '✗'} {msg}" + (f"  ·  {ms} ms" if ok else ""),
+                                  text_color=T.GREEN if ok else T.RED)
+            self.refresh_dot()
+            self.on_change()
+        _bg(self, lambda: llm.test_connection(self.pid), done)
+
+    def fetch(self):
+        self._commit()
+        self.fetch_btn.configure(state="disabled", text="Fetching…")
+
+        def done(models, err):
+            self.fetch_btn.configure(state="normal", text="Fetch models")
+            if err:
+                self.result.configure(text=f"✗ {err}", text_color=T.RED)
+            else:
+                self.result.configure(text=f"✓ {len(models)} models cached", text_color=T.GREEN)
+            self.refresh_models_label()
+            self.refresh_dot()
+            self.on_change()
+        _bg(self, lambda: llm.fetch_models(self.pid), done)
+
+    def refresh_models_label(self):
+        m = llm.models_for(self.pid)
+        if not m:
+            self.models_lbl.configure(text="No models cached — press Fetch models")
+        else:
+            shown = ", ".join(m[:12]) + (f"  … +{len(m) - 12} more" if len(m) > 12 else "")
+            self.models_lbl.configure(text=f"{len(m)} models: {shown}")
+
+    def refresh_dot(self):
+        self.dot.configure(text_color=llm.status_color(self.pid))
+
+
+class SettingsWindow(ctk.CTkToplevel):
+    def __init__(self, master, on_change=lambda: None):
+        super().__init__(master)
+        self.title("Tandem AI — Settings")
+        self.geometry("760x780")
+        self.configure(fg_color=T.BG_APP)
+        self.on_change = on_change
+        self.S = settings.get()
+        self.transient(master)
+        self.after(150, self.focus_force)
+
+        tabs = ctk.CTkTabview(self, fg_color=T.BG_APP)
+        tabs.pack(fill="both", expand=True, padx=10, pady=10)
+        self.prov_tab = tabs.add("Providers")
+        gen = tabs.add("General")
+
+        top = ctk.CTkFrame(self.prov_tab, fg_color="transparent")
+        top.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(top, text="Keys are stored in Windows Credential Manager, never in settings.json.",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11)).pack(side="left")
+        ctk.CTkButton(top, text="+ Add custom provider", width=160, height=28,
+                      command=self._add_custom).pack(side="right")
+        self.scroll = ctk.CTkScrollableFrame(self.prov_tab, fg_color="transparent")
+        self.scroll.pack(fill="both", expand=True)
+        self.cards = {}
+        self._rebuild()
+
+        # General tab
+        ctk.CTkLabel(gen, text="Ollama keep_alive", text_color=T.TEXT_SEC).pack(anchor="w", padx=12, pady=(14, 2))
+        self.keep = ctk.CTkEntry(gen, width=120, fg_color=T.BG_ELEV_2)
+        self.keep.insert(0, self.S.keep_alive)
+        self.keep.pack(anchor="w", padx=12)
+        self.keep.bind("<FocusOut>", lambda e: self._save_keep())
+        ctk.CTkLabel(gen, text="How long Ollama keeps a model in memory after a call (e.g. 30m, 1h, -1 = forever).",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=12, pady=2)
+        row = ctk.CTkFrame(gen, fg_color="transparent")
+        row.pack(anchor="w", padx=12, pady=18)
+        ctk.CTkButton(row, text="Export settings (no keys)", command=self._export).pack(side="left")
+        ctk.CTkButton(row, text="Import settings", fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                      command=self._import).pack(side="left", padx=8)
+
+    def _save_keep(self):
+        v = self.keep.get().strip()
+        if v:
+            self.S.data["ollama"]["keep_alive"] = v
+            self.S.save()
+
+    def _rebuild(self):
+        for w in self.scroll.winfo_children():
+            w.destroy()
+        self.cards = {}
+        for pid, cfg in llm.configs().items():
+            card = ProviderCard(self.scroll, cfg, self.on_change,
+                                on_remove=self._remove if not cfg.builtin else None)
+            card.pack(fill="x", pady=5, padx=2)
+            self.cards[pid] = card
+
+    def _add_custom(self):
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Add custom provider")
+        dlg.geometry("420x200")
+        dlg.transient(self)
+        dlg.after(100, dlg.grab_set)
+        ctk.CTkLabel(dlg, text="Name").pack(anchor="w", padx=16, pady=(14, 2))
+        name = ctk.CTkEntry(dlg)
+        name.pack(fill="x", padx=16)
+        ctk.CTkLabel(dlg, text="OpenAI-compatible base URL (ending in /v1)").pack(anchor="w", padx=16, pady=(8, 2))
+        url = ctk.CTkEntry(dlg)
+        url.insert(0, "https://")
+        url.pack(fill="x", padx=16)
+
+        def ok():
+            if name.get().strip() and url.get().strip():
+                self.S.add_custom(name.get().strip(), url.get().strip())
+                dlg.destroy()
+                self._rebuild()
+                self.on_change()
+        ctk.CTkButton(dlg, text="Add", command=ok).pack(pady=14)
+
+    def _remove(self, pid):
+        if messagebox.askyesno("Tandem AI", "Remove this provider and its saved key?"):
+            self.S.remove_custom(pid)
+            secrets_store.delete_key(pid)
+            self._rebuild()
+            self.on_change()
+
+    def _export(self):
+        p = filedialog.asksaveasfilename(defaultextension=".json", initialfile="tandem-settings.json")
+        if p:
+            self.S.export_to(p)
+
+    def _import(self):
+        p = filedialog.askopenfilename(filetypes=[("JSON", "*.json")])
+        if p:
+            try:
+                self.S.import_from(p)
+            except Exception as e:
+                messagebox.showerror("Tandem AI", f"Import failed: {e}")
+                return
+            self._rebuild()
+            self.on_change()
