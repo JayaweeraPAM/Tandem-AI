@@ -1,0 +1,1488 @@
+# -*- coding: utf-8 -*-
+"""Upgraded AI Agent UI — Layout-fixed version
+
+Fixes applied:
+- Input bar: 2-row stacked layout so controls aren't crammed on one line
+- Terminal textbox gets row weight so it fills the tab properly
+- Sidebar uses CTkScrollableFrame to prevent clipping at bottom
+- Sparkline height reduced, telemetry labels get explicit text_color
+- File tree auto-populates on launch
+- Proper grid_columnconfigure weights for goal entry
+"""
+
+import os
+import threading
+import datetime
+from pathlib import Path
+from typing import List
+
+import psutil
+import customtkinter as ctk
+
+from config import (MEMORY_ROOT, BRAINSTORMING_MODEL_NAME,
+                    CODING_MODEL_NAME, WORKSPACE_ROOT, UIUX_SKILL_DIR)
+from utils import strip_ansi
+from memory import load_memory, save_memory, memory_file
+from telemetry import cpu_power_estimate, gpu_stats
+from api_client import fetch_ollama_models_sync
+from agent_core import start_agent_thread, start_planning_thread, brief_summary
+from ai_output import StepFeed
+import design_intel
+from tools import parse_tool_call
+import theme as T
+
+# ── GUI Appearance ────────────────────────────────────────────────────────────
+ctk.set_appearance_mode("Dark")
+ctk.set_default_color_theme("blue")
+
+
+def new_build_workspace() -> Path:
+    """An empty, timestamped build folder for this launch.
+
+    Timestamped rather than wiped: the workspace is guaranteed empty at launch
+    without ever deleting a previous build. Use "Browse Workspace Folder" to
+    point the agent at an existing project instead.
+    """
+    WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = WORKSPACE_ROOT / f"build-{stamp}"
+    suffix = 2
+    while path.exists():                    # two launches in the same second
+        path = WORKSPACE_ROOT / f"build-{stamp}-{suffix}"
+        suffix += 1
+    path.mkdir(parents=True)
+    return path
+
+# ╔══════════════════════════════════════════════════════════════════════════════
+# ║  MAIN GUI
+# ╚══════════════════════════════════════════════════════════════════════════════
+
+class AgentGUI(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("🤖 AI Agent by MJ — Workspace")
+        self.geometry("1500x900")
+        self.resizable(True, True)
+
+        # ── State ──────────────────────────────────────────────────────────
+        # A fresh empty folder per launch. Using os.getcwd() meant every run
+        # started on top of the agent's own source tree, so the workspace was
+        # never empty and builds landed next to the .py files.
+        self.current_workspace_path: str = str(new_build_workspace())
+        self.session_history: List[str] = []
+        self.current_turns: List[str] = []
+        self.current_goal: str = ""
+        self._agent_running: bool = False
+        self._stop_requested: bool = False
+        self._scroll_locked: bool = False
+        self._active_tool: str = ""
+        self._session_start = None
+        self._token_counter: int = 0
+        self._power_history: List[float] = []
+        # Set by the tool layer; gates the 'complete' tool for web builds.
+        self.verify_state: dict = {"ok": False, "rejections": 0, "errors": [], "built": False}
+        self.require_verification: bool = False
+        # Produced by the brainstorming model, consumed by the coding model.
+        self.plan_brief: dict = {}
+        # Brainstorming + approval cards already on the timeline, so the coding
+        # steps can carry on numbering from where they left off.
+        self._timeline_phase_steps: int = 0
+
+        # ── Build ──────────────────────────────────────────────────────────
+        self._build_layout()
+        self.update_hardware_telemetry()
+        self.refresh_memory_panel()
+        self.refresh_file_tree()          # auto-populate on launch
+        self.fetch_ollama_models()        # fetch available Ollama models
+
+        self.log_terminal("=== AI Agent by MJ — Console Initialized ===")
+        self.log_terminal(f"Workspace : {self.current_workspace_path}  (new, empty)")
+        self.log_terminal(f"Memory DB : {MEMORY_ROOT}")
+        if design_intel.is_available():
+            self.log_terminal("Design    : ui-ux-pro-max catalogue loaded "
+                              "(palette, type pairing and motion per build)")
+        else:
+            self.log_terminal(
+                f"Design    : ui-ux-pro-max not found at {UIUX_SKILL_DIR} — "
+                "falling back to the built-in quality bar", tag="error")
+        self.log_terminal("Ready.\n")
+
+        # ── Shortcuts ──────────────────────────────────────────────────────
+        self.bind_all("<Control-Return>", lambda e: self.start_agent_pipeline())
+        self.bind_all("<Escape>", lambda e: self.request_stop())
+        self.bind_all("<Control-k>", lambda e: self.clear_log())
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  LAYOUT
+    # ══════════════════════════════════════════════════════════════════════
+    def _build_layout(self):
+        self.grid_columnconfigure(0, weight=0, minsize=280)   # sidebar
+        self.grid_columnconfigure(1, weight=1)                # centre tabs
+        self.grid_rowconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=0)                   # footer
+
+        self._build_sidebar()
+        self._build_center_panel()
+        self._build_footer()
+
+    # ── Sidebar ───────────────────────────────────────────────────────────
+    def _build_sidebar(self):
+        # Outer fixed-width container
+        sb_outer = ctk.CTkFrame(self, width=280, corner_radius=0, fg_color="#111116")
+        sb_outer.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        sb_outer.grid_propagate(False)
+        sb_outer.grid_rowconfigure(0, weight=1)
+        sb_outer.grid_columnconfigure(0, weight=1)
+
+        # Inner scrollable frame so nothing gets clipped
+        sb = ctk.CTkScrollableFrame(sb_outer, fg_color="#111116", scrollbar_button_color="#222230",
+                                     scrollbar_button_hover_color="#333340")
+        sb.grid(row=0, column=0, sticky="nsew")
+        self.sidebar = sb
+
+        # ── Branding ─────────────────────────────────────────────────────
+        ctk.CTkLabel(sb, text="AI AGENT  by MJ",
+                     font=ctk.CTkFont(size=17, weight="bold"),
+                     text_color="#3498db").pack(anchor="w", padx=14, pady=(14, 2))
+        
+        # ── Model configuration ──────────────────────────────────────────
+        # Two independent roles: one model does the thinking, one does the work.
+        ctk.CTkLabel(sb, text="MODEL CONFIGURATION",
+                     font=ctk.CTkFont(size=10, weight="bold"),
+                     text_color="#6e7681").pack(anchor="w", padx=14, pady=(8, 2))
+
+        self.brainstorming_model_var = ctk.StringVar(value=BRAINSTORMING_MODEL_NAME)
+        self.brainstorming_model_menu = self._build_role_selector(
+            sb, "Brainstorming Model", self.brainstorming_model_var)
+
+        self.coding_model_var = ctk.StringVar(value=CODING_MODEL_NAME)
+        self.coding_model_menu = self._build_role_selector(
+            sb, "Coding Model", self.coding_model_var)
+
+        ctk.CTkLabel(sb, text="Endpoint: Local Ollama",
+                     font=ctk.CTkFont(size=11), text_color="#6e7681").pack(anchor="w", padx=14, pady=1)
+
+        self.workspace_lbl = ctk.CTkLabel(sb,
+                     text=f"📁 {os.path.basename(self.current_workspace_path)}",
+                     font=ctk.CTkFont(size=12, weight="bold"), text_color="#3498db")
+        self.workspace_lbl.pack(anchor="w", padx=14, pady=(6, 2))
+
+        self._sep(sb)
+
+        # ── Telemetry (Moved above Workspace Files) ──────────────────────
+        tel = ctk.CTkFrame(sb, fg_color="#16161a", corner_radius=12)
+        tel.pack(fill="x", padx=14, pady=4)
+
+        ctk.CTkLabel(tel, text="SYSTEM PERFORMANCE",
+                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").pack(anchor="w", padx=10, pady=(8, 4))
+
+        mono = ctk.CTkFont(family="Courier New", size=11)
+
+        self.cpu_lbl = ctk.CTkLabel(tel, text="CPU    :   0 %", font=mono, text_color="#c9d1d9")
+        self.cpu_lbl.pack(anchor="w", padx=10, pady=1)
+        self.cpu_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#3498db")
+        self.cpu_bar.set(0); self.cpu_bar.pack(fill="x", padx=10, pady=(0, 4))
+
+        self.gpu_lbl = ctk.CTkLabel(tel, text="GPU    :   0 %", font=mono, text_color="#c9d1d9")
+        self.gpu_lbl.pack(anchor="w", padx=10, pady=1)
+        self.gpu_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#9b59b6")
+        self.gpu_bar.set(0); self.gpu_bar.pack(fill="x", padx=10, pady=(0, 4))
+
+        self.vram_lbl = ctk.CTkLabel(tel, text="VRAM   :  0/0 MB", font=mono, text_color="#c9d1d9")
+        self.vram_lbl.pack(anchor="w", padx=10, pady=1)
+        self.vram_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#e74c3c")
+        self.vram_bar.set(0); self.vram_bar.pack(fill="x", padx=10, pady=(0, 4))
+
+        self.ram_lbl = ctk.CTkLabel(tel, text="RAM    :   0 %", font=mono, text_color="#c9d1d9")
+        self.ram_lbl.pack(anchor="w", padx=10, pady=1)
+        self.ram_bar = ctk.CTkProgressBar(tel, height=4, progress_color="#2ecc71")
+        self.ram_bar.set(0); self.ram_bar.pack(fill="x", padx=10, pady=(0, 4))
+
+        ctk.CTkFrame(tel, height=1, fg_color="#2b2b2b").pack(fill="x", padx=10, pady=2)
+
+        # Power sparkline (compact)
+        self.power_canvas = ctk.CTkCanvas(tel, height=36, bg="#0d1117", highlightthickness=0)
+        self.power_canvas.pack(fill="x", padx=10, pady=(2, 2))
+
+        self.power_lbl = ctk.CTkLabel(tel, text="Total Power:  0.0 W",
+                     font=ctk.CTkFont(family="Courier New", size=11, weight="bold"),
+                     text_color="#f39c12")
+        self.power_lbl.pack(anchor="w", padx=10, pady=(2, 8))
+
+        self._sep(sb)
+
+        # ── Stop Agent Button (Moved prominent & above files) ────────────
+        self.stop_btn = ctk.CTkButton(sb, text="⏹ STOP AGENT",
+                      fg_color="#3d1a1a", hover_color="#5a2424",
+                      border_width=1, border_color="#7f1d1d",
+                      text_color="#f87171",
+                      font=ctk.CTkFont(size=11, weight="bold"),
+                      corner_radius=10,
+                      command=self.request_stop)
+        self.stop_btn.pack(fill="x", padx=14, pady=4)
+
+        self._sep(sb)
+
+        # ── Workspace files (Repositioned below Stop button) ────────────────
+        ctk.CTkLabel(sb, text="WORKSPACE FILES",
+                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").pack(anchor="w", padx=14, pady=(4, 2))
+
+        self.file_tree = ctk.CTkScrollableFrame(sb, height=350, fg_color="#16161a", corner_radius=12,
+                                                scrollbar_button_color="#222230",
+                                                scrollbar_button_hover_color="#333340")
+        self.file_tree.pack(fill="x", padx=14, pady=2)
+
+        self._sep(sb)
+
+        # ── Memory panel (Relocated down) ────────────────────────────────────
+        ctk.CTkLabel(sb, text="FOLDER MEMORY",
+                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").pack(anchor="w", padx=14, pady=(4, 2))
+
+        mem_frame = ctk.CTkFrame(sb, fg_color="#16161a", corner_radius=12)
+        mem_frame.pack(fill="x", padx=14, pady=2)
+
+        self.mem_sessions_lbl = ctk.CTkLabel(mem_frame, text="Sessions : 0",
+                     font=ctk.CTkFont(family="Courier New", size=11), text_color="#58a6ff")
+        self.mem_sessions_lbl.pack(anchor="w", padx=10, pady=(7, 1))
+
+        self.mem_files_lbl = ctk.CTkLabel(mem_frame, text="Files logged: 0",
+                     font=ctk.CTkFont(family="Courier New", size=11), text_color="#58a6ff")
+        self.mem_files_lbl.pack(anchor="w", padx=10, pady=1)
+
+        self.mem_facts_lbl = ctk.CTkLabel(mem_frame, text="Facts: 0",
+                     font=ctk.CTkFont(family="Courier New", size=11), text_color="#3fb950")
+        self.mem_facts_lbl.pack(anchor="w", padx=10, pady=(1, 2))
+
+        self.mem_last_lbl = ctk.CTkLabel(mem_frame, text="Last goal: —",
+                     font=ctk.CTkFont(size=10), text_color="#6e7681", wraplength=230, justify="left")
+        self.mem_last_lbl.pack(anchor="w", padx=10, pady=(2, 6))
+
+        # Memory facts inline list
+        self.facts_container = ctk.CTkFrame(mem_frame, fg_color="transparent")
+        self.facts_container.pack(fill="x", padx=6, pady=(0, 6))
+        self._refresh_facts_ui()
+
+        # Memory action buttons
+        btn_row = ctk.CTkFrame(sb, fg_color="transparent")
+        btn_row.pack(fill="x", padx=14, pady=4)
+        btn_row.grid_columnconfigure((0, 1), weight=1)
+
+        ctk.CTkButton(btn_row, text="🗑 Clear Memory", height=28,
+                      fg_color="#3d1a1a", hover_color="#5a2424",
+                      border_width=1, border_color="#7f1d1d",
+                      font=ctk.CTkFont(size=11), corner_radius=8,
+                      command=self.clear_folder_memory).grid(row=0, column=0, padx=(0, 3), sticky="ew")
+
+        ctk.CTkButton(btn_row, text="📋 View Sessions", height=28,
+                      fg_color="#1f2937", hover_color="#2d3a4a",
+                      border_width=1, border_color="#374151",
+                      font=ctk.CTkFont(size=11), corner_radius=8,
+                      command=self.view_memory_sessions).grid(row=0, column=1, padx=(3, 0), sticky="ew")
+
+        # Fact entry
+        fact_row = ctk.CTkFrame(sb, fg_color="transparent")
+        fact_row.pack(fill="x", padx=14, pady=(2, 4))
+        fact_row.grid_columnconfigure(0, weight=1)
+
+        self.fact_entry = ctk.CTkEntry(fact_row, placeholder_text="Add a memory fact…",
+                                       height=28, font=ctk.CTkFont(size=11), corner_radius=8)
+        self.fact_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4))
+        self.fact_entry.bind("<Return>", lambda e: self.add_fact())
+
+        ctk.CTkButton(fact_row, text="Add", width=40, height=28,
+                      font=ctk.CTkFont(size=11), corner_radius=8,
+                      command=self.add_fact).grid(row=0, column=1)
+
+        self._sep(sb)
+
+        # ── Active tool indicator ────────────────────────────────────────
+        self.active_tool_lbl = ctk.CTkLabel(sb, text="",
+                     font=ctk.CTkFont(size=11), text_color="#ffb86c")
+        self.active_tool_lbl.pack(anchor="w", padx=14, pady=(2, 2))
+
+        # ── Utility buttons ──────────────────────────────────────────────
+        ctk.CTkButton(sb, text="📁 Browse Workspace Folder",
+                      fg_color="#1f1f1f", hover_color="#2d2d2d",
+                      border_width=1, border_color="#3a3a3a",
+                      font=ctk.CTkFont(size=11), corner_radius=10,
+                      command=self.browse_workspace_folder).pack(fill="x", padx=14, pady=2)
+
+        # Status indicator
+        self.status_lbl = ctk.CTkLabel(sb, text="● SYSTEM READY",
+                     text_color="#2ecc71", font=ctk.CTkFont(size=12, weight="bold"))
+        self.status_lbl.pack(anchor="w", padx=14, pady=(6, 14))
+
+    def _build_role_selector(self, parent, label: str, variable) -> ctk.CTkOptionMenu:
+        """One labelled model dropdown, styled like the rest of the sidebar."""
+        ctk.CTkLabel(parent, text=label,
+                     font=ctk.CTkFont(size=11, weight="bold"),
+                     text_color="#8b949e").pack(anchor="w", padx=14, pady=(4, 1))
+        menu = ctk.CTkOptionMenu(
+            parent, values=[variable.get()],
+            variable=variable,
+            width=250, height=28,
+            font=ctk.CTkFont(size=11),
+            fg_color="#1f2937", button_color="#374151",
+            button_hover_color="#4b5563",
+            corner_radius=10)
+        menu.pack(anchor="w", padx=14, pady=(1, 4))
+        return menu
+
+    def _sep(self, parent):
+        """Draw a thin horizontal separator."""
+        ctk.CTkFrame(parent, height=1, fg_color="#21262d").pack(fill="x", padx=14, pady=6)
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  MODEL ROLES
+    #  The agent asks for a role, never for a specific model. The two roles
+    #  are independent: changing one leaves the other alone.
+    # ══════════════════════════════════════════════════════════════════════
+
+    def get_brainstorming_model(self) -> str:
+        """The model that analyses, brainstorms and plans."""
+        return self.brainstorming_model_var.get() or BRAINSTORMING_MODEL_NAME
+
+    def get_coding_model(self) -> str:
+        """The model that writes files, runs commands and drives the browser."""
+        return self.coding_model_var.get() or CODING_MODEL_NAME
+
+    # ── Centre tabbed panel ───────────────────────────────────────────────
+    def _build_center_panel(self):
+        center = ctk.CTkTabview(self, fg_color="#0d1117",
+                                segmented_button_fg_color="#161b22",
+                                segmented_button_selected_color="#1f6feb",
+                                segmented_button_selected_hover_color="#388bfd",
+                                segmented_button_unselected_color="#21262d",
+                                segmented_button_unselected_hover_color="#30363d",
+                                corner_radius=12)
+        center.grid(row=0, column=1, sticky="nsew", padx=(8, 12), pady=(8, 4))
+        center.add("Terminal")
+        center.add("Editor")
+        center.add("AI Agent Mode")
+        center.add("Diff View")
+        self.center_tabs = center
+
+        # ── Terminal Tab ─────────────────────────────────────────────────
+        term_frame = center.tab("Terminal")
+        term_frame.grid_columnconfigure(0, weight=1)
+        # row 0 = input row 1 (goal type + goal entry)
+        # row 1 = input row 2 (context + slider label + slider + execute)
+        # row 2 = terminal header
+        # row 3 = terminal box  ← gets weight
+        term_frame.grid_rowconfigure(3, weight=1)
+
+        # --- Input row 1: goal type + goal entry --------------------------
+        inp1 = ctk.CTkFrame(term_frame, fg_color="transparent")
+        inp1.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        inp1.grid_columnconfigure(1, weight=1)   # goal entry stretches
+
+        self.goal_type_var = ctk.StringVar(value="Write code")
+        self.goal_type_menu = ctk.CTkOptionMenu(
+            inp1, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
+            variable=self.goal_type_var, width=130, height=38,
+            font=ctk.CTkFont(size=12),
+            fg_color="#1f2937", button_color="#374151",
+            button_hover_color="#4b5563",
+            corner_radius=10)
+        self.goal_type_menu.grid(row=0, column=0, padx=(0, 6), sticky="w")
+
+        self.goal_input = ctk.CTkEntry(
+            inp1, placeholder_text="Enter orchestration goal…",
+            height=38, font=ctk.CTkFont(size=13),
+            corner_radius=10)
+        self.goal_input.grid(row=0, column=1, sticky="ew", padx=(0, 6))
+        self.goal_input.bind("<Return>", lambda e: self.start_agent_pipeline())
+
+        self.run_btn = ctk.CTkButton(
+            inp1, text="▶ EXECUTE", width=120, height=38,
+            font=ctk.CTkFont(size=13, weight="bold"),
+            fg_color="#1f6feb", hover_color="#388bfd",
+            command=self.start_agent_pipeline,
+            corner_radius=10)
+        self.run_btn.grid(row=0, column=2, sticky="e")
+
+        # --- Input row 2: context hints + steps slider --------------------
+        inp2 = ctk.CTkFrame(term_frame, fg_color="transparent")
+        inp2.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        inp2.grid_columnconfigure(0, weight=1)
+
+        self.context_hint_entry = ctk.CTkEntry(
+            inp2, placeholder_text="Context hints (e.g. Python Flask, React, …)",
+            height=32, font=ctk.CTkFont(size=12),
+            corner_radius=10)
+        self.context_hint_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+
+        self.steps_label = ctk.CTkLabel(inp2, text="Steps: 12",
+                     font=ctk.CTkFont(size=11), text_color="#8b949e")
+        self.steps_label.grid(row=0, column=1, padx=(0, 4))
+
+        self.max_steps_slider = ctk.CTkSlider(
+            inp2, from_=1, to=40, number_of_steps=39, width=120,
+            button_color="#1f6feb", button_hover_color="#388bfd",
+            command=self._on_steps_change)
+        self.max_steps_slider.set(18)
+        self.max_steps_slider.grid(row=0, column=2, padx=(0, 4))
+
+        # --- Terminal header row ------------------------------------------
+        hdr = ctk.CTkFrame(term_frame, fg_color="transparent")
+        hdr.grid(row=2, column=0, sticky="ew", pady=(2, 2))
+        hdr.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(hdr, text="TERMINAL LOG",
+                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").grid(row=0, column=0, sticky="w")
+
+        self.scroll_lock_btn = ctk.CTkButton(
+            hdr, text="🔒 Auto-scroll", width=100, height=22,
+            fg_color="#1f2937", hover_color="#2d3a4a",
+            border_width=1, border_color="#374151",
+            font=ctk.CTkFont(size=10),
+            command=self.toggle_scroll_lock,
+            corner_radius=8)
+        self.scroll_lock_btn.grid(row=0, column=1, sticky="e", padx=(4, 0))
+
+        ctk.CTkButton(hdr, text="Clear", width=60, height=22,
+                      fg_color="#1f2937", hover_color="#2d3a4a",
+                      border_width=1, border_color="#374151",
+                      font=ctk.CTkFont(size=10),
+                      command=self.clear_log,
+                      corner_radius=8).grid(row=0, column=2, sticky="e", padx=(4, 0))
+
+        # --- Terminal textbox (row 3, gets all the space) -----------------
+        self.terminal_box = ctk.CTkTextbox(
+            term_frame,
+            font=ctk.CTkFont(family="Courier New", size=12),
+            text_color="#f8f8f2", fg_color="#0d1117",
+            border_color="#21262d", border_width=1,
+            corner_radius=12)
+        self.terminal_box.grid(row=3, column=0, sticky="nsew", pady=(2, 0))
+        self._setup_terminal_tags()
+
+        # ── Editor Tab ───────────────────────────────────────────────────
+        editor_frame = center.tab("Editor")
+        editor_frame.grid_rowconfigure(0, weight=1)
+        editor_frame.grid_columnconfigure(0, weight=1)
+
+        self.editor_path_lbl = ctk.CTkLabel(editor_frame, text="No file open",
+                     font=ctk.CTkFont(size=11), text_color="#6e7681")
+        self.editor_path_lbl.grid(row=0, column=0, sticky="nw", padx=4, pady=(0, 2))
+
+        self.editor_box = ctk.CTkTextbox(
+            editor_frame,
+            font=ctk.CTkFont(family="Courier New", size=12),
+            text_color="#eeeeee", fg_color="#1e1e1e",
+            border_color="#444444", border_width=1, wrap="none",
+            corner_radius=12)
+        self.editor_box.grid(row=1, column=0, sticky="nsew")
+        editor_frame.grid_rowconfigure(1, weight=1)
+
+        save_btn = ctk.CTkButton(editor_frame, text="💾 Save File",
+                      fg_color="#1f6feb", hover_color="#388bfd",
+                      command=self.save_editor_content,
+                      corner_radius=10)
+        save_btn.grid(row=2, column=0, pady=6)
+
+        # ── AI Agent Mode Tab ────────────────────────────────────────────
+        # Feed on top, composer docked at the bottom: the whole run can be
+        # driven from this one tab.
+        ai_frame = center.tab("AI Agent Mode")
+        ai_frame.configure(fg_color=T.BG_APP)
+        ai_frame.grid_rowconfigure(1, weight=1)
+        ai_frame.grid_columnconfigure(0, weight=1)
+
+        # Toolbar: run status on the left, controls on the right.
+        ai_bar = ctk.CTkFrame(ai_frame, fg_color="transparent", height=34)
+        ai_bar.grid(row=0, column=0, sticky="ew", padx=2, pady=(2, 8))
+        ai_bar.grid_columnconfigure(1, weight=1)
+
+        self.ai_status_lbl = ctk.CTkLabel(
+            ai_bar, text="Idle", anchor="w", text_color=T.TEXT_SEC,
+            font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"))
+        self.ai_status_lbl.grid(row=0, column=0, sticky="w", padx=(4, 10))
+
+        self.ai_meta_lbl = ctk.CTkLabel(
+            ai_bar, text="", anchor="w", text_color=T.TEXT_TERT,
+            font=ctk.CTkFont(family=T.ui_family(), size=11))
+        self.ai_meta_lbl.grid(row=0, column=1, sticky="w")
+
+        ctk.CTkButton(ai_bar, text="Clear", width=72, height=26,
+                      fg_color=T.BG_ELEV, hover_color=T.BG_HOVER,
+                      text_color=T.TEXT_SEC, border_width=1, border_color=T.BORDER,
+                      font=ctk.CTkFont(family=T.ui_family(), size=11),
+                      command=self.clear_ai_output,
+                      corner_radius=8).grid(row=0, column=2, sticky="e", padx=4)
+
+        # A small requested height lets grid shrink the feed; weight=1 still
+        # expands it to fill the tab. Without this, its content size pushes
+        # the composer off the bottom of the window.
+        self.ai_feed = StepFeed(ai_frame, height=180)
+        self.ai_feed.grid(row=1, column=0, sticky="nsew")
+
+        self._build_composer(ai_frame)
+
+        # ── Diff View Tab ────────────────────────────────────────────────
+        # (composer helpers live below in _build_composer)
+        diff_frame = center.tab("Diff View")
+        diff_frame.grid_rowconfigure(0, weight=1)
+        diff_frame.grid_columnconfigure(0, weight=1)
+
+        self.diff_box = ctk.CTkTextbox(
+            diff_frame,
+            font=ctk.CTkFont(family="Courier New", size=11),
+            text_color="#ff79c6", fg_color="#0a0a0a",
+            border_color="#333333", border_width=1, wrap="none")
+        self.diff_box.grid(row=0, column=0, sticky="nsew")
+
+        ctk.CTkButton(diff_frame, text="Clear",
+                      fg_color="#1f2937", hover_color="#2d3a4a",
+                      command=lambda: self.diff_box.delete("1.0", "end")).grid(row=1, column=0, pady=4)
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  AGENT MODE COMPOSER
+    #  A single docked control for starting a run: goal, kind, depth, send.
+    # ══════════════════════════════════════════════════════════════════════
+
+    COMPOSER_PLACEHOLDER = ("Describe what to build…  e.g. a premium grocery "
+                            "storefront in React with a cart drawer")
+
+    def _build_composer(self, parent):
+        shell = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=18,
+                             border_width=1, border_color=T.BORDER)
+        shell.grid(row=2, column=0, sticky="ew", pady=(10, 2))
+        shell.grid_columnconfigure(0, weight=1)
+
+        # ── the prompt itself ─────────────────────────────────────────────
+        self.agent_goal_box = ctk.CTkTextbox(
+            shell, height=74, fg_color="transparent", border_width=0,
+            wrap="word", text_color=T.TEXT,
+            font=ctk.CTkFont(family=T.ui_family(), size=13),
+            activate_scrollbars=True)
+        self.agent_goal_box.grid(row=0, column=0, sticky="ew",
+                                 padx=(16, 12), pady=(14, 4))
+        self._composer_placeholder_on()
+        self.agent_goal_box.bind("<FocusIn>", self._composer_placeholder_off)
+        self.agent_goal_box.bind("<FocusOut>", lambda e: self._composer_placeholder_on())
+        # Enter sends, Shift+Enter makes a new line.
+        self.agent_goal_box.bind("<Return>", self._composer_return)
+        self.agent_goal_box.bind("<Shift-Return>", lambda e: None)
+
+        # ── controls row ──────────────────────────────────────────────────
+        row = ctk.CTkFrame(shell, fg_color="transparent")
+        row.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+        row.grid_columnconfigure(3, weight=1)
+
+        # Goal type shares the Terminal tab's variable, so the two stay in sync.
+        self.agent_type_menu = ctk.CTkOptionMenu(
+            row, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
+            variable=self.goal_type_var, width=132, height=32,
+            font=ctk.CTkFont(family=T.ui_family(), size=12),
+            dropdown_font=ctk.CTkFont(family=T.ui_family(), size=12),
+            fg_color=T.BG_ELEV_2, button_color=T.BG_ELEV_2,
+            button_hover_color=T.BG_HOVER, text_color=T.TEXT,
+            dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT,
+            dropdown_hover_color=T.BG_HOVER, corner_radius=10)
+        self.agent_type_menu.grid(row=0, column=0, sticky="w", padx=(4, 8))
+
+        self._build_steps_stepper(row)
+
+        self.agent_hint_entry = ctk.CTkEntry(
+            row, placeholder_text="Context hints (optional)",
+            height=32, border_width=1, border_color=T.BORDER,
+            fg_color=T.BG_ELEV_2, text_color=T.TEXT,
+            placeholder_text_color=T.TEXT_TERT,
+            font=ctk.CTkFont(family=T.ui_family(), size=12),
+            corner_radius=10)
+        self.agent_hint_entry.grid(row=0, column=3, sticky="ew", padx=8)
+
+        self.agent_send_btn = ctk.CTkButton(
+            row, text="Run  ▶", width=92, height=32,
+            font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"),
+            fg_color=T.BLUE, hover_color="#3B9BFF", text_color="#FFFFFF",
+            corner_radius=10,
+            command=lambda: self.start_agent_pipeline(source="agent_mode"))
+        self.agent_send_btn.grid(row=0, column=4, sticky="e", padx=(0, 4))
+
+        self.agent_hint_lbl = ctk.CTkLabel(
+            shell, text="Enter to run · Shift+Enter for a new line",
+            text_color=T.TEXT_TERT,
+            font=ctk.CTkFont(family=T.ui_family(), size=10))
+        self.agent_hint_lbl.grid(row=2, column=0, sticky="w", padx=18, pady=(0, 10))
+
+    def _build_steps_stepper(self, parent):
+        """A compact −/+ stepper reads better here than a second slider."""
+        box = ctk.CTkFrame(parent, fg_color=T.BG_ELEV_2, corner_radius=10, height=32)
+        box.grid(row=0, column=1, sticky="w", padx=(0, 8))
+
+        ctk.CTkLabel(box, text="Steps", text_color=T.TEXT_TERT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=11)
+                     ).grid(row=0, column=0, padx=(12, 8), pady=6)
+
+        common = dict(width=24, height=24, corner_radius=8,
+                      fg_color="transparent", hover_color=T.BG_HOVER,
+                      text_color=T.TEXT_SEC,
+                      font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold"))
+        ctk.CTkButton(box, text="−", command=lambda: self._nudge_steps(-1), **common
+                      ).grid(row=0, column=1)
+
+        self.agent_steps_lbl = ctk.CTkLabel(
+            box, text=str(int(self.max_steps_slider.get())), width=26,
+            text_color=T.TEXT,
+            font=ctk.CTkFont(family=T.mono_family(), size=12, weight="bold"))
+        self.agent_steps_lbl.grid(row=0, column=2)
+
+        ctk.CTkButton(box, text="+", command=lambda: self._nudge_steps(1), **common
+                      ).grid(row=0, column=3, padx=(0, 8))
+
+    def _nudge_steps(self, delta: int):
+        """Drives the same slider the Terminal tab uses -- one source of truth."""
+        value = int(self.max_steps_slider.get()) + delta
+        value = max(1, min(40, value))
+        self.max_steps_slider.set(value)
+        self._on_steps_change(value)
+
+    # ── placeholder handling (CTkTextbox has none of its own) ─────────────
+
+    def _composer_is_placeholder(self) -> bool:
+        return getattr(self, "_composer_empty", False)
+
+    def _composer_placeholder_on(self):
+        if self.agent_goal_box.get("1.0", "end").strip():
+            return
+        self._composer_empty = True
+        self.agent_goal_box.delete("1.0", "end")
+        self.agent_goal_box.insert("1.0", self.COMPOSER_PLACEHOLDER)
+        self.agent_goal_box.configure(text_color=T.TEXT_TERT)
+
+    def _composer_placeholder_off(self, _event=None):
+        if self._composer_is_placeholder():
+            self._composer_empty = False
+            self.agent_goal_box.delete("1.0", "end")
+            self.agent_goal_box.configure(text_color=T.TEXT)
+
+    def _composer_text(self) -> str:
+        if self._composer_is_placeholder():
+            return ""
+        return self.agent_goal_box.get("1.0", "end").strip()
+
+    def _composer_return(self, _event=None):
+        self.start_agent_pipeline(source="agent_mode")
+        return "break"          # swallow the newline Tk would insert
+
+    # ── Footer ────────────────────────────────────────────────────────────
+    def _build_footer(self):
+        footer = ctk.CTkFrame(self, fg_color="#161b22", height=30, corner_radius=0)
+        footer.grid(row=1, column=1, sticky="ew")
+        footer.grid_columnconfigure(1, weight=1)
+
+        self.session_timer_lbl = ctk.CTkLabel(footer, text="⏱ 00:00:00",
+                     font=ctk.CTkFont(size=10), text_color="#6e7681")
+        self.session_timer_lbl.grid(row=0, column=0, padx=(12, 8), pady=4)
+
+        self.token_counter_lbl = ctk.CTkLabel(footer, text="Tokens: 0",
+                     font=ctk.CTkFont(size=10), text_color="#6e7681")
+        self.token_counter_lbl.grid(row=0, column=1, padx=8, pady=4, sticky="w")
+
+        ctk.CTkLabel(footer, text="Created by ",
+                     font=ctk.CTkFont(size=10), text_color="#444c56").grid(row=0, column=2, sticky="e", padx=12, pady=4)
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  UI HELPERS
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _setup_terminal_tags(self):
+        self.terminal_box.tag_config("info", foreground="#56d4f5")
+        self.terminal_box.tag_config("agent", foreground="#9d7cd8")
+        self.terminal_box.tag_config("tool", foreground="#a8ff78")
+        self.terminal_box.tag_config("error", foreground="#f87171")
+        self.terminal_box.tag_config("debug", foreground="#6272a4")
+
+    def _sync_steps_label(self, value: int):
+        if hasattr(self, "agent_steps_lbl"):
+            self.agent_steps_lbl.configure(text=str(value))
+
+    def _on_steps_change(self, val):
+        self.steps_label.configure(text=f"Steps: {int(val)}")
+        self._sync_steps_label(int(val))
+
+    def toggle_scroll_lock(self):
+        self._scroll_locked = not self._scroll_locked
+        if self._scroll_locked:
+            self.scroll_lock_btn.configure(text="🔓 Scroll free")
+        else:
+            self.scroll_lock_btn.configure(text="🔒 Auto-scroll")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  LOGGING
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _timestamp(self) -> str:
+        return datetime.datetime.now().strftime("[%H:%M:%S]")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  THREAD-SAFE UI DISPATCH
+    #  The agent runs on a worker thread, but Tkinter widgets may only be
+    #  touched from the main thread. Every method the worker calls goes
+    #  through here and is marshalled back onto the Tk event loop.
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _ui_call(self, fn, *args, **kwargs):
+        if threading.current_thread() is threading.main_thread():
+            fn(*args, **kwargs)
+        else:
+            try:
+                self.after(0, lambda: fn(*args, **kwargs))
+            except RuntimeError:
+                pass  # window already destroyed
+
+    def log_terminal(self, msg: str, tag: str = "info"):
+        self._ui_call(self._log_terminal_impl, msg, tag)
+
+    def log_ai(self, msg: str):
+        self._ui_call(self._log_ai_impl, msg)
+
+    def log_ai_step(self, index: int, total: int, tool_json: str, preamble: str = "",
+                    attempt: int = 1):
+        self._ui_call(self._log_ai_step_impl, index, total, tool_json, preamble, attempt)
+
+    def log_ai_role_step(self, kind: str, title: str, body: str = "",
+                         role: str = "", prose: bool = True):
+        """A phase card (brainstorming / approval) rather than a tool call."""
+        self._ui_call(self._log_ai_role_step_impl, kind, title, body, role, prose)
+
+    def log_ai_result(self, ok: bool, result: str):
+        self._ui_call(self._log_ai_result_impl, ok, result)
+
+    def log_ai_status(self, status: str, meta: str = ""):
+        self._ui_call(self._log_ai_status_impl, status, meta)
+
+    def clear_ai_output(self):
+        self.ai_feed.clear()
+        self._timeline_phase_steps = 0
+        self.ai_status_lbl.configure(text="Idle", text_color=T.TEXT_SEC)
+        self.ai_meta_lbl.configure(text="")
+
+    def log_tool_call(self, tool: str, detail: str):
+        self._ui_call(self._log_tool_call_impl, tool, detail)
+
+    def refresh_file_tree(self):
+        self._ui_call(self._refresh_file_tree_impl)
+
+    def _show_diff(self, filepath: str):
+        self._ui_call(self._show_diff_impl, filepath)
+
+    def _increment_tokens(self, count: int):
+        self._ui_call(self._increment_tokens_impl, count)
+
+    def set_running(self, running: bool):
+        self._ui_call(self._set_running_impl, running)
+
+    def _log_terminal_impl(self, msg: str, tag: str = "info"):
+        ts_msg = f"{self._timestamp()} {msg}\n"
+        clean = strip_ansi(ts_msg)
+        self.terminal_box.insert("end", clean, tag)
+        if not self._scroll_locked:
+            self.terminal_box.see("end")
+
+    def _log_ai_impl(self, msg: str):
+        self.ai_feed.add_note(msg.strip(), timestamp=self._clock())
+
+    def _clock(self) -> str:
+        return datetime.datetime.now().strftime("%H:%M:%S")
+
+    def _rel(self, path: str) -> str:
+        """Show workspace-relative paths -- absolute ones swamp the header."""
+        try:
+            return str(Path(path).resolve().relative_to(
+                Path(self.current_workspace_path).resolve())).replace(os.sep, "/")
+        except (ValueError, OSError):
+            return os.path.basename(path) or path
+
+    def _log_ai_role_step_impl(self, kind: str, title: str, body: str = "",
+                               role: str = "", prose: bool = True):
+        """Number the brainstorming and approval cards on the same timeline as
+        the coding steps, so the run reads 01, 02, 03, 04… top to bottom."""
+        self._timeline_phase_steps += 1
+        self.ai_feed.add_step(self._timeline_phase_steps, 0, kind, target=title,
+                              timestamp=self._clock(), payload=body,
+                              payload_label="Detail", prose=prose,
+                              role=role or kind)
+
+    def _log_ai_step_impl(self, index: int, total: int, tool_json: str, preamble: str = "",
+                          attempt: int = 1):
+        """Render one agent decision as a card instead of dumping raw JSON."""
+        data = parse_tool_call(tool_json) if tool_json else {}
+        tool = data.get("tool") or ""
+        # Coding steps continue the numbering the brainstorming phase started.
+        shown = index + self._timeline_phase_steps
+        # A retried step keeps its number, so say which attempt this card is.
+        suffix = f"  ·  attempt {attempt}" if attempt > 1 else ""
+
+        if not tool:
+            self.ai_feed.add_step(
+                shown, total, "error",
+                target=f"No tool call in the response{suffix}",
+                timestamp=self._clock(), preamble=preamble,
+                payload=(tool_json or "(empty response)").strip(),
+                payload_label="Raw response", role=T.ROLE_CODING)
+            self._log_ai_status_impl(
+                "Running", f"coding step {index} of {total} · retrying, reply had no tool call")
+            return
+
+        target, payload, label = "", "", ""
+        if tool == "write_file":
+            target = self._rel(data.get("path") or data.get("filepath")
+                               or data.get("file") or "")
+            payload = data.get("content") or data.get("code") or data.get("text") or ""
+            label = "File contents"
+        elif tool == "read_file":
+            target = self._rel(data.get("path") or "")
+        elif tool == "run_command":
+            target = data.get("command") or data.get("cmd") or ""
+        elif tool == "browser_action":
+            action = data.get("action", "")
+            where = data.get("url_or_path") or data.get("selector") or ""
+            target = f"{action}  {where}".strip()
+        elif tool == "complete":
+            payload = data.get("message") or data.get("msg") or ""
+            label = "Summary"
+
+        self.ai_feed.add_step(shown, total, tool, target=target,
+                              timestamp=self._clock(), preamble=preamble,
+                              payload=payload, payload_label=label,
+                              prose=(tool == "complete"), role=T.ROLE_CODING)
+        self._log_ai_status_impl("Running", f"coding step {index} of {total} · {tool}")
+
+    #: Lines worth promoting to the headline when a step fails.
+    _PROBLEM_MARKERS = ("PROBLEM:", "JS EXCEPTION", "CONSOLE ERROR", "FAILED",
+                        "HTTP ERROR", "NOT ACCEPTED", "error", "Error")
+
+    def _log_ai_result_impl(self, ok: bool, result: str):
+        text = (result or "").strip()
+        if not text:
+            self.ai_feed.set_result(ok, "(no output)")
+            return
+
+        first, _, rest = text.partition("\n")
+        rest = rest.strip()
+
+        # On failure the first line is often bland ("Action 'navigate' done.");
+        # lead with the line that actually explains what went wrong.
+        summary = first
+        if not ok and rest:
+            for line in rest.splitlines():
+                if any(m in line for m in self._PROBLEM_MARKERS):
+                    summary = line.strip()
+                    break
+
+        # Anything multi-line goes to a collapsible block rather than the headline.
+        self.ai_feed.set_result(ok, summary or "(no output)", rest)
+
+    def _log_ai_status_impl(self, status: str, meta: str = ""):
+        colours = {"Running": T.BLUE, "Complete": T.GREEN,
+                   "Stopped": T.ORANGE, "Failed": T.RED, "Planning": T.YELLOW,
+                   "Not started": T.ORANGE}
+        self.ai_status_lbl.configure(text=status,
+                                     text_color=colours.get(status, T.TEXT_SEC))
+        self.ai_meta_lbl.configure(text=meta)
+
+    def _log_tool_call_impl(self, tool: str, detail: str):
+        icons = {"write_file": "🔧", "read_file": "📂", "run_command": "⚡",
+                 "browser_action": "🌐", "complete": "🎉"}
+        icon = icons.get(tool, "🔧")
+        banner = f"╔{'═'*40}\n║ {icon} {tool:<14} → {detail}\n╚{'═'*40}\n"
+        self.log_terminal(banner, tag="tool")
+        self._active_tool = f"{icon} {tool} → {os.path.basename(detail) if detail else ''}"
+        self.active_tool_lbl.configure(text=self._active_tool)
+
+    def clear_log(self):
+        self.terminal_box.delete("1.0", "end")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  FILE TREE
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _refresh_file_tree_impl(self):
+        for child in self.file_tree.winfo_children():
+            child.destroy()
+
+        base = Path(self.current_workspace_path)
+        if not base.exists():
+            ctk.CTkLabel(self.file_tree, text="  (folder not found)",
+                         text_color="#6e7681", font=ctk.CTkFont(size=11)).pack(anchor="w", padx=6, pady=4)
+            return
+
+        count = 0
+        max_items = 150  # limit to avoid huge trees
+        for root, dirs, files in os.walk(base):
+            # skip hidden / node_modules / __pycache__ etc.
+            dirs[:] = [d for d in sorted(dirs) if not d.startswith('.') and d not in ('node_modules', '__pycache__', '.git', 'venv', '.venv')]
+            rel = os.path.relpath(root, base)
+            depth = 0 if rel == "." else len(Path(rel).parts)
+            indent = "  " * depth
+
+            if rel != ".":
+                folder_lbl = ctk.CTkLabel(self.file_tree,
+                    text=f"{indent}📁 {os.path.basename(root)}",
+                    text_color="#8be9fd", font=ctk.CTkFont(size=11), anchor="w")
+                folder_lbl.pack(anchor="w", padx=4, pady=1)
+                count += 1
+
+            file_indent = "  " * (depth + 1)
+            for fname in sorted(files):
+                if count >= max_items:
+                    ctk.CTkLabel(self.file_tree, text=f"  … and more",
+                                 text_color="#6e7681", font=ctk.CTkFont(size=10)).pack(anchor="w", padx=4)
+                    return
+                full_path = Path(root) / fname
+                lbl = ctk.CTkLabel(self.file_tree,
+                    text=f"{file_indent}📄 {fname}",
+                    text_color="#c9d1d9", font=ctk.CTkFont(size=11),
+                    anchor="w", cursor="hand2")
+                lbl.pack(anchor="w", padx=4, pady=1)
+                lbl.bind("<Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp))
+                lbl.bind("<Enter>", lambda e, w=lbl: w.configure(text_color="#58a6ff"))
+                lbl.bind("<Leave>", lambda e, w=lbl: w.configure(text_color="#c9d1d9"))
+                count += 1
+
+        if count == 0:
+            ctk.CTkLabel(self.file_tree, text="  (empty workspace)",
+                         text_color="#6e7681", font=ctk.CTkFont(size=11)).pack(anchor="w", padx=6, pady=4)
+
+    def open_file_in_editor(self, path: Path):
+        try:
+            content = path.read_text(encoding="utf-8")
+            self.editor_box.delete("1.0", "end")
+            self.editor_box.insert("1.0", content)
+            self._current_editor_path = str(path)
+            self.editor_path_lbl.configure(text=f"📄 {path.name}")
+            self.center_tabs.set("Editor")
+        except Exception as e:
+            self.log_terminal(f"⚠️  Could not open {path}: {e}", tag="error")
+
+    def save_editor_content(self):
+        path = getattr(self, '_current_editor_path', None)
+        if not path:
+            self.log_terminal("⚠️  No file open to save.", tag="error")
+            return
+        try:
+            content = self.editor_box.get("1.0", "end-1c")
+            Path(path).write_text(content, encoding="utf-8")
+            self.log_terminal(f"💾 Saved → {path}", tag="tool")
+        except Exception as e:
+            self.log_terminal(f"⚠️  Save error: {e}", tag="error")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  MEMORY FACTS UI
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _refresh_facts_ui(self):
+        for child in self.facts_container.winfo_children():
+            child.destroy()
+        mem = load_memory(self.current_workspace_path)
+        facts = mem.get("facts", [])
+        if not facts:
+            return
+        for idx, fact in enumerate(facts):
+            row = ctk.CTkFrame(self.facts_container, fg_color="transparent")
+            row.pack(fill="x", pady=1)
+            row.grid_columnconfigure(0, weight=1)
+            lbl = ctk.CTkLabel(row, text=f"• {fact}", font=ctk.CTkFont(size=11),
+                               text_color="#c9d1d9", anchor="w", wraplength=170, justify="left")
+            lbl.grid(row=0, column=0, sticky="w")
+            ctk.CTkButton(row, text="🗑", width=24, height=20,
+                          fg_color="transparent", hover_color="#5a2424",
+                          font=ctk.CTkFont(size=10),
+                          command=lambda i=idx: self._delete_fact(i)).grid(row=0, column=1, padx=2)
+
+    def _add_fact(self, text: str):
+        if not text.strip():
+            return
+        mem = load_memory(self.current_workspace_path)
+        mem["facts"].append(text.strip())
+        save_memory(self.current_workspace_path, mem)
+        self._refresh_facts_ui()
+        self.refresh_memory_panel()
+        self.log_terminal(f"🧠 Fact saved: {text}", tag="info")
+
+    def _delete_fact(self, idx: int):
+        mem = load_memory(self.current_workspace_path)
+        if 0 <= idx < len(mem.get("facts", [])):
+            del mem["facts"][idx]
+            save_memory(self.current_workspace_path, mem)
+            self._refresh_facts_ui()
+            self.refresh_memory_panel()
+            self.log_terminal("🗑 Fact deleted", tag="info")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  TELEMETRY
+    # ══════════════════════════════════════════════════════════════════════
+
+    def update_hardware_telemetry(self):
+        try:
+            cpu_pw, cpu_pct = cpu_power_estimate()
+            self.cpu_lbl.configure(text=f"CPU    : {cpu_pct:>4.0f} %")
+            self.cpu_bar.set(cpu_pct / 100)
+
+            gpu_util, vram_used, vram_total, gpu_pw = gpu_stats()
+            self.gpu_lbl.configure(text=f"GPU    : {gpu_util:>4} %")
+            self.gpu_bar.set(gpu_util / 100)
+
+            if vram_total > 0:
+                self.vram_lbl.configure(text=f"VRAM   : {vram_used}/{vram_total} MB")
+                self.vram_bar.set(vram_used / vram_total)
+            else:
+                self.vram_lbl.configure(text="VRAM   :  N/A")
+                self.vram_bar.set(0)
+
+            ram = psutil.virtual_memory()
+            self.ram_lbl.configure(text=f"RAM    : {ram.percent:>4.0f} %")
+            self.ram_bar.set(ram.percent / 100)
+
+            total_pw = round(cpu_pw + gpu_pw, 1)
+            self.power_lbl.configure(text=f"Total Power: {total_pw:>5.1f} W")
+            self._power_history.append(total_pw)
+            if len(self._power_history) > 30:
+                self._power_history.pop(0)
+            self._draw_power_sparkline()
+        except Exception:
+            pass
+        self.after(1500, self.update_hardware_telemetry)
+
+    def _draw_power_sparkline(self):
+        c = self.power_canvas
+        c.delete("all")
+        w = max(c.winfo_width(), 1)
+        h = max(c.winfo_height(), 1)
+        if len(self._power_history) < 2:
+            return
+        mx = max(self._power_history)
+        mn = min(self._power_history)
+        span = mx - mn if mx != mn else 1
+        n = len(self._power_history)
+        step = w / (n - 1)
+        pts = []
+        for i, val in enumerate(self._power_history):
+            x = i * step
+            y = h - 2 - ((val - mn) / span) * (h - 4)
+            pts.append((x, y))
+        for i in range(n - 1):
+            c.create_line(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1],
+                          fill="#ffb86c", width=2, smooth=True)
+
+    # Hardware telemetry functions moved to telemetry.py
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  MEMORY PANEL
+    # ══════════════════════════════════════════════════════════════════════
+
+    def refresh_memory_panel(self):
+        mem = load_memory(self.current_workspace_path)
+        self.mem_sessions_lbl.configure(text=f"Sessions : {len(mem['sessions'])}")
+        self.mem_files_lbl.configure(text=f"Files logged: {len(mem['files_created'])}")
+        self.mem_facts_lbl.configure(text=f"Facts: {len(mem['facts'])}")
+        last = mem["sessions"][-1]["goal"] if mem["sessions"] else "—"
+        if len(last) > 45:
+            last = last[:45] + "…"
+        self.mem_last_lbl.configure(text=f"Last goal: {last}")
+        self._refresh_facts_ui()
+
+    def clear_folder_memory(self):
+        f = memory_file(self.current_workspace_path)
+        if f.exists():
+            f.unlink()
+        self.log_terminal(f"🗑  Memory cleared for: {self.current_workspace_path}")
+        self.refresh_memory_panel()
+
+    def view_memory_sessions(self):
+        mem = load_memory(self.current_workspace_path)
+        self.log_terminal(f"\n{'═'*60}")
+        self.log_terminal(f"📚  MEMORY — {self.current_workspace_path}")
+        self.log_terminal(f"{'═'*60}")
+        if not mem["sessions"]:
+            self.log_terminal("  No sessions recorded yet.\n")
+            return
+        for i, s in enumerate(mem["sessions"], 1):
+            self.log_terminal(f"  Session {i} [{s['ts']}]")
+            self.log_terminal(f"  Goal: {s['goal']}")
+        if mem["facts"]:
+            self.log_terminal("\n  Remembered facts:")
+            for f in mem["facts"]:
+                self.log_terminal(f"    • {f}")
+        if mem["files_created"]:
+            self.log_terminal("\n  Files ever created:")
+            for fp in mem["files_created"]:
+                self.log_terminal(f"    • {fp}")
+        self.log_terminal(f"{'═'*60}\n")
+
+    def add_fact(self):
+        text = self.fact_entry.get().strip()
+        if not text:
+            return
+        mem = load_memory(self.current_workspace_path)
+        mem["facts"].append(text)
+        save_memory(self.current_workspace_path, mem)
+        self.fact_entry.delete(0, "end")
+        self.log_terminal(f"🧠 Fact saved: {text}")
+        self.refresh_memory_panel()
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  WORKSPACE BROWSER
+    # ══════════════════════════════════════════════════════════════════════
+
+    def browse_workspace_folder(self):
+        d = ctk.filedialog.askdirectory(initialdir=self.current_workspace_path,
+                                         title="Select Workspace Folder")
+        if not d:
+            return
+        self.current_workspace_path = d
+        self.workspace_lbl.configure(text=f"📁 {os.path.basename(d)}")
+        self.refresh_file_tree()
+        self.log_terminal(f"\n📁 Workspace → {d}\n")
+        self.refresh_memory_panel()
+        self.session_history.clear()
+        self.goal_input.delete(0, "end")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  AGENT LIFECYCLE
+    # ══════════════════════════════════════════════════════════════════════
+
+    def _set_running_impl(self, running: bool):
+        self._agent_running = running
+        if running:
+            self.status_lbl.configure(text="● AGENT PROCESSING", text_color="#f1c40f")
+            self.run_btn.configure(state="disabled", text="RUNNING…")
+            self.goal_input.configure(state="disabled")
+            self.agent_send_btn.configure(state="disabled", text="Running…",
+                                          fg_color=T.BG_ELEV_2,
+                                          text_color=T.TEXT_TERT)
+            self.agent_goal_box.configure(state="disabled")
+            self._start_session_timer()
+        else:
+            self._stop_requested = False
+            self.status_lbl.configure(text="● SYSTEM READY", text_color="#2ecc71")
+            self.run_btn.configure(state="normal", text="▶ EXECUTE")
+            self.goal_input.configure(state="normal")
+            self.agent_send_btn.configure(state="normal", text="Run  ▶",
+                                          fg_color=T.BLUE, text_color="#FFFFFF")
+            self.agent_goal_box.configure(state="normal")
+            self._stop_session_timer()
+            self.refresh_memory_panel()
+            self.active_tool_lbl.configure(text="")
+            self._active_tool = ""
+
+    def request_stop(self):
+        if self._agent_running:
+            self._stop_requested = True
+            self.status_lbl.configure(text="● STOPPING…", text_color="#f87171")
+            self.log_terminal("\n⏹  Stop requested — will halt after current step.\n")
+
+    def _start_session_timer(self):
+        self._session_start = datetime.datetime.now()
+        self._update_timer()
+
+    def _stop_session_timer(self):
+        self._session_start = None
+        self.session_timer_lbl.configure(text="⏱ 00:00:00")
+
+    def _update_timer(self):
+        if self._session_start:
+            delta = datetime.datetime.now() - self._session_start
+            self.session_timer_lbl.configure(text=f"⏱ {str(delta).split('.')[0]}")
+            self.after(1000, self._update_timer)
+
+    def _increment_tokens_impl(self, count: int):
+        self._token_counter += count
+        self.token_counter_lbl.configure(text=f"Tokens: {self._token_counter}")
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  AGENT PIPELINE
+    # ══════════════════════════════════════════════════════════════════════
+
+    def start_agent_pipeline(self, source: str = "terminal"):
+        if self._agent_running:
+            self._refuse_run("An agent run is already in progress.",
+                             "Stop it first, or wait for it to finish.", source)
+            return
+
+        # Either input can launch a run; the goal type and step count are
+        # shared state, so the two stay in agreement.
+        if source == "agent_mode":
+            goal = self._composer_text()
+            context_hints = self.agent_hint_entry.get().strip()
+        else:
+            goal = self.goal_input.get().strip()
+            context_hints = self.context_hint_entry.get().strip()
+
+        if not goal:
+            # Never fail silently: the button is on a different tab from the
+            # terminal, so a bare return reads as a dead Run button.
+            detail = "Type what you want built, then press Run."
+            # The hints box sits next to Run and looks like the main input, so
+            # a long hint with an empty prompt is almost always a mis-typed goal.
+            if len(context_hints) > 40:
+                detail = ("Your prompt looks like it went into the Context hints "
+                          "box. Move it into the prompt box above and press Run.")
+            self._refuse_run("Nothing to run — the prompt is empty.", detail, source)
+            return
+
+        self._stop_requested = False
+        goal_type = self.goal_type_var.get()
+        max_steps = int(self.max_steps_slider.get())
+        self.center_tabs.set("AI Agent Mode")   # watch the run where it renders
+        if source == "agent_mode":
+            # Clear before set_running() disables the box. The box is now empty,
+            # so mark it as such -- leaving the flag False left _composer_text()
+            # reporting an empty prompt with no placeholder to explain why.
+            self.agent_goal_box.delete("1.0", "end")
+            self._composer_empty = True
+
+        self.current_goal = goal
+        self.current_turns = []
+        self.plan_brief = {}
+        self._timeline_phase_steps = 0
+        self.ai_feed.add_goal(goal, goal_type, context_hints, self._clock())
+        self._log_ai_status_impl("Planning", "brainstorming model analysing the task")
+        self.set_running(True)
+        self.log_terminal(f"\n🚀 Goal [{goal_type}]: {goal}")
+        if context_hints:
+            self.log_terminal(f"🛈 Context hints: {context_hints}")
+        self.log_terminal(f"🧠 Brainstorming model : {self.get_brainstorming_model()}")
+        self.log_terminal(f"⌨  Coding model       : {self.get_coding_model()}")
+        # Brainstorming phase: analyse and plan on a worker thread; show_plan()
+        # marshals the result back to the UI for the existing approval step.
+        self._log_ai_role_step_impl(
+            "analyze", "Analyze task",
+            f"Model · {self.get_brainstorming_model()}\n"
+            "Understanding the request, deciding the approach, decomposing the work.",
+            role=T.ROLE_BRAINSTORMING)
+        start_planning_thread(self, goal, max_steps, goal_type, context_hints)
+
+    def _refuse_run(self, reason: str, detail: str = "", source: str = "terminal"):
+        """Say why a Run did nothing, in the panel the user is actually looking at."""
+        self.log_terminal(f"⚠️  {reason} {detail}".strip(), tag="error")
+        self._log_ai_status_impl("Not started", f"{reason} {detail}".strip())
+        if source == "agent_mode":
+            # Put the caret where the prompt belongs so the fix is one keystroke.
+            self._composer_placeholder_off()
+            self.agent_goal_box.focus_set()
+        else:
+            self.goal_input.focus_set()
+
+    def show_plan(self, plan: List[str], goal: str, max_steps: int, goal_type: str,
+                  context_hints: str = "", brief: dict = None):
+        self._ui_call(self._show_plan_modal, plan, goal, max_steps, goal_type,
+                      context_hints, brief)
+
+    def _show_plan_modal(self, plan: List[str], goal: str, max_steps: int, goal_type: str,
+                         context_hints: str = "", brief: dict = None):
+        brief = brief or {}
+        self.ai_feed.set_result(True, f"Plan ready · {len(plan)} steps")
+        self._log_ai_role_step_impl(
+            "plan", "Generate implementation plan",
+            brief_summary(brief) or "\n".join(plan),
+            role=T.ROLE_BRAINSTORMING)
+        self.ai_feed.set_result(True, "Awaiting approval")
+        modal = ctk.CTkToplevel(self)
+        modal.title("Execution Plan")
+        modal.configure(fg_color=T.BG_APP)
+        modal.transient(self)
+        modal.resizable(False, False)
+        self._centre_on_parent(modal, 600, 560)
+        modal.grid_columnconfigure(0, weight=1)
+        modal.grid_rowconfigure(2, weight=1)
+
+        # ── heading ───────────────────────────────────────────────────────
+        head = ctk.CTkFrame(modal, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=24, pady=(22, 6))
+        head.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(head, text="Execution plan", anchor="w", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=19, weight="bold")
+                     ).grid(row=0, column=0, sticky="w")
+        accent = T.TOOL_STYLE.get("plan", (T.YELLOW,))[0]
+        ctk.CTkLabel(head, text=f"  {goal_type}  ", height=22, corner_radius=T.R_PILL,
+                     fg_color=T.BG_ELEV_2, text_color=accent,
+                     font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")
+                     ).grid(row=0, column=1, sticky="e")
+
+        goal_text = goal if len(goal) <= 240 else goal[:240] + "…"
+        ctk.CTkLabel(modal, text=goal_text, anchor="w", justify="left",
+                     wraplength=540, text_color=T.TEXT_SEC,
+                     font=ctk.CTkFont(family=T.ui_family(), size=12)
+                     ).grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 14))
+
+        # ── the steps ─────────────────────────────────────────────────────
+        body = ctk.CTkScrollableFrame(modal, fg_color=T.BG_ELEV, corner_radius=T.R_CARD,
+                                      scrollbar_button_color=T.BORDER_HI,
+                                      scrollbar_button_hover_color=T.TEXT_TERT)
+        body.grid(row=2, column=0, sticky="nsew", padx=24)
+        body.grid_columnconfigure(1, weight=1)
+
+        for i, line in enumerate(plan):
+            # Steps arrive pre-numbered; split so the number can be styled.
+            text = line.strip()
+            num, sep, rest = text.partition(".")
+            if num.strip().isdigit() and sep:
+                label, text = num.strip(), rest.strip()
+            else:
+                label = str(i + 1)
+
+            ctk.CTkLabel(body, text=label.zfill(2), width=28, height=24,
+                         corner_radius=T.R_PILL, fg_color=T.BG_ELEV_2,
+                         text_color=T.TEXT_SEC,
+                         font=ctk.CTkFont(family=T.mono_family(), size=11, weight="bold")
+                         ).grid(row=i, column=0, sticky="nw", padx=(14, 12), pady=7)
+            ctk.CTkLabel(body, text=text, anchor="w", justify="left", wraplength=430,
+                         text_color=T.TEXT,
+                         font=ctk.CTkFont(family=T.ui_family(), size=12)
+                         ).grid(row=i, column=1, sticky="ew", padx=(0, 14), pady=7)
+
+        # ── the rest of the brainstorming brief ───────────────────────────
+        row = len(plan)
+        for key, heading in (("analysis", "Analysis"), ("files", "Files"),
+                             ("constraints", "Constraints"),
+                             ("acceptance", "Acceptance criteria")):
+            section = (brief.get(key) or "").strip()
+            if not section:
+                continue
+            ctk.CTkLabel(body, text=heading.upper(), anchor="w",
+                         text_color=T.TEXT_TERT,
+                         font=ctk.CTkFont(family=T.ui_family(), size=9, weight="bold")
+                         ).grid(row=row, column=0, columnspan=2, sticky="ew",
+                                padx=14, pady=(12, 2))
+            row += 1
+            ctk.CTkLabel(body, text=section, anchor="w", justify="left",
+                         wraplength=500, text_color=T.TEXT_SEC,
+                         font=ctk.CTkFont(family=T.ui_family(), size=12)
+                         ).grid(row=row, column=0, columnspan=2, sticky="ew",
+                                padx=14, pady=(0, 2))
+            row += 1
+
+        # ── actions ───────────────────────────────────────────────────────
+        foot = ctk.CTkFrame(modal, fg_color="transparent")
+        foot.grid(row=3, column=0, sticky="ew", padx=24, pady=(16, 20))
+        foot.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(foot, text=f"Up to {max_steps} steps", anchor="w",
+                     text_color=T.TEXT_TERT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=11)
+                     ).grid(row=0, column=0, sticky="w")
+
+        ctk.CTkButton(foot, text="Cancel", width=104, height=36,
+                      fg_color="transparent", hover_color=T.BG_HOVER,
+                      border_width=1, border_color=T.BORDER, text_color=T.TEXT_SEC,
+                      font=ctk.CTkFont(family=T.ui_family(), size=12),
+                      command=lambda: self._cancel_plan(modal),
+                      corner_radius=10).grid(row=0, column=1, padx=(0, 10))
+
+        approve = ctk.CTkButton(
+            foot, text="Approve & run", width=140, height=36,
+            fg_color=T.BLUE, hover_color="#3B9BFF", text_color="#FFFFFF",
+            font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"),
+            command=lambda: self._approve_plan(modal, goal, max_steps, goal_type,
+                                               plan, context_hints),
+            corner_radius=10)
+        approve.grid(row=0, column=2)
+
+        self._hide_scrollbar_if_fits(body)
+
+        modal.bind("<Return>", lambda e: approve.invoke())
+        modal.bind("<Escape>", lambda e: self._cancel_plan(modal))
+        modal.protocol("WM_DELETE_WINDOW", lambda: self._cancel_plan(modal))
+        modal.after(60, modal.grab_set)   # grab fails while the window is still mapping
+        modal.after(80, approve.focus_set)
+
+    @staticmethod
+    def _hide_scrollbar_if_fits(frame):
+        """CTkScrollableFrame always shows its bar; drop it when nothing scrolls."""
+        def check():
+            try:
+                frame.update_idletasks()
+                bbox = frame._parent_canvas.bbox("all")
+                fits = bbox and (bbox[3] - bbox[1]) <= frame._parent_canvas.winfo_height()
+                if fits:
+                    frame._scrollbar.grid_remove()
+                else:
+                    frame._scrollbar.grid()
+            except Exception:
+                pass
+        frame.after_idle(check)
+
+    def _centre_on_parent(self, window, width: int, height: int):
+        self.update_idletasks()
+        x = self.winfo_rootx() + max((self.winfo_width() - width) // 2, 0)
+        y = self.winfo_rooty() + max((self.winfo_height() - height) // 3, 0)
+        window.geometry(f"{width}x{height}+{x}+{y}")
+
+    def _approve_plan(self, modal, goal: str, max_steps: int, goal_type: str,
+                      plan: List[str] = None, context_hints: str = ""):
+        modal.destroy()
+        # Approval hands the run over: from here on the coding model executes.
+        self._log_ai_role_step_impl(
+            "approval", "Approved", f"Handing the plan to the coding model · "
+            f"{self.get_coding_model()}", role="approval")
+        self.ai_feed.set_result(True, "Plan approved by the user")
+        self.log_terminal(f"✅ Plan approved — coding model takes over "
+                          f"({self.get_coding_model()}).")
+        start_agent_thread(self, goal, max_steps, goal_type, plan, context_hints)
+
+    def _cancel_plan(self, modal):
+        modal.destroy()
+        self._log_ai_status_impl("Stopped", "plan cancelled before execution")
+        self.log_terminal("⚠️  Plan cancelled by user.")
+        self.set_running(False)
+
+    # Agent core loops and tools were moved to agent_core.py and tools.py
+
+    def _show_diff_impl(self, filepath: str):
+        try:
+            content = Path(filepath).read_text(encoding="utf-8")
+            self.diff_box.delete("1.0", "end")
+            self.diff_box.insert("1.0", f"--- {filepath}\n+++ {filepath}\n{content}")
+        except Exception as e:
+            self.log_terminal(f"⚠️  Diff error: {e}", tag="error")
+
+    # Browser actions moved to browser.py
+    def fetch_ollama_models(self):
+        def task():
+            models = fetch_ollama_models_sync(timeout=2)
+            if not models:
+                models = [
+                    BRAINSTORMING_MODEL_NAME,
+                    CODING_MODEL_NAME,
+                    "qwen3:8b",
+                    "deepseek-coder:6.7b",
+                    "qwen2.5vl:7b",
+                    "llama3.1:8b-instruct-q5_K_M",
+                    "qwen3.5:latest",
+                    "qwen3.5:9b",
+                    "deepseek-coder-v2:16b-lite-base-q3_K_S",
+                    "deepseek-r1:8b-0528-qwen3-q4_K_M"
+                ]
+                models = list(dict.fromkeys(models))   # role defaults may repeat
+            self.after(0, lambda: self._update_model_menu(models))
+
+        threading.Thread(target=task, daemon=True).start()
+
+    def _update_model_menu(self, models: List[str]):
+        """Both role selectors draw from the same provider list, independently."""
+        if not models:
+            return
+        for menu, var, default in (
+                (self.brainstorming_model_menu, self.brainstorming_model_var,
+                 BRAINSTORMING_MODEL_NAME),
+                (self.coding_model_menu, self.coding_model_var, CODING_MODEL_NAME)):
+            current = var.get()
+            menu.configure(values=models)
+            # Keep the role's own choice; only fall back when it isn't installed.
+            if current in models:
+                var.set(current)
+            elif default in models:
+                var.set(default)
+            else:
+                var.set(models[0])
+
+
+# ── Entry point ───────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    app = AgentGUI()
+    app.mainloop()
