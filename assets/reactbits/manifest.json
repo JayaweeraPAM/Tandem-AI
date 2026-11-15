@@ -1,0 +1,2564 @@
+{
+  "version": 1,
+  "generated": "2026-11-15",
+  "variant": "TS-TW",
+  "registry_base": "https://reactbits.dev/r",
+  "license": "MIT + Commons Clause (source is NOT bundled; fetched on demand, see NOTICE.md)",
+  "components": [
+    {
+      "id": "SplitText",
+      "category": "text",
+      "file": "src/components/reactbits/SplitText.tsx",
+      "registry": "SplitText-TS-TW",
+      "deps": [
+        "gsap@^3.13.0",
+        "@gsap/react@^2.1.2"
+      ],
+      "props": [
+        {
+          "name": "text",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "delay",
+          "type": "number",
+          "default": "50"
+        },
+        {
+          "name": "duration",
+          "type": "number",
+          "default": "1.25"
+        },
+        {
+          "name": "ease",
+          "type": "string | ((t: number) => number)",
+          "default": null
+        },
+        {
+          "name": "splitType",
+          "type": "'chars' | 'words' | 'lines' | 'words, chars'",
+          "default": "'chars'"
+        },
+        {
+          "name": "from",
+          "type": "gsap.TweenVars",
+          "default": null
+        },
+        {
+          "name": "to",
+          "type": "gsap.TweenVars",
+          "default": null
+        },
+        {
+          "name": "threshold",
+          "type": "number",
+          "default": "0.1"
+        },
+        {
+          "name": "rootMargin",
+          "type": "string",
+          "default": "'-100px'"
+        },
+        {
+          "name": "tag",
+          "type": "'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6' | 'p' | 'span'",
+          "default": "'p'"
+        },
+        {
+          "name": "textAlign",
+          "type": "CSSProperties['textAlign']",
+          "default": "'center'"
+        },
+        {
+          "name": "staggerFrom",
+          "type": "'start' | 'center' | 'end' | 'edges' | 'random'",
+          "default": "'start'"
+        },
+        {
+          "name": "mask",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "effect",
+          "type": "SplitTextEffect",
+          "default": "'rise'"
+        },
+        {
+          "name": "trigger",
+          "type": "'view' | 'load' | 'hover' | 'click'",
+          "default": "'view'"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Hero headline entrance: letters or words stagger in on load or scroll.",
+      "avoid_when": "Long paragraphs; more than one per screen.",
+      "import": "import SplitText from './components/reactbits/SplitText'",
+      "usage_snippet": "<SplitText text=\"Roasted fresh, every morning\" tag=\"h1\" splitType=\"words\" delay={40} className=\"text-5xl font-bold\" />"
+    },
+    {
+      "id": "BlurText",
+      "category": "text",
+      "file": "src/components/reactbits/BlurText.tsx",
+      "registry": "BlurText-TS-TW",
+      "deps": [
+        "motion@^12.23.12"
+      ],
+      "props": [
+        {
+          "name": "text",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "delay",
+          "type": "number",
+          "default": "200"
+        },
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "animateBy",
+          "type": "'words' | 'letters'",
+          "default": "'words'"
+        },
+        {
+          "name": "direction",
+          "type": "'top' | 'bottom' | 'left' | 'right'",
+          "default": "'top'"
+        },
+        {
+          "name": "threshold",
+          "type": "number",
+          "default": "0.1"
+        },
+        {
+          "name": "rootMargin",
+          "type": "string",
+          "default": "'0px'"
+        },
+        {
+          "name": "animationFrom",
+          "type": "Snapshot",
+          "default": null
+        },
+        {
+          "name": "animationTo",
+          "type": "Snapshot[]",
+          "default": null
+        },
+        {
+          "name": "easing",
+          "type": "Easing | Easing[]",
+          "default": null
+        },
+        {
+          "name": "onAnimationComplete",
+          "type": "() => void",
+          "default": null
+        },
+        {
+          "name": "stepDuration",
+          "type": "number",
+          "default": "0.35"
+        },
+        {
+          "name": "blur",
+          "type": "number",
+          "default": "10"
+        },
+        {
+          "name": "distance",
+          "type": "number",
+          "default": "50"
+        },
+        {
+          "name": "effect",
+          "type": "BlurTextEffect",
+          "default": "'blur'"
+        },
+        {
+          "name": "staggerFrom",
+          "type": "BlurTextStaggerFrom",
+          "default": "'start'"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Tagline or sub-heading that resolves from blur to sharp.",
+      "avoid_when": "Body copy; text that must be readable instantly.",
+      "import": "import BlurText from './components/reactbits/BlurText'",
+      "usage_snippet": "<BlurText text=\"Small batch coffee, slow brewed\" animateBy=\"words\" direction=\"top\" delay={150} className=\"text-2xl\" />"
+    },
+    {
+      "id": "GradientText",
+      "category": "text",
+      "file": "src/components/reactbits/GradientText.tsx",
+      "registry": "GradientText-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "colors",
+          "type": "string[]",
+          "default": "['#5227FF', '#FF9FFC', '#B497CF']"
+        },
+        {
+          "name": "animationSpeed",
+          "type": "number",
+          "default": "8"
+        },
+        {
+          "name": "variant",
+          "type": "Variant",
+          "default": "'linear'"
+        },
+        {
+          "name": "angle",
+          "type": "number",
+          "default": "90"
+        },
+        {
+          "name": "direction",
+          "type": "'horizontal' | 'vertical' | 'diagonal'",
+          "default": null
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "default": "3"
+        },
+        {
+          "name": "yoyo",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "showBorder",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "borderWidth",
+          "type": "number",
+          "default": "1.5"
+        },
+        {
+          "name": "pauseOnHover",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "followPointer",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "style",
+          "type": "CSSProperties",
+          "default": null
+        }
+      ],
+      "weight": "light",
+      "use_when": "Highlight one key word inside a heading with a moving gradient.",
+      "avoid_when": "Whole paragraphs; low-contrast colour pairs.",
+      "import": "import GradientText from './components/reactbits/GradientText'",
+      "usage_snippet": "<GradientText colors={[\"#f59e0b\", \"#fde68a\", \"#b45309\"]} animationSpeed={6}>espresso</GradientText>"
+    },
+    {
+      "id": "CountUp",
+      "category": "text",
+      "file": "src/components/reactbits/CountUp.tsx",
+      "registry": "CountUp-TS-TW",
+      "deps": [
+        "motion@^12.23.12"
+      ],
+      "props": [
+        {
+          "name": "to",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "from",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "direction",
+          "type": "'up' | 'down'",
+          "default": "'up'"
+        },
+        {
+          "name": "delay",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "duration",
+          "type": "number",
+          "default": "2"
+        },
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "style",
+          "type": "CSSProperties",
+          "default": null
+        },
+        {
+          "name": "startWhen",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "separator",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "prefix",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "suffix",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "mode",
+          "type": "'count' | 'roll'",
+          "default": "'count'"
+        },
+        {
+          "name": "easing",
+          "type": "Easing",
+          "default": "'easeOut'"
+        },
+        {
+          "name": "decimals",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "format",
+          "type": "'standard' | 'compact'",
+          "default": "'standard'"
+        },
+        {
+          "name": "trigger",
+          "type": "'view' | 'load'",
+          "default": "'view'"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Stats and metrics (customers, years, awards) that count up when seen.",
+      "avoid_when": "Numbers that must be exact at first glance (prices).",
+      "import": "import CountUp from './components/reactbits/CountUp'",
+      "usage_snippet": "<CountUp to={12000} separator=\",\" duration={2} className=\"text-4xl font-bold\" />"
+    },
+    {
+      "id": "ScrollReveal",
+      "category": "text",
+      "file": "src/components/reactbits/ScrollReveal.tsx",
+      "registry": "ScrollReveal-TS-TW",
+      "deps": [
+        "gsap@^3.13.0"
+      ],
+      "props": [
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "scrollContainerRef",
+          "type": "RefObject<HTMLElement | null>",
+          "default": null
+        },
+        {
+          "name": "enableBlur",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "baseOpacity",
+          "type": "number",
+          "default": "0.1"
+        },
+        {
+          "name": "baseRotation",
+          "type": "number",
+          "default": "3"
+        },
+        {
+          "name": "blurStrength",
+          "type": "number",
+          "default": "4"
+        },
+        {
+          "name": "baseOffset",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "stagger",
+          "type": "number",
+          "default": "0.05"
+        },
+        {
+          "name": "smoothing",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "splitBy",
+          "type": "RevealSplit",
+          "default": "'words'"
+        },
+        {
+          "name": "effect",
+          "type": "RevealEffect",
+          "default": "'fade'"
+        },
+        {
+          "name": "mode",
+          "type": "RevealMode",
+          "default": "'scrub'"
+        },
+        {
+          "name": "duration",
+          "type": "number",
+          "default": "0.8"
+        },
+        {
+          "name": "highlightColor",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "containerClassName",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "textClassName",
+          "type": "string",
+          "default": "''"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "A large intro paragraph or pull-quote revealed word by word while scrolling.",
+      "avoid_when": "Short labels; content above the fold that must be readable at once.",
+      "import": "import ScrollReveal from './components/reactbits/ScrollReveal'",
+      "usage_snippet": "<ScrollReveal baseOpacity={0.1} enableBlur blurStrength={4}>We roast in small batches so every cup tastes like the first.</ScrollReveal>"
+    },
+    {
+      "id": "ShinyText",
+      "category": "text",
+      "file": "src/components/reactbits/ShinyText.tsx",
+      "registry": "ShinyText-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "text",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "color",
+          "type": "string",
+          "default": "'#b5b5b5'"
+        },
+        {
+          "name": "shineColor",
+          "type": "string",
+          "default": "'#ffffff'"
+        },
+        {
+          "name": "speed",
+          "type": "number",
+          "default": "2"
+        },
+        {
+          "name": "delay",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "angle",
+          "type": "number",
+          "default": "120"
+        },
+        {
+          "name": "shineWidth",
+          "type": "number",
+          "default": "40"
+        },
+        {
+          "name": "softness",
+          "type": "number",
+          "default": "0.8"
+        },
+        {
+          "name": "bands",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "direction",
+          "type": "'left' | 'right'",
+          "default": "'left'"
+        },
+        {
+          "name": "easing",
+          "type": "Easing",
+          "default": "'smooth'"
+        },
+        {
+          "name": "trigger",
+          "type": "Trigger",
+          "default": "'loop'"
+        },
+        {
+          "name": "yoyo",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "followPointer",
+          "type": "boolean",
+          "default": "false"
+        }
+      ],
+      "weight": "light",
+      "use_when": "Badges, eyebrow labels and CTA captions with a light sheen.",
+      "avoid_when": "Body text; many instances on one page.",
+      "import": "import ShinyText from './components/reactbits/ShinyText'",
+      "usage_snippet": "<ShinyText text=\"New seasonal blend\" speed={3} />"
+    },
+    {
+      "id": "TextType",
+      "category": "text",
+      "file": "src/components/reactbits/TextType.tsx",
+      "registry": "TextType-TS-TW",
+      "deps": [
+        "gsap@^3.13.0"
+      ],
+      "props": [
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "showCursor",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "hideCursorWhileTyping",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "cursorStyle",
+          "type": "'character' | 'bar' | 'block' | 'underscore'",
+          "default": "'character'"
+        },
+        {
+          "name": "cursorCharacter",
+          "type": "string | React.ReactNode",
+          "default": "'|'"
+        },
+        {
+          "name": "cursorColor",
+          "type": "string",
+          "default": "'currentColor'"
+        },
+        {
+          "name": "cursorBlinkDuration",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "cursorClassName",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "cursorGlide",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "text",
+          "type": "string | string[]",
+          "default": null
+        },
+        {
+          "name": "as",
+          "type": "ElementType",
+          "default": "'div'"
+        },
+        {
+          "name": "typingSpeed",
+          "type": "number",
+          "default": "50"
+        },
+        {
+          "name": "initialDelay",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "pauseDuration",
+          "type": "number",
+          "default": "2000"
+        },
+        {
+          "name": "deletingSpeed",
+          "type": "number",
+          "default": "30"
+        },
+        {
+          "name": "deleteMode",
+          "type": "'backspace' | 'select'",
+          "default": "'backspace'"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Typewriter effect cycling through short phrases under a hero headline.",
+      "avoid_when": "Anything longer than a short phrase; SEO-critical copy.",
+      "import": "import TextType from './components/reactbits/TextType'",
+      "usage_snippet": "<TextType text={[\"Roasted fresh.\", \"Brewed slow.\"]} showCursor cursorCharacter=\"|\" className=\"text-xl\" />"
+    },
+    {
+      "id": "Aurora",
+      "category": "background",
+      "file": "src/components/reactbits/Aurora.tsx",
+      "registry": "Aurora-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "colorStops",
+          "type": "string[]",
+          "default": "['#5227FF', '#7cff67', '#5227FF']"
+        },
+        {
+          "name": "amplitude",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "blend",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "speed",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "time",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "height",
+          "type": "number",
+          "default": "0.45"
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": "0.6"
+        },
+        {
+          "name": "brightness",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "layers",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "direction",
+          "type": "'top' | 'bottom'",
+          "default": "'top'"
+        },
+        {
+          "name": "mouseInteraction",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "intro",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "opacity",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "lightMode",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "paused",
+          "type": "boolean",
+          "default": "false"
+        }
+      ],
+      "weight": "heavy",
+      "use_when": "Calm glowing aurora behind a dark hero; premium, atmospheric.",
+      "avoid_when": "Light themes; pages with dense text over it; low-power devices.",
+      "import": "import Aurora from './components/reactbits/Aurora'",
+      "usage_snippet": "<div className=\"absolute inset-0 -z-10\"><Aurora colorStops={[\"#b45309\", \"#f59e0b\", \"#78350f\"]} amplitude={1} blend={0.5} speed={0.6} /></div>"
+    },
+    {
+      "id": "Particles",
+      "category": "background",
+      "file": "src/components/reactbits/Particles.tsx",
+      "registry": "Particles-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "particleCount",
+          "type": "number",
+          "default": "200"
+        },
+        {
+          "name": "particleSpread",
+          "type": "number",
+          "default": "10"
+        },
+        {
+          "name": "speed",
+          "type": "number",
+          "default": "0.1"
+        },
+        {
+          "name": "particleColors",
+          "type": "string[]",
+          "default": "['#ffffff']"
+        },
+        {
+          "name": "moveParticlesOnHover",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "particleHoverFactor",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "alphaParticles",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "particleBaseSize",
+          "type": "number",
+          "default": "100"
+        },
+        {
+          "name": "sizeRandomness",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "cameraDistance",
+          "type": "number",
+          "default": "20"
+        },
+        {
+          "name": "disableRotation",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "pixelRatio",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "shape",
+          "type": "ParticlesShape",
+          "default": "'circle'"
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "twinkle",
+          "type": "number",
+          "default": "0.3"
+        },
+        {
+          "name": "depthOfField",
+          "type": "number",
+          "default": "0"
+        }
+      ],
+      "weight": "heavy",
+      "use_when": "Drifting particle field behind a hero or CTA band.",
+      "avoid_when": "Pages that already have another animated background.",
+      "import": "import Particles from './components/reactbits/Particles'",
+      "usage_snippet": "<div className=\"absolute inset-0 -z-10\"><Particles particleCount={120} particleColors={[\"#fbbf24\"]} speed={0.08} moveParticlesOnHover={false} /></div>"
+    },
+    {
+      "id": "DotGrid",
+      "category": "background",
+      "file": "src/components/reactbits/DotGrid.tsx",
+      "registry": "DotGrid-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "dotSize",
+          "type": "number",
+          "default": "5"
+        },
+        {
+          "name": "gap",
+          "type": "number",
+          "default": "18"
+        },
+        {
+          "name": "baseColor",
+          "type": "string",
+          "default": "'#3a3446'"
+        },
+        {
+          "name": "activeColor",
+          "type": "string",
+          "default": "'#ffffff'"
+        },
+        {
+          "name": "proximity",
+          "type": "number",
+          "default": "140"
+        },
+        {
+          "name": "strength",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "bounce",
+          "type": "number",
+          "default": "0.6"
+        },
+        {
+          "name": "tension",
+          "type": "number",
+          "default": "0.4"
+        },
+        {
+          "name": "returnDuration",
+          "type": "number",
+          "default": "0.8"
+        },
+        {
+          "name": "shockRadius",
+          "type": "number",
+          "default": "320"
+        },
+        {
+          "name": "shockStrength",
+          "type": "number",
+          "default": "5"
+        },
+        {
+          "name": "swell",
+          "type": "number",
+          "default": "0.8"
+        },
+        {
+          "name": "stretch",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "shape",
+          "type": "Shape",
+          "default": "'circle'"
+        },
+        {
+          "name": "fade",
+          "type": "number",
+          "default": "0"
+        }
+      ],
+      "weight": "heavy",
+      "use_when": "Interactive dot grid behind a hero or feature band; techy, playful.",
+      "avoid_when": "Content-heavy sections; touch-only audiences.",
+      "import": "import DotGrid from './components/reactbits/DotGrid'",
+      "usage_snippet": "<div className=\"absolute inset-0 -z-10\"><DotGrid dotSize={4} gap={20} baseColor=\"#3a2a1a\" activeColor=\"#f59e0b\" proximity={120} /></div>"
+    },
+    {
+      "id": "RippleGrid",
+      "category": "background",
+      "file": "src/components/reactbits/RippleGrid.tsx",
+      "registry": "RippleGrid-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "color",
+          "type": "string",
+          "default": "'#ffffff'"
+        },
+        {
+          "name": "variant",
+          "type": "RippleGridVariant",
+          "default": "'lines'"
+        },
+        {
+          "name": "cellSize",
+          "type": "number",
+          "default": "48"
+        },
+        {
+          "name": "lineWidth",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": "0.6"
+        },
+        {
+          "name": "rippleStrength",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "rippleSpeed",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "rippleSize",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "autoRipple",
+          "type": "RippleGridAutoRipple",
+          "default": "'center'"
+        },
+        {
+          "name": "rippleInterval",
+          "type": "number",
+          "default": "2.6"
+        },
+        {
+          "name": "tilt",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "rotation",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "mouseInteraction",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "clickRipple",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "intro",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "fade",
+          "type": "number",
+          "default": "0.5"
+        }
+      ],
+      "weight": "heavy",
+      "use_when": "Rippling grid for a technical or modern hero.",
+      "avoid_when": "Warm, organic brands; text-heavy sections.",
+      "import": "import RippleGrid from './components/reactbits/RippleGrid'",
+      "usage_snippet": "<div className=\"absolute inset-0 -z-10\"><RippleGrid color=\"#f59e0b\" variant=\"lines\" cellSize={48} glow={0.5} /></div>"
+    },
+    {
+      "id": "Grainient",
+      "category": "background",
+      "file": "src/components/reactbits/Grainient.tsx",
+      "registry": "Grainient-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "colors",
+          "type": "string[]",
+          "default": "DEFAULT_COLORS"
+        },
+        {
+          "name": "type",
+          "type": "GrainientType",
+          "default": "'linear'"
+        },
+        {
+          "name": "angle",
+          "type": "number",
+          "default": "55"
+        },
+        {
+          "name": "bands",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "speed",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "flow",
+          "type": "number",
+          "default": "0.8"
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "softness",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "silk",
+          "type": "number",
+          "default": "0.35"
+        },
+        {
+          "name": "grainAmount",
+          "type": "number",
+          "default": "0.08"
+        },
+        {
+          "name": "grainSize",
+          "type": "number",
+          "default": "1.2"
+        },
+        {
+          "name": "grainAnimated",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "contrast",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "saturation",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "variation",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "interactive",
+          "type": "boolean",
+          "default": "true"
+        }
+      ],
+      "weight": "heavy",
+      "use_when": "Flowing grainy gradient wash behind a hero; warm and tactile.",
+      "avoid_when": "Sections that need a flat, quiet surface.",
+      "import": "import Grainient from './components/reactbits/Grainient'",
+      "usage_snippet": "<div className=\"absolute inset-0 -z-10\"><Grainient speed={0.8} grainAmount={0.08} /></div>"
+    },
+    {
+      "id": "MetaBalls",
+      "category": "background",
+      "file": "src/components/reactbits/MetaBalls.tsx",
+      "registry": "MetaBalls-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "color",
+          "type": "string",
+          "default": "'#ffffff'"
+        },
+        {
+          "name": "cursorBallColor",
+          "type": "string",
+          "default": "'#ffffff'"
+        },
+        {
+          "name": "speed",
+          "type": "number",
+          "default": "0.3"
+        },
+        {
+          "name": "enableMouseInteraction",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "hoverSmoothness",
+          "type": "number",
+          "default": "0.1"
+        },
+        {
+          "name": "animationSize",
+          "type": "number",
+          "default": "30"
+        },
+        {
+          "name": "ballCount",
+          "type": "number",
+          "default": "15"
+        },
+        {
+          "name": "clumpFactor",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "cursorBallSize",
+          "type": "number",
+          "default": "3"
+        },
+        {
+          "name": "enableTransparency",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "variant",
+          "type": "Variant",
+          "default": "'solid'"
+        },
+        {
+          "name": "motion",
+          "type": "Motion",
+          "default": "'orbit'"
+        },
+        {
+          "name": "gooeyness",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "stickiness",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "stretch",
+          "type": "number",
+          "default": "0.5"
+        }
+      ],
+      "weight": "heavy",
+      "use_when": "Liquid gradient blobs behind a hero; playful, organic.",
+      "avoid_when": "Serious or data-dense pages.",
+      "import": "import MetaBalls from './components/reactbits/MetaBalls'",
+      "usage_snippet": "<div className=\"absolute inset-0 -z-10\"><MetaBalls color=\"#f59e0b\" cursorBallColor=\"#fbbf24\" ballCount={12} speed={0.3} /></div>"
+    },
+    {
+      "id": "SpotlightCard",
+      "category": "component",
+      "file": "src/components/reactbits/SpotlightCard.tsx",
+      "registry": "SpotlightCard-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "spotlightColor",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "intensity",
+          "type": "number",
+          "default": "0.15"
+        },
+        {
+          "name": "spotlightSize",
+          "type": "number",
+          "default": "240"
+        },
+        {
+          "name": "softness",
+          "type": "number",
+          "default": "0.7"
+        },
+        {
+          "name": "shape",
+          "type": "SpotlightShape",
+          "default": "'circle'"
+        },
+        {
+          "name": "borderGlow",
+          "type": "number",
+          "default": "0.6"
+        },
+        {
+          "name": "proximity",
+          "type": "number",
+          "default": "80"
+        },
+        {
+          "name": "smoothing",
+          "type": "number",
+          "default": "0.3"
+        },
+        {
+          "name": "ambient",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "flare",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "grain",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "theme",
+          "type": "'dark' | 'light'",
+          "default": "'dark'"
+        }
+      ],
+      "weight": "light",
+      "use_when": "Feature, pricing or testimonial cards that light up under the pointer.",
+      "avoid_when": "Touch-only layouts without a static fallback style.",
+      "import": "import SpotlightCard from './components/reactbits/SpotlightCard'",
+      "usage_snippet": "<SpotlightCard className=\"p-6\" spotlightColor=\"rgba(245,158,11,0.25)\">\n  <h3 className=\"text-xl font-semibold\">Single origin</h3>\n  <p>Traceable to the farm.</p>\n</SpotlightCard>"
+    },
+    {
+      "id": "TiltedCard",
+      "category": "component",
+      "file": "src/components/reactbits/TiltedCard.tsx",
+      "registry": "TiltedCard-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "imageSrc",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "altText",
+          "type": "string",
+          "default": "'Tilted card image'"
+        },
+        {
+          "name": "captionText",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "containerHeight",
+          "type": "number | string",
+          "default": "'300px'"
+        },
+        {
+          "name": "containerWidth",
+          "type": "number | string",
+          "default": "'100%'"
+        },
+        {
+          "name": "imageHeight",
+          "type": "number | string",
+          "default": "'300px'"
+        },
+        {
+          "name": "imageWidth",
+          "type": "number | string",
+          "default": "'300px'"
+        },
+        {
+          "name": "scaleOnHover",
+          "type": "number",
+          "default": "1.05"
+        },
+        {
+          "name": "rotateAmplitude",
+          "type": "number",
+          "default": "12"
+        },
+        {
+          "name": "showTooltip",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "overlayContent",
+          "type": "ReactNode",
+          "default": "null"
+        },
+        {
+          "name": "displayOverlayContent",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "overlayDepth",
+          "type": "number",
+          "default": "30"
+        },
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "backContent",
+          "type": "ReactNode",
+          "default": "null"
+        },
+        {
+          "name": "flipOnClick",
+          "type": "boolean",
+          "default": "true"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Product or menu image cards that tilt toward the cursor.",
+      "avoid_when": "Lists of many cards; text-only cards.",
+      "import": "import TiltedCard from './components/reactbits/TiltedCard'",
+      "usage_snippet": "<TiltedCard imageSrc=\"https://picsum.photos/seed/flatwhite/600/600\" altText=\"Flat white\" captionText=\"Flat white\" containerHeight=\"320px\" containerWidth=\"320px\" imageHeight=\"320px\" imageWidth=\"320px\" rotateAmplitude={10} scaleOnHover={1.05} />"
+    },
+    {
+      "id": "Magnet",
+      "category": "component",
+      "file": "src/components/reactbits/Magnet.tsx",
+      "registry": "Magnet-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "padding",
+          "type": "number",
+          "default": "100"
+        },
+        {
+          "name": "disabled",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "magnetStrength",
+          "type": "number",
+          "default": "2"
+        },
+        {
+          "name": "maxOffset",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "exclusive",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "axis",
+          "type": "MagnetAxis",
+          "default": "'both'"
+        },
+        {
+          "name": "tilt",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "spring",
+          "type": "MagnetSpring",
+          "default": null
+        },
+        {
+          "name": "onActiveChange",
+          "type": "(active: boolean) => void",
+          "default": null
+        },
+        {
+          "name": "wrapperClassName",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "innerClassName",
+          "type": "string",
+          "default": "''"
+        }
+      ],
+      "weight": "light",
+      "use_when": "Primary call-to-action button that is gently pulled toward the cursor.",
+      "avoid_when": "More than one or two per page; small tap targets.",
+      "import": "import Magnet from './components/reactbits/Magnet'",
+      "usage_snippet": "<Magnet padding={60} magnetStrength={3}><a href=\"#order\" className=\"rounded-full bg-amber-500 px-6 py-3 font-semibold text-black\">Order now</a></Magnet>"
+    },
+    {
+      "id": "LogoLoop",
+      "category": "component",
+      "file": "src/components/reactbits/LogoLoop.tsx",
+      "registry": "LogoLoop-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "logos",
+          "type": "LogoItem[]",
+          "default": null
+        },
+        {
+          "name": "speed",
+          "type": "number",
+          "default": "120"
+        },
+        {
+          "name": "direction",
+          "type": "'left' | 'right' | 'up' | 'down'",
+          "default": "'left'"
+        },
+        {
+          "name": "width",
+          "type": "number | string",
+          "default": "'100%'"
+        },
+        {
+          "name": "logoHeight",
+          "type": "number",
+          "default": "28"
+        },
+        {
+          "name": "gap",
+          "type": "number",
+          "default": "32"
+        },
+        {
+          "name": "pauseOnHover",
+          "type": "boolean",
+          "default": null
+        },
+        {
+          "name": "hoverSpeed",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "fadeOut",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "fadeOutWidth",
+          "type": "number",
+          "default": "0.12"
+        },
+        {
+          "name": "fadeOutColor",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "scaleOnHover",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "layout",
+          "type": "'line' | 'wave' | 'arc' | 'orbit'",
+          "default": "'line'"
+        },
+        {
+          "name": "bend",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "focus",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "magnify",
+          "type": "number",
+          "default": "0"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Marquee of partner, press or roaster logos with seamless looping.",
+      "avoid_when": "Fewer than 4 logos; content that must be read.",
+      "import": "import LogoLoop from './components/reactbits/LogoLoop'",
+      "usage_snippet": "<LogoLoop logos={[{ src: \"/logos/a.svg\", alt: \"Partner A\" }, { src: \"/logos/b.svg\", alt: \"Partner B\" }]} speed={100} logoHeight={28} gap={40} pauseOnHover fadeOut />"
+    },
+    {
+      "id": "Dock",
+      "category": "component",
+      "file": "src/components/reactbits/Dock.tsx",
+      "registry": "Dock-TS-TW",
+      "deps": [
+        "react-dom@^19.0.0"
+      ],
+      "props": [
+        {
+          "name": "items",
+          "type": "DockItemData[]",
+          "default": "[]"
+        },
+        {
+          "name": "position",
+          "type": "DockSide",
+          "default": "'bottom'"
+        },
+        {
+          "name": "theme",
+          "type": "'dark' | 'light'",
+          "default": "'dark'"
+        },
+        {
+          "name": "baseItemSize",
+          "type": "number",
+          "default": "50"
+        },
+        {
+          "name": "magnification",
+          "type": "number",
+          "default": "70"
+        },
+        {
+          "name": "distance",
+          "type": "number",
+          "default": "200"
+        },
+        {
+          "name": "panelHeight",
+          "type": "number",
+          "default": "68"
+        },
+        {
+          "name": "gap",
+          "type": "number",
+          "default": "10"
+        },
+        {
+          "name": "roundness",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "spring",
+          "type": "DockSpring",
+          "default": "{ mass: 0.1, stiffness: 150, damping: 12 }"
+        },
+        {
+          "name": "bounce",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "autoHide",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "tiles",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "showLabels",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "showIndicators",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "showBadges",
+          "type": "boolean",
+          "default": "true"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "App-style floating dock for quick links or social icons.",
+      "avoid_when": "Primary site navigation on content sites.",
+      "import": "import Dock from './components/reactbits/Dock'",
+      "usage_snippet": "<Dock items={[{ icon: <span>☕</span>, label: \"Menu\", onClick: () => {} }, { icon: <span>📍</span>, label: \"Visit\", onClick: () => {} }]} position=\"bottom\" />"
+    },
+    {
+      "id": "MagicBento",
+      "category": "component",
+      "file": "src/components/reactbits/MagicBento.tsx",
+      "registry": "MagicBento-TS-TW",
+      "deps": [
+        "@hugeicons/react@^1.1.10",
+        "@hugeicons/core-free-icons@^4.3.3"
+      ],
+      "props": [
+        {
+          "name": "items",
+          "type": "MagicBentoItem[]",
+          "default": "DEFAULT_ITEMS"
+        },
+        {
+          "name": "columns",
+          "type": "number",
+          "default": "4"
+        },
+        {
+          "name": "rowHeight",
+          "type": "number",
+          "default": "200"
+        },
+        {
+          "name": "gap",
+          "type": "number",
+          "default": "12"
+        },
+        {
+          "name": "radius",
+          "type": "number",
+          "default": "20"
+        },
+        {
+          "name": "theme",
+          "type": "'dark' | 'light'",
+          "default": "'dark'"
+        },
+        {
+          "name": "glowColor",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "textAutoHide",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "enableBorderGlow",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "enableSpotlight",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "spotlightRadius",
+          "type": "number",
+          "default": "300"
+        },
+        {
+          "name": "enableStars",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "particleCount",
+          "type": "number",
+          "default": "24"
+        },
+        {
+          "name": "enableTilt",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "enableMagnetism",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "clickEffect",
+          "type": "boolean",
+          "default": "true"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Bento grid of feature cards with cursor-lit edges; features or product overview.",
+      "avoid_when": "Fewer than 4 items; long text per card.",
+      "import": "import MagicBento from './components/reactbits/MagicBento'",
+      "usage_snippet": "<MagicBento columns={4} theme=\"dark\" items={[{ title: \"Single origin\", description: \"Traceable to the farm.\", colSpan: 2 }, { title: \"Roasted daily\", description: \"Never older than 48h.\" }, { title: \"Free shipping\", description: \"Over $30.\" }]} />"
+    },
+    {
+      "id": "Stepper",
+      "category": "component",
+      "file": "src/components/reactbits/Stepper.tsx",
+      "registry": "Stepper-TS-TW",
+      "deps": [
+        "@hugeicons/react@^1.1.10",
+        "@hugeicons/core-free-icons@^4.3.3"
+      ],
+      "props": [
+        {
+          "name": "children",
+          "type": "Step elements",
+          "default": null
+        },
+        {
+          "name": "initialStep",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "step",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "onStepChange",
+          "type": "(step:number)=>void",
+          "default": null
+        },
+        {
+          "name": "onFinalStepCompleted",
+          "type": "()=>void",
+          "default": null
+        },
+        {
+          "name": "indicator",
+          "type": "'numbers' | 'dots' | 'bars'",
+          "default": null
+        },
+        {
+          "name": "orientation",
+          "type": "'horizontal' | 'vertical'",
+          "default": null
+        },
+        {
+          "name": "transition",
+          "type": "'slide' | 'fade' | 'none'",
+          "default": null
+        },
+        {
+          "name": "linear",
+          "type": "boolean",
+          "default": null
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Multi-step flows: how it works, ordering steps, onboarding.",
+      "avoid_when": "A plain list of facts with no sequence.",
+      "import": "import Stepper, { Step } from './components/reactbits/Stepper'",
+      "usage_snippet": "<Stepper initialStep={1} indicator=\"numbers\">\n  <Step title=\"Choose beans\"><p>Pick a roast.</p></Step>\n  <Step title=\"Grind\"><p>Pick a grind.</p></Step>\n  <Step title=\"Enjoy\"><p>Delivered fresh.</p></Step>\n</Stepper>"
+    },
+    {
+      "id": "AnimatedList",
+      "category": "component",
+      "file": "src/components/reactbits/AnimatedList.tsx",
+      "registry": "AnimatedList-TS-TW",
+      "deps": [
+        "@hugeicons/react@^1.1.10",
+        "@hugeicons/core-free-icons@^4.3.3"
+      ],
+      "props": [
+        {
+          "name": "items",
+          "type": "AnimatedListItem[]",
+          "default": "DEFAULT_ITEMS"
+        },
+        {
+          "name": "onItemSelect",
+          "type": "(item: AnimatedListItem, index: number) => void",
+          "default": null
+        },
+        {
+          "name": "renderItem",
+          "type": "(item: AnimatedListItem, index: number, isSelected: boolean) => Rea...",
+          "default": null
+        },
+        {
+          "name": "initialSelectedIndex",
+          "type": "number",
+          "default": "-1"
+        },
+        {
+          "name": "selectOnHover",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "enableArrowNavigation",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "loop",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "animation",
+          "type": "Animation | 'none'",
+          "default": "'pop'"
+        },
+        {
+          "name": "animateOnce",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "stagger",
+          "type": "number",
+          "default": "0.05"
+        },
+        {
+          "name": "showGradients",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "fadeSize",
+          "type": "number",
+          "default": "56"
+        },
+        {
+          "name": "displayScrollbar",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "frame",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "theme",
+          "type": "'dark' | 'light'",
+          "default": "'dark'"
+        },
+        {
+          "name": "accentColor",
+          "type": "string",
+          "default": null
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Menu items, FAQ questions or changelog rows that spring into view.",
+      "avoid_when": "Very long lists (50+ rows); tabular data.",
+      "import": "import AnimatedList from './components/reactbits/AnimatedList'",
+      "usage_snippet": "<AnimatedList items={[{ title: \"Espresso\", description: \"$3.00\" }, { title: \"Flat white\", description: \"$4.50\" }, { title: \"Cold brew\", description: \"$5.00\" }]} animation=\"pop\" />"
+    },
+    {
+      "id": "StarBorder",
+      "category": "component",
+      "file": "src/components/reactbits/StarBorder.tsx",
+      "registry": "StarBorder-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "as",
+          "type": "ElementType",
+          "default": "'button'"
+        },
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "color",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "trailColor",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "duration",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "thickness",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "radius",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "stars",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "sparkle",
+          "type": "boolean",
+          "default": null
+        },
+        {
+          "name": "theme",
+          "type": "'dark' | 'light'",
+          "default": null
+        },
+        {
+          "name": "backgroundColor",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "textColor",
+          "type": "string",
+          "default": null
+        },
+        {
+          "name": "borderColor",
+          "type": "string",
+          "default": null
+        }
+      ],
+      "weight": "medium",
+      "use_when": "A highlighted button or pill with a star travelling its outline.",
+      "avoid_when": "More than one per view; low-contrast surfaces.",
+      "import": "import StarBorder from './components/reactbits/StarBorder'",
+      "usage_snippet": "<StarBorder as=\"button\" color=\"#f59e0b\" duration={4}>Order now</StarBorder>"
+    },
+    {
+      "id": "BorderGlow",
+      "category": "component",
+      "file": "src/components/reactbits/BorderGlow.tsx",
+      "registry": "BorderGlow-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "edgeSensitivity",
+          "type": "number",
+          "default": "30"
+        },
+        {
+          "name": "glowColor",
+          "type": "string",
+          "default": "'40 80 80'"
+        },
+        {
+          "name": "backgroundColor",
+          "type": "string",
+          "default": "'#120F17'"
+        },
+        {
+          "name": "borderRadius",
+          "type": "number",
+          "default": "28"
+        },
+        {
+          "name": "glowRadius",
+          "type": "number",
+          "default": "40"
+        },
+        {
+          "name": "glowIntensity",
+          "type": "number",
+          "default": "1.0"
+        },
+        {
+          "name": "coneSpread",
+          "type": "number",
+          "default": "25"
+        },
+        {
+          "name": "animated",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "colors",
+          "type": "string[]",
+          "default": "['#c084fc', '#f472b6', '#38bdf8']"
+        },
+        {
+          "name": "fillOpacity",
+          "type": "number",
+          "default": "0.5"
+        }
+      ],
+      "weight": "light",
+      "use_when": "Cards or panels with a soft glowing border that follows the cursor.",
+      "avoid_when": "Light themes; lists of many cards.",
+      "import": "import BorderGlow from './components/reactbits/BorderGlow'",
+      "usage_snippet": "<BorderGlow backgroundColor=\"#120F17\"><div className=\"p-6\">Seasonal menu</div></BorderGlow>"
+    },
+    {
+      "id": "ClickSpark",
+      "category": "effect",
+      "file": "src/components/reactbits/ClickSpark.tsx",
+      "registry": "ClickSpark-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "sparkColor",
+          "type": "string | string[]",
+          "default": "'#fff'"
+        },
+        {
+          "name": "sparkSize",
+          "type": "number",
+          "default": "14"
+        },
+        {
+          "name": "sparkRadius",
+          "type": "number",
+          "default": "30"
+        },
+        {
+          "name": "sparkCount",
+          "type": "number",
+          "default": "8"
+        },
+        {
+          "name": "sparkWidth",
+          "type": "number",
+          "default": "2"
+        },
+        {
+          "name": "duration",
+          "type": "number",
+          "default": "500"
+        },
+        {
+          "name": "easing",
+          "type": "ClickSparkEasing",
+          "default": "'ease-out'"
+        },
+        {
+          "name": "extraScale",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "shape",
+          "type": "ClickSparkShape",
+          "default": "'line'"
+        },
+        {
+          "name": "randomness",
+          "type": "number",
+          "default": "0.2"
+        },
+        {
+          "name": "gravity",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "spread",
+          "type": "number",
+          "default": "360"
+        },
+        {
+          "name": "direction",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "glow",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "ring",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "layer",
+          "type": "'front' | 'back'",
+          "default": "'front'"
+        }
+      ],
+      "weight": "light",
+      "use_when": "Subtle spark burst on click; wrap the whole page once, for delight.",
+      "avoid_when": "Dense forms; pages where it distracts from the CTA.",
+      "import": "import ClickSpark from './components/reactbits/ClickSpark'",
+      "usage_snippet": "<ClickSpark sparkColor=\"#f59e0b\" sparkCount={8}>{/* page content */}</ClickSpark>"
+    },
+    {
+      "id": "GlareHover",
+      "category": "effect",
+      "file": "src/components/reactbits/GlareHover.tsx",
+      "registry": "GlareHover-TS-TW",
+      "deps": [],
+      "props": [
+        {
+          "name": "width",
+          "type": "string",
+          "default": "'auto'"
+        },
+        {
+          "name": "height",
+          "type": "string",
+          "default": "'auto'"
+        },
+        {
+          "name": "background",
+          "type": "string",
+          "default": "'transparent'"
+        },
+        {
+          "name": "borderRadius",
+          "type": "string",
+          "default": "'10px'"
+        },
+        {
+          "name": "borderColor",
+          "type": "string",
+          "default": "'transparent'"
+        },
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "glareColor",
+          "type": "string",
+          "default": "'#ffffff'"
+        },
+        {
+          "name": "glareOpacity",
+          "type": "number",
+          "default": "0.5"
+        },
+        {
+          "name": "glareAngle",
+          "type": "number",
+          "default": "-45"
+        },
+        {
+          "name": "glareSize",
+          "type": "number",
+          "default": "30"
+        },
+        {
+          "name": "softness",
+          "type": "number",
+          "default": "0.6"
+        },
+        {
+          "name": "variant",
+          "type": "Variant",
+          "default": "'streak'"
+        },
+        {
+          "name": "blendMode",
+          "type": "CSSProperties['mixBlendMode']",
+          "default": "'screen'"
+        },
+        {
+          "name": "rimGlint",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "mode",
+          "type": "Mode",
+          "default": "'hover'"
+        },
+        {
+          "name": "transitionDuration",
+          "type": "number",
+          "default": "650"
+        }
+      ],
+      "weight": "light",
+      "use_when": "Glossy sweep on hover for product cards and images.",
+      "avoid_when": "Text blocks; touch-only audiences.",
+      "import": "import GlareHover from './components/reactbits/GlareHover'",
+      "usage_snippet": "<GlareHover glareColor=\"#ffffff\" glareOpacity={0.4} width=\"320px\" height=\"320px\"><img src=\"/cup.jpg\" alt=\"Cup\" className=\"h-full w-full object-cover\" /></GlareHover>"
+    },
+    {
+      "id": "AnimatedContent",
+      "category": "effect",
+      "file": "src/components/reactbits/AnimatedContent.tsx",
+      "registry": "AnimatedContent-TS-TW",
+      "deps": [
+        "gsap@^3.13.0"
+      ],
+      "props": [
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "container",
+          "type": "Element | string | null",
+          "default": null
+        },
+        {
+          "name": "distance",
+          "type": "number",
+          "default": "100"
+        },
+        {
+          "name": "direction",
+          "type": "'vertical' | 'horizontal'",
+          "default": "'vertical'"
+        },
+        {
+          "name": "reverse",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "duration",
+          "type": "number",
+          "default": "0.8"
+        },
+        {
+          "name": "ease",
+          "type": "string",
+          "default": "'power3.out'"
+        },
+        {
+          "name": "initialOpacity",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "animateOpacity",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "scale",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "blur",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "rotate",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "tilt",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "wipe",
+          "type": "AnimatedContentWipe",
+          "default": "'none'"
+        },
+        {
+          "name": "threshold",
+          "type": "number",
+          "default": "0.1"
+        },
+        {
+          "name": "delay",
+          "type": "number",
+          "default": "0"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Scroll-reveal wrapper for any section (slide in from below).",
+      "avoid_when": "Above-the-fold content that must show immediately.",
+      "import": "import AnimatedContent from './components/reactbits/AnimatedContent'",
+      "usage_snippet": "<AnimatedContent distance={80} direction=\"vertical\" duration={0.8}><section>...</section></AnimatedContent>"
+    },
+    {
+      "id": "FadeContent",
+      "category": "effect",
+      "file": "src/components/reactbits/FadeContent.tsx",
+      "registry": "FadeContent-TS-TW",
+      "deps": [
+        "gsap@^3.13.0"
+      ],
+      "props": [
+        {
+          "name": "children",
+          "type": "ReactNode",
+          "default": null
+        },
+        {
+          "name": "container",
+          "type": "Element | string | null",
+          "default": null
+        },
+        {
+          "name": "effect",
+          "type": "FadeContentEffect",
+          "default": "'fade'"
+        },
+        {
+          "name": "blur",
+          "type": "boolean | number",
+          "default": "false"
+        },
+        {
+          "name": "duration",
+          "type": "number",
+          "default": "1"
+        },
+        {
+          "name": "ease",
+          "type": "string",
+          "default": "'power2.out'"
+        },
+        {
+          "name": "delay",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "threshold",
+          "type": "number",
+          "default": "0.1"
+        },
+        {
+          "name": "initialOpacity",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "stagger",
+          "type": "number",
+          "default": "0"
+        },
+        {
+          "name": "staggerFrom",
+          "type": "FadeContentStaggerFrom",
+          "default": "'start'"
+        },
+        {
+          "name": "trigger",
+          "type": "'scroll' | 'mount'",
+          "default": "'scroll'"
+        },
+        {
+          "name": "once",
+          "type": "boolean",
+          "default": "true"
+        },
+        {
+          "name": "exit",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "scrub",
+          "type": "boolean | number",
+          "default": "false"
+        },
+        {
+          "name": "disappearAfter",
+          "type": "number",
+          "default": "0"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Scroll-reveal wrapper that fades content in (optionally from blur).",
+      "avoid_when": "Above-the-fold content that must show immediately.",
+      "import": "import FadeContent from './components/reactbits/FadeContent'",
+      "usage_snippet": "<FadeContent blur duration={1}><section>...</section></FadeContent>"
+    },
+    {
+      "id": "ScrollVelocity",
+      "category": "effect",
+      "file": "src/components/reactbits/ScrollVelocity.tsx",
+      "registry": "ScrollVelocity-TS-TW",
+      "deps": [
+        "motion@^12.23.12"
+      ],
+      "props": [
+        {
+          "name": "children",
+          "type": "React.ReactNode",
+          "default": null
+        },
+        {
+          "name": "baseVelocity",
+          "type": "number",
+          "default": null
+        },
+        {
+          "name": "scrollContainerRef",
+          "type": "React.RefObject<HTMLElement | null>",
+          "default": null
+        },
+        {
+          "name": "className",
+          "type": "string",
+          "default": "''"
+        },
+        {
+          "name": "damping",
+          "type": "number",
+          "default": "50"
+        },
+        {
+          "name": "stiffness",
+          "type": "number",
+          "default": "400"
+        },
+        {
+          "name": "numCopies",
+          "type": "number",
+          "default": "6"
+        },
+        {
+          "name": "velocityMapping",
+          "type": "VelocityMapping",
+          "default": "{ input: [0, 1000], output: [0, 5] }"
+        },
+        {
+          "name": "parallaxClassName",
+          "type": "string",
+          "default": "'parallax'"
+        },
+        {
+          "name": "scrollerClassName",
+          "type": "string",
+          "default": "'scroller'"
+        },
+        {
+          "name": "parallaxStyle",
+          "type": "React.CSSProperties",
+          "default": null
+        },
+        {
+          "name": "scrollerStyle",
+          "type": "React.CSSProperties",
+          "default": null
+        },
+        {
+          "name": "separator",
+          "type": "React.ReactNode",
+          "default": "''"
+        },
+        {
+          "name": "pauseOnHover",
+          "type": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "hoveredRef",
+          "type": "React.RefObject<boolean>",
+          "default": null
+        },
+        {
+          "name": "skewWithVelocity",
+          "type": "number",
+          "default": "0"
+        }
+      ],
+      "weight": "medium",
+      "use_when": "Large marquee text band whose speed follows scroll velocity between sections.",
+      "avoid_when": "Important copy; reduced-motion users without a static fallback.",
+      "import": "import ScrollVelocity from './components/reactbits/ScrollVelocity'",
+      "usage_snippet": "<ScrollVelocity baseVelocity={-3}>Fresh roasted • Small batch • </ScrollVelocity>"
+    }
+  ]
+}
