@@ -1481,8 +1481,7 @@ class AgentGUI(ctk.CTk):
         self._timeline_phase_steps += 1
         self.ai_feed.add_step(self._timeline_phase_steps, 0, "error",
                               target=f"{c['role'].title()} model failed",
-                              timestamp=self._clock(), payload=_redact.redact("
-".join(lines)),
+                              timestamp=self._clock(), payload=_redact.redact("\n".join(lines)),
                               payload_label="Detail", prose=False, role=c["role"])
         self.ai_feed.set_result(False, f"{c['role'].title()} call failed: {c['kind']}")
 
@@ -1504,8 +1503,7 @@ class AgentGUI(ctk.CTk):
                 w = vram.warning(r["model"], r.get("num_ctx") or 0, limit)
                 if w and w not in msgs:
                     msgs.append(w)
-        text = "
-".join("⚠ " + m for m in msgs)
+        text = "\n".join("⚠ " + m for m in msgs)
         self.vram_warn_lbl.configure(text=text)
         if text and text != getattr(self, "_last_vram_msg", ""):
             self.log_terminal(text, tag="error")
