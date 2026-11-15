@@ -129,6 +129,7 @@ class PlanSection(ctk.CTkFrame):
         """snapshot: [(id, title, status)] taken on the worker thread."""
         if self.reviewing:
             return                      # a plan awaiting approval is not overwritten by a live tick
+        self._snapshot, self._hdr = list(snapshot), (complexity, reasoning)
         live = [s for s in snapshot if s[2] != "dropped"]
         done = sum(1 for s in snapshot if s[2] == "done")
         self._set_header(complexity, reasoning, f"{done} / {len(live)} completed",
@@ -141,10 +142,12 @@ class PlanSection(ctk.CTkFrame):
                 number += 1
                 title = f"{number}. {title}"
             active = status == "active"
+            flash = sid == getattr(self, "_flash", None)
             dim = status == "dropped"
             row = ctk.CTkFrame(self.body, corner_radius=8,
-                               fg_color=T.BG_ELEV_2 if active else "transparent",
-                               border_width=1 if active else 0, border_color=T.BLUE)
+                               fg_color=T.BG_ELEV_2 if (active or flash) else "transparent",
+                               border_width=1 if (active or flash) else 0,
+                               border_color=T.BLUE if active else T.YELLOW)
             row.grid(row=i, column=0, sticky="ew", padx=2, pady=1)
             row.grid_columnconfigure(1, weight=1)
             ctk.CTkLabel(row, text=glyph, width=18, text_color=colour or T.TEXT_TERT,
@@ -159,6 +162,24 @@ class PlanSection(ctk.CTkFrame):
         act = next((i for i, s in enumerate(snapshot) if s[2] == "active"), None)
         if act is not None and len(snapshot) > 1:
             self.body.after(30, lambda: self._scroll_to(act / max(1, len(snapshot) - 1)))
+
+    def focus_step(self, step_id):
+        """Scroll to a step and flash it (used by the Model Monitor's step headers)."""
+        snap = getattr(self, "_snapshot", None)
+        if not snap or step_id not in [s[0] for s in snap]:
+            return False
+        self._flash = step_id
+        if not self.reviewing:
+            self.update_plan(snap, *self._hdr)
+        idx = [s[0] for s in snap].index(step_id)
+        self.body.after(60, lambda: self._scroll_to(idx / max(1, len(snap) - 1)))
+
+        def clear():
+            self._flash = None
+            if not self.reviewing and getattr(self, "_snapshot", None):
+                self.update_plan(self._snapshot, *self._hdr)
+        self.after(1800, clear)
+        return True
 
     def _scroll_to(self, frac):
         try:

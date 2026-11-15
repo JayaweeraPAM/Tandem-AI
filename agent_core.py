@@ -8,6 +8,7 @@ from memory import build_memory_context, append_session
 from llm import call_role
 from tools import execute_tool, parse_tool_call
 import design_intel
+from monitor import bus
 import design_skill
 import reactbits as rb
 import settings as _settings
@@ -718,6 +719,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     prompt = build_plan_prompt(ui_delegate, goal, goal_type, context_hints,
                                design_intel.format_for_prompt(design), ctx)
 
+    bus.set_step("plan", "Plan creation", "planning")
     ui_delegate.log_terminal("Planner: deciding what this goal needs...", tag="info")
     ui_delegate.log_ai_status("Planning", "the Planner is deciding what the goal needs")
     plan = _planner_json(ui_delegate, prompt, lambda t: parse_plan_reply(t, ctx))
@@ -952,6 +954,7 @@ def replan(ui, st: RunState, goal: str, goal_type: str, plan: Plan, trigger: str
     """One Planner review. Applies its operations, logs each change as a card and
     refreshes the checklist. Returns False if the user chose to skip replanning."""
     enforce_limits(ui, st, only=("max_planner_calls", "max_runtime_min"))
+    bus.set_step("review", f"Planner review \u00b7 {trigger}", "review")
     prompt = build_replan_prompt(ui, goal, goal_type, plan, trigger, last)
     ui.log_ai_status("Planning", f"Planner reviewing the plan ({trigger})")
     while True:
@@ -1042,7 +1045,15 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
             result = "Empty response from the model - no tool call to run."
             ui.log_terminal(result, tag="error")
         else:
+            tdata = parse_tool_call(clean) or {}
+            tname = str(tdata.get("tool") or "?")
+            targs = {k: (v if len(str(v)) <= 160 else str(v)[:160] + "...")
+                     for k, v in tdata.items() if k != "tool"}
+            bus.tool_start("coder", tname, targs, raw=clean)
+            t_tool = time.time()
             result = execute_tool(clean, ui)
+            bus.tool_call("coder", tname, targs, result, (time.time() - t_tool) * 1000,
+                          not _step_failed(clean, result), raw=clean)
         ok = not _step_failed(clean, result)
         ui.log_ai_result(ok, result)
 
@@ -1093,6 +1104,8 @@ def _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model) 
     """Run one plan step with up to LOCAL_RETRIES retries. Marks it done or failed.
     Returns {"status", "verify_tail", "changes", "milestone", "attempts"}."""
     step.status = ACTIVE
+    bus.set_step(step.id, step.title)
+    bus.handoff("planner", "coder", step.id, step.title)
     ui.update_checklist(plan)
     ui.log_ai_status("Running", f"{step.id}: {step.title}")
     ui.session_history.append(f"=== STEP {step.id}: {step.title} ===")
@@ -1213,6 +1226,11 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
             elif since_replan >= every_n:
                 reason = f"{since_replan} steps completed since the last review"
             if reason and not plan.all_done():
+                if res["status"] == "failed":
+                    bus.escalation("coder", "planner", f"{reason}: "
+                                   f"{(res['verify_tail'] or '')[-300:]}")
+                else:
+                    bus.handoff("coder", "planner", step.id, f"review ({reason})")
                 replan(ui, st, goal, goal_type, plan, reason, last)
                 since_replan = 0
                 if step.status == FAILED and plan.get(step.id) and \

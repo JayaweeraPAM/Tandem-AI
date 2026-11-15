@@ -31,6 +31,8 @@ import settings as _settings
 from role_panel import RolePanel
 from plan_panel import PlanSection
 from diff_view import DiffPanel
+from model_monitor import ModelMonitor
+from monitor import bus as monitor_bus
 from ui_kit import Badge, Collapsible, Sparkline, fmt_duration, fmt_tokens
 from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
                         fallback_plan)
@@ -109,6 +111,8 @@ class AgentGUI(ctk.CTk):
 
         # ── Build ──────────────────────────────────────────────────────────
         self._build_layout()
+        monitor_bus.open_session()           # session log for the Model Monitor
+        self.model_monitor.start()
         self.update_hardware_telemetry()
         self.refresh_memory_panel()
         self.refresh_file_tree()          # auto-populate on launch
@@ -358,6 +362,36 @@ class AgentGUI(ctk.CTk):
                                        font=ctk.CTkFont(size=11, weight="bold"))
         self.status_lbl.pack(fill="x", padx=16, pady=(2, 14))
 
+    # ── Model Monitor hooks ───────────────────────────────────────────────────────
+    def _build_monitor_dot(self):
+        """A small dot on the tab button while a model is streaming (even from another tab)."""
+        try:
+            btn = self.center_tabs._segmented_button._buttons_dict["Model Monitor"]
+            btn.configure(text="Model Monitor   ")
+            self._mm_dot = ctk.CTkLabel(btn, text="\u25cf", width=8, height=8, fg_color="transparent",
+                                        text_color=T.GREEN, font=ctk.CTkFont(size=11), cursor="hand2")
+            self._mm_dot.bind("<Button-1>", lambda e: self.center_tabs.set("Model Monitor"))
+        except Exception:
+            self._mm_dot = None
+
+    def _monitor_activity(self, active: bool):
+        dot = getattr(self, "_mm_dot", None)
+        if dot is None:
+            return
+        if active:
+            dot.place(relx=1.0, x=-8, rely=0.5, anchor="e")
+            dot.lift()
+        else:
+            dot.place_forget()
+
+    def focus_plan_step(self, step_id: str):
+        """Jump the AI Agent Mode plan pane to a step (from a Model Monitor step header)."""
+        self.center_tabs.set("AI Agent Mode")
+        if not self.plan_section.focus_step(step_id):
+            self.log_terminal(f"Step {step_id} is not in the current plan.")
+        elif not self._wide and not self._drawer_open:
+            self.toggle_drawer()
+
     def open_settings(self):
         """Settings window (providers, keys, models). Single instance."""
         win = getattr(self, "_settings_win", None)
@@ -406,6 +440,7 @@ class AgentGUI(ctk.CTk):
         center.grid(row=1, column=1, sticky="nsew", padx=(8, 12), pady=(8, 4))
         center.add("AI Agent Mode")      # default page
         center.add("Diff View")
+        center.add("Model Monitor")
         center.add("Editor")
         center.add("Terminal")           # last
         self.center_tabs = center
@@ -449,6 +484,16 @@ class AgentGUI(ctk.CTk):
         self.terminal_box.grid(row=1, column=0, sticky="nsew", pady=(2, 0))
         self._setup_terminal_tags()
         self.terminal_box.configure(state="disabled")     # read-only: only the app writes here
+
+        # ── Model Monitor Tab ────────────────────────────────────────────
+        # What each model receives and produces, live. Fed by monitor.bus.
+        mm_frame = center.tab("Model Monitor")
+        mm_frame.configure(fg_color=T.BG_APP)
+        mm_frame.grid_rowconfigure(0, weight=1)
+        mm_frame.grid_columnconfigure(0, weight=1)
+        self.model_monitor = ModelMonitor(mm_frame, app=self, on_activity=self._monitor_activity)
+        self.model_monitor.grid(row=0, column=0, sticky="nsew")
+        self._build_monitor_dot()
 
         # ── Editor Tab ───────────────────────────────────────────────────
         editor_frame = center.tab("Editor")
@@ -917,7 +962,7 @@ class AgentGUI(ctk.CTk):
         else:
             try:
                 self.after(0, lambda: fn(*args, **kwargs))
-            except RuntimeError:
+            except Exception:
                 pass  # window already destroyed
 
     def log_terminal(self, msg: str, tag: str = "info"):
@@ -1244,31 +1289,47 @@ class AgentGUI(ctk.CTk):
         m["spark"].push(pct)
 
     def update_hardware_telemetry(self):
+        """Poll CPU / GPU / RAM on a worker thread (nvidia-smi can take up to a second) and apply
+        the numbers on the UI thread, so the interface never stalls on it."""
+        if not getattr(self, "_telemetry_busy", False):
+            self._telemetry_busy = True
+
+            def work():
+                try:
+                    cpu_pw, cpu_pct = cpu_power_estimate()
+                    data = {"cpu_pw": cpu_pw, "cpu_pct": cpu_pct, "g": gpu_snapshot(),
+                            "ram": psutil.virtual_memory().percent, "ct": cpu_temperature()}
+                except Exception:
+                    data = None
+                self._ui_call(self._apply_telemetry, data)
+            threading.Thread(target=work, daemon=True).start()
+        self._refresh_header()
+        self._refresh_run_models()
+        self.after(1500, self.update_hardware_telemetry)
+
+    def _apply_telemetry(self, d):
+        self._telemetry_busy = False
+        if not d:
+            return
         try:
-            cpu_pw, cpu_pct = cpu_power_estimate()
-            g = gpu_snapshot()                      # one nvidia-smi call per tick
-            ram = psutil.virtual_memory()
-            self._set_metric("cpu", f"{cpu_pct:.0f}%", cpu_pct)
+            g, ct = d["g"], d["ct"]
+            self._set_metric("cpu", f"{d['cpu_pct']:.0f}%", d["cpu_pct"])
             self._set_metric("gpu", f"{g['util']}%", g["util"])
             if g["vram_total"] > 0:
                 self._set_metric("vram", f"{g['vram_used'] / 1024:.1f}/{g['vram_total'] / 1024:.0f}G",
                                  100 * g["vram_used"] / g["vram_total"])
             else:
                 self._set_metric("vram", "N/A", 0)
-            self._set_metric("ram", f"{ram.percent:.0f}%", ram.percent)
-            ct = cpu_temperature()
+            self._set_metric("ram", f"{d['ram']:.0f}%", d["ram"])
             self.temp_gpu_lbl.configure(text=f"GPU {g['temp']}\u00b0C" if g["temp"] is not None else "GPU --")
             self.temp_cpu_lbl.configure(text=f"CPU {ct}\u00b0C" if ct is not None else "CPU --")
-            total_pw = round(cpu_pw + g["power"], 1)
+            total_pw = round(d["cpu_pw"] + g["power"], 1)
             self.power_lbl.configure(text=f"{total_pw:.1f} W")
             self._power_history.append(total_pw)
             self._power_history = self._power_history[-30:]
             self.power_spark.push(total_pw)
         except Exception:
             pass
-        self._refresh_header()
-        self._refresh_run_models()
-        self.after(1500, self.update_hardware_telemetry)
 
     # Hardware telemetry functions moved to telemetry.py
 

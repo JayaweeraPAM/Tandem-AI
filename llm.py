@@ -10,7 +10,9 @@ from typing import Dict, List, Tuple
 import redact
 import secrets_store
 import settings
-from providers import LLMProvider, ProviderConfig, ProviderError, make_provider
+from monitor import bus, estimate_tokens
+from providers import (ChatResult, LLMProvider, ProviderConfig, ProviderError, Usage,
+                       make_provider)
 
 # pid -> ("ok" | "fail", latency_ms, message). In-memory; drives the status dots.
 status: Dict[str, Tuple[str, int, str]] = {}
@@ -103,21 +105,62 @@ def _sleep(seconds: float, stop) -> bool:
     return True
 
 
-def _chat_with_retry(pid, model, prompt, r, notify, stop, label):
-    """One provider/model with exponential backoff on 429/5xx/timeout/connection."""
+def _stream_call(prov, model, prompt, opts, role, call_id):
+    """The same single model call as before, but read as a stream so the Model Monitor can show
+    tokens as they arrive. Returns (ChatResult, ttft_ms, usage_was_estimated)."""
+    msgs = [{"role": "user", "content": prompt}]
+    t0 = time.time()
+    first, text, think, usage, got_chunk = None, [], [], None, False
+    try:
+        for ch in prov.stream(model, msgs, opts):
+            if ch.text or ch.thinking:
+                got_chunk = True
+                if first is None:
+                    first = time.time()
+                text.append(ch.text)
+                think.append(ch.thinking)
+                bus.chunk(call_id, role, ch.text, ch.thinking)
+            if ch.done and ch.usage:
+                usage = ch.usage
+    except ProviderError as e:
+        # a server that rejects streaming outright: ask once without it
+        if not got_chunk and e.kind == "bad_request" and "stream" in (e.message or "").lower():
+            res = prov.chat(model, msgs, opts)
+            bus.chunk(call_id, role, res.text, res.thinking)
+            return res, int(res.latency_ms), False
+        raise
+    body, reasoning = "".join(text), "".join(think)
+    estimated = not (usage and (usage.prompt_tokens or usage.completion_tokens))
+    if estimated:
+        usage = Usage(estimate_tokens(prompt), estimate_tokens(body + reasoning))
+    total = int((time.time() - t0) * 1000)
+    ttft = int((first - t0) * 1000) if first else None
+    return ChatResult(text=body, thinking=reasoning, usage=usage, model=model, latency_ms=total), ttft, estimated
+
+
+def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False):
+    """One provider/model with exponential backoff on 429/5xx/timeout/connection. Every attempt
+    is reported to the Model Monitor."""
     retries = max(0, int(r.get("retries") or 0))
     prov = get_provider(pid)
     last = None
     for attempt in range(retries + 1):
+        cid = bus.start_call(role, pid, model, prompt, attempt + 1, fallback)
+        t0 = time.time()
         try:
-            return prov.chat(model, [{"role": "user", "content": prompt}],
-                             role_options(r, prov.cfg.kind)), attempt + 1
+            res, ttft, est = _stream_call(prov, model, prompt, role_options(r, prov.cfg.kind), role, cid)
+            bus.end_call(cid, role, True, res.text, res.thinking, res.usage.prompt_tokens,
+                         res.usage.completion_tokens, ttft, res.latency_ms, estimated=est)
+            return res, attempt + 1
         except ProviderError as e:
             last = e
+            bus.end_call(cid, role, False, total_ms=(time.time() - t0) * 1000, error=str(e))
+            bus.error(role, e.kind, e.status, e.message, attempt + 1)
             if not e.retryable or attempt >= retries:
                 last.attempts = attempt + 1
                 raise
             delay = _backoff_delay(attempt, e)
+            bus.retry(role, attempt + 2, retries + 1, e.kind, e.status, e.message, delay)
             if notify:
                 notify(f"{label}: {e.kind} - retrying in {delay:.0f}s "
                        f"(attempt {attempt + 2}/{retries + 1})")
@@ -146,9 +189,12 @@ def call_role(role: str, prompt: str, notify=None, stop=None) -> dict:
         try:
             if not model:
                 raise ProviderError("bad_request", f"No model selected for the {role} role")
-            res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label)
+            res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label,
+                                             role=role, fallback=(kind == "fallback"))
         except ProviderError as e:
             errors.append((pid, model, e))
+            if kind == "primary" and len(targets) > 1:
+                bus.fallback(role, f"{pid}/{model}", f"{targets[1][0]}/{targets[1][1]}")
             if notify and kind == "primary" and len(targets) > 1:
                 code = f", HTTP {e.status}" if e.status else ""
                 notify(f"{label} failed ({e.kind}{code}) - switching to fallback "

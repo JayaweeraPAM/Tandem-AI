@@ -208,13 +208,27 @@ class LLMProvider:
         return data
 
     @staticmethod
-    def _sse(r: requests.Response) -> Iterator[Tuple[str, str]]:
+    def _lines(r: requests.Response) -> Iterator[bytes]:
+        """Lines as soon as they arrive. requests' iter_lines buffers 512 bytes first, which turns a
+        token stream into bursts; reading byte-wise delivers each token when the server sends it."""
+        buf = bytearray()
+        for chunk in r.iter_content(chunk_size=1):
+            if chunk == b"\n":
+                yield bytes(buf)
+                buf.clear()
+            else:
+                buf += chunk
+        if buf:
+            yield bytes(buf)
+
+    @classmethod
+    def _sse(cls, r: requests.Response) -> Iterator[Tuple[str, str]]:
         """Yield (event, data) pairs from a Server-Sent-Events body."""
         event = ""
-        for raw in r.iter_lines(decode_unicode=False):
+        for raw in cls._lines(r):
             if raw is None:
                 continue
-            line = raw.decode("utf-8", "replace")
+            line = raw.decode("utf-8", "replace").rstrip("\r")
             if not line:
                 event = ""
             elif line.startswith("event:"):
@@ -261,8 +275,8 @@ class OllamaProvider(LLMProvider):
         r = self._request("POST", f"{self.base}/api/chat", stream=True, timeout=opts.timeout,
                           json=self._payload(model, messages, opts, True))
         with r:
-            for raw in r.iter_lines():
-                if not raw:
+            for raw in self._lines(r):
+                if not raw.strip():
                     continue
                 try:
                     d = json.loads(raw)
@@ -328,6 +342,17 @@ class OpenAICompatProvider(LLMProvider):
         r = self._request("POST", f"{self.base}/chat/completions", stream=True,
                           timeout=opts.timeout, json=self._payload(model, messages, opts, True))
         usage = None
+        if "event-stream" not in r.headers.get("Content-Type", "").lower():
+            # Some servers and proxies ignore stream=true and answer with one JSON body.
+            with r:
+                d = self._json(r)
+            choices = d.get("choices") or []
+            msg = (choices[0].get("message") or {}) if choices else {}
+            text, think = msg.get("content") or "", msg.get("reasoning_content") or msg.get("reasoning") or ""
+            if text or think:
+                yield StreamChunk(text=text, thinking=think)
+            yield StreamChunk(done=True, usage=self._usage(d))
+            return
         with r:
             for _, data in self._sse(r):
                 if data == "[DONE]":
@@ -403,6 +428,17 @@ class AnthropicProvider(LLMProvider):
         r = self._request("POST", f"{self.base}/messages", stream=True, timeout=opts.timeout,
                           json=self._payload(model, messages, opts, True))
         usage = Usage()
+        if "event-stream" not in r.headers.get("Content-Type", "").lower():
+            with r:
+                d = self._json(r)
+            text = "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
+            think = "".join(b.get("thinking", "") for b in d.get("content", []) if b.get("type") == "thinking")
+            if text or think:
+                yield StreamChunk(text=text, thinking=think)
+            u = d.get("usage") or {}
+            yield StreamChunk(done=True, usage=Usage(int(u.get("input_tokens") or 0),
+                                                     int(u.get("output_tokens") or 0)))
+            return
         with r:
             for event, data in self._sse(r):
                 try:

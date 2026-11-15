@@ -57,7 +57,7 @@ def go():
 a.after(800, go)
 a.mainloop()
 print(res)
-assert res["order"] == ["AI Agent Mode", "Diff View", "Editor", "Terminal"], res
+assert res["order"] == ["AI Agent Mode", "Diff View", "Model Monitor", "Editor", "Terminal"], res
 assert res["entries"] == [] and res["no_execute"], res
 assert res["buttons"] == ["Clear", "\U0001f512 Auto-scroll"], res
 assert res["state"] == "disabled" and res["logged"] and res["user_blocked"], res
