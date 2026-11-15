@@ -118,7 +118,7 @@ class Script:
             return self.pos[agent]
 
     def reply(self, role, prompt, agent):
-        fixing = "VALIDATION FAILED" in prompt or "FIX THIS" in prompt
+        fixing = "=== VALIDATION FAILED: FIX EXACTLY THIS ===" in prompt or "=== FIX THIS (then" in prompt
         if agent == "enhancer":
             if self.enhancer_error:
                 return {"error": "[OpenRouter] payment (HTTP 402): Insufficient credits", "kind": "payment",
@@ -127,7 +127,7 @@ class Script:
                                        "hint": "402 = usage limit or billing required"}}
             return json.dumps(SPEC)
         if agent == "analyst":
-            return json.dumps(CRITIQUE if "TASK: CRITIQUE" in prompt else GRAPH)
+            return json.dumps(CRITIQUE if "=== TASK: CRITIQUE ===" in prompt else GRAPH)
         if agent == "architect":
             checks = json.loads(fx("contracts/api_checks.json"))
             if self.architect_defect and not fixing:
@@ -169,7 +169,7 @@ class Script:
                 return tool(tool="write_file", path="frontend/app.js", content=bad_js)
             return tool(tool="step_done", message="Built the notes UI with every selector from the UI contract.")
         if agent == "pm":
-            if "FINAL DONE-CHECK" in prompt:
+            if "=== TASK: FINAL DONE-CHECK ===" in prompt:
                 return json.dumps({"done": True, "summary": "All API checks and the UI flow pass on the merged result.",
                                    "criteria": [{"id": "AC1", "status": "verified", "evidence": "signup check"},
                                                 {"id": "AC2", "status": "verified", "evidence": "login check"},
