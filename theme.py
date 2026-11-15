@@ -48,6 +48,8 @@ TOOL_STYLE = {
     "run_command":    (ORANGE, "▸", "Command"),
     "browser_action": (TEAL,   "◉", "Browser"),
     "complete":       (GREEN,  "✓", "Complete"),
+    "step_done":      (GREEN,  "✓", "Step done"),
+    "add_component":  (CODER,  "◆", "Component"),
     "plan":           (YELLOW, "◇", "Plan"),
     "goal":           (PINK,   "❯", "Goal"),
     "error":          (RED,    "×", "Error"),

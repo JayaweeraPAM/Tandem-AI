@@ -8,11 +8,13 @@ point of the panel is to follow the run, not to scroll past 4,000 characters of
 file content.
 """
 
+import time
 import tkinter.font as tkfont
 
 import customtkinter as ctk
 
 import theme as T
+from ui_kit import Badge, fmt_duration, fmt_tokens
 
 PREVIEW_LINES = 12          # lines shown before a payload is collapsed
 MAX_EXPANDED_LINES = 400    # ceiling when expanded, keeps Tk responsive
@@ -49,7 +51,7 @@ class StepCard(ctk.CTkFrame):
     def __init__(self, master, index: int, total: int, tool: str,
                  target: str = "", timestamp: str = "", preamble: str = "",
                  payload: str = "", payload_label: str = "", prose: bool = False,
-                 role: str = ""):
+                 role: str = "", tokens: int = 0):
         super().__init__(master, fg_color=T.BG_ELEV, corner_radius=T.R_CARD,
                          border_width=1, border_color=T.BORDER)
         self.grid_columnconfigure(0, weight=1)
@@ -57,6 +59,14 @@ class StepCard(ctk.CTkFrame):
         accent, glyph, label = T.TOOL_STYLE.get(tool, T.TOOL_STYLE["note"])
         self._accent = accent
         self._row = 0
+        self._t0, self._tokens = time.time(), int(tokens or 0)
+        self._state, self._collapsed, self._tick_job = None, False, None
+        self._header_frame = None
+        self._tracked = bool(index) and tool not in ("note",)      # numbered steps report a state
+        role_colour = T.ROLE_STYLE.get(role, (accent, ""))[0]
+        # agent colour down the left edge: blue Planner, purple Coder, green Reviewer
+        self._bar = ctk.CTkFrame(self, width=3, corner_radius=2, fg_color=role_colour)
+        self._bar.place(x=1, rely=0.05, relheight=0.9)
 
         self._header(index, total, glyph, label, accent, target, timestamp, role)
         if preamble:
@@ -68,6 +78,101 @@ class StepCard(ctk.CTkFrame):
                 self._payload_block(payload, payload_label or "Payload", accent)
 
         self._status_lbl = None
+        if self._tracked:
+            self.set_state("running")
+            self._tick()
+
+    # ── state chip, duration, tokens, collapse ──────────────────────────────────
+
+    def set_state(self, state: str):
+        """pending | running | completed | awaiting | failed | cancelled"""
+        self._state = state
+        if getattr(self, "_chip", None) is not None:
+            self._chip.set_state(state)
+            self._chip.grid()
+        self._update_meta()
+        if state != "running":
+            self._stop_tick()
+            if state == "failed":
+                self.configure(border_color=T.BORDER_ERR)
+
+    @property
+    def state(self):
+        return self._state
+
+    def _update_meta(self):
+        if getattr(self, "_meta", None) is None:
+            return
+        bits = []
+        end = getattr(self, "_t_end", None)
+        if self._tracked:
+            bits.append(fmt_duration((end or time.time()) - self._t0))
+        if self._tokens:
+            bits.append(fmt_tokens(self._tokens))
+        self._meta.configure(text="  \u00b7  ".join(bits))
+
+    def _tick(self):
+        self._update_meta()
+        if self._state == "running" and time.time() - self._t0 < 600:
+            try:
+                self._tick_job = self.after(1000, self._tick)
+            except Exception:
+                self._tick_job = None
+
+    def _stop_tick(self):
+        if self._t_end_unset():
+            self._t_end = time.time()
+        if self._tick_job is not None:
+            try:
+                self.after_cancel(self._tick_job)
+            except Exception:
+                pass
+            self._tick_job = None
+        self._update_meta()
+
+    def _t_end_unset(self):
+        return getattr(self, "_t_end", None) is None
+
+    def toggle_collapse(self):
+        """Fold the card down to its header (and back)."""
+        self._collapsed = not self._collapsed
+        self._apply_collapse()
+
+    def _apply_collapse(self):
+        for w in self.winfo_children():
+            if w in (self._header_frame, self._bar):
+                continue
+            if self._collapsed:
+                if w.winfo_manager() == "grid":
+                    w.grid_remove()
+                    w._collapsed_away = True
+            elif getattr(w, "_collapsed_away", False):
+                w.grid()
+                w._collapsed_away = False
+        if getattr(self, "_chev", None) is not None:
+            self._chev.configure(text="\u25b8" if self._collapsed else "\u25be")
+
+    def add_actions(self, items):
+        """Inline approval controls: [(label, callback, 'primary'|'ghost'|'danger')]."""
+        self.clear_actions()
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.grid(row=self._next_row(), column=0, sticky="w", padx=T.PAD, pady=(0, T.PAD - 4))
+        for label, cb, kind in items:
+            fg, hover, txt = {"primary": (T.BLUE, "#3B9BFF", "#FFFFFF"),
+                              "danger": (T.BG_ELEV_2, "#3A1E22", T.RED)}.get(
+                kind, (T.BG_ELEV_2, T.BG_HOVER, T.TEXT_SEC))
+            ctk.CTkButton(row, text=label, height=30, width=110, fg_color=fg, hover_color=hover,
+                          text_color=txt, corner_radius=8, command=cb,
+                          font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold")
+                          ).pack(side="left", padx=(0, 8))
+        self._actions = row
+        return row
+
+    def clear_actions(self):
+        row = getattr(self, "_actions", None)
+        if row is not None:
+            row.destroy()
+            self._actions = None
 
     # ── sections ──────────────────────────────────────────────────────────
 
@@ -78,10 +183,15 @@ class StepCard(ctk.CTkFrame):
 
     def _header(self, index, total, glyph, label, accent, target, timestamp,
                 role: str = ""):
-        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar = ctk.CTkFrame(self, fg_color="transparent", cursor="hand2")
         bar.grid(row=self._next_row(), column=0, sticky="ew",
                  padx=T.PAD, pady=(T.PAD - 2, 6))
+        self._header_frame = bar
         col = 0
+        self._chev = ctk.CTkLabel(bar, text="\u25be", width=14, text_color=T.TEXT_TERT,
+                                  font=ctk.CTkFont(size=11))
+        self._chev.grid(row=0, column=col, sticky="w", padx=(0, 6))
+        col += 1
 
         # Goal and note cards aren't numbered steps, so they get no badge.
         if index:
@@ -119,10 +229,22 @@ class StepCard(ctk.CTkFrame):
         bar.grid_columnconfigure(col, weight=1)
         col += 1
 
+        self._meta = ctk.CTkLabel(bar, text="", text_color=T.TEXT_TERT,
+                                  font=ctk.CTkFont(family=T.mono_family(), size=10))
+        self._meta.grid(row=0, column=col, sticky="e", padx=(0, 8))
+        col += 1
+        self._chip = Badge(bar, "Running", T.BLUE, dot=True, size=10)
+        self._chip.grid(row=0, column=col, sticky="e", padx=(0, 8))
+        if not self._tracked:
+            self._chip.grid_remove()
+        col += 1
         if timestamp:
             ctk.CTkLabel(bar, text=timestamp, text_color=T.TEXT_TERT,
                          font=ctk.CTkFont(family=T.ui_family(), size=10)
                          ).grid(row=0, column=col, sticky="e")
+        for w in (bar, self._chev):
+            w.bind("<Button-1>", lambda e: self.toggle_collapse())
+        self._update_meta()
 
     def _preamble(self, text: str):
         """The model's thinking-out-loud before the JSON -- kept, de-emphasised."""
@@ -264,6 +386,14 @@ class StepCard(ctk.CTkFrame):
     # ── result ────────────────────────────────────────────────────────────
 
     def set_result(self, ok: bool, summary: str, detail: str = ""):
+        low = (summary or "").lower()
+        self._tracked = True
+        if low.startswith("awaiting approval"):
+            self.set_state("awaiting")
+        elif not ok and ("cancel" in low or "stopped" in low):
+            self.set_state("cancelled")
+        else:
+            self.set_state("completed" if ok else "failed")
         colour = T.GREEN if ok else T.RED
         dot = "●" if ok else "▲"
         flat = " ".join((summary or "").split())
@@ -287,6 +417,8 @@ class StepCard(ctk.CTkFrame):
 
         # A muted edge, not a red box: the status dot already says it failed.
         self.configure(border_color=T.BORDER if ok else T.BORDER_ERR)
+        if self._collapsed:
+            self._apply_collapse()
 
 
 class StepFeed(ctk.CTkScrollableFrame):
@@ -300,6 +432,8 @@ class StepFeed(ctk.CTkScrollableFrame):
         self._cards = []
         self._current = None
         self._empty = None
+        self.token_source = None          # callable -> running token total, set by the app
+        self._last_tokens = 0
         self._show_empty()
 
     # ── empty state ───────────────────────────────────────────────────────
@@ -333,8 +467,13 @@ class StepFeed(ctk.CTkScrollableFrame):
                  payload_label: str = "", prose: bool = False,
                  role: str = "") -> StepCard:
         self._hide_empty()
+        used = 0
+        if self.token_source is not None and index:
+            now = int(self.token_source() or 0)
+            used = max(0, now - self._last_tokens)       # tokens spent since the previous card
+            self._last_tokens = now
         card = StepCard(self, index, total, tool, target, timestamp,
-                        preamble, payload, payload_label, prose, role)
+                        preamble, payload, payload_label, prose, role, tokens=used)
         card.grid(row=len(self._cards), column=0, sticky="ew",
                   padx=2, pady=(0, T.GAP))
         self._cards.append(card)
@@ -373,6 +512,7 @@ class StepFeed(ctk.CTkScrollableFrame):
             card.destroy()
         self._cards.clear()
         self._current = None
+        self._last_tokens = int(self.token_source() or 0) if self.token_source else 0
         self._show_empty()
 
     def _scroll_to_end(self):

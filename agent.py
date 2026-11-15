@@ -30,7 +30,7 @@ import llm
 import settings as _settings
 from role_panel import RolePanel
 from plan_panel import PlanSection
-from ui_kit import Badge, Collapsible, Sparkline, fmt_duration
+from ui_kit import Badge, Collapsible, Sparkline, fmt_duration, fmt_tokens
 from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
                         fallback_plan)
 from ai_output import StepFeed
@@ -534,26 +534,34 @@ class AgentGUI(ctk.CTk):
         mid.grid_columnconfigure(0, weight=1)
 
         # Toolbar: run status on the left, controls on the right.
-        ai_bar = ctk.CTkFrame(mid, fg_color="transparent", height=34)
+        ai_bar = ctk.CTkFrame(mid, fg_color="transparent", height=38)
         ai_bar.grid(row=0, column=0, sticky="ew", padx=2, pady=(2, 8))
-        ai_bar.grid_columnconfigure(1, weight=1)
+        ai_bar.grid_columnconfigure(2, weight=1)
 
+        ctk.CTkLabel(ai_bar, text="Execution timeline", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=15, weight="bold")
+                     ).grid(row=0, column=0, sticky="w", padx=(4, 14))
         self.ai_status_lbl = ctk.CTkLabel(
             ai_bar, text="Idle", anchor="w", text_color=T.TEXT_SEC,
             font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"))
-        self.ai_status_lbl.grid(row=0, column=0, sticky="w", padx=(4, 10))
+        self.ai_status_lbl.grid(row=0, column=1, sticky="w", padx=(0, 10))
 
         self.ai_meta_lbl = ctk.CTkLabel(
             ai_bar, text="", anchor="w", text_color=T.TEXT_TERT,
             font=ctk.CTkFont(family=T.ui_family(), size=11))
-        self.ai_meta_lbl.grid(row=0, column=1, sticky="w")
+        self.ai_meta_lbl.grid(row=0, column=2, sticky="w")
+
+        self.tl_tokens = Badge(ai_bar, "0 tok", T.TEXT_SEC, size=10)
+        self.tl_tokens.grid(row=0, column=3, padx=3)
+        self.tl_time = Badge(ai_bar, "0s", T.TEXT_SEC, size=10)
+        self.tl_time.grid(row=0, column=4, padx=3)
 
         self.drawer_btn = ctk.CTkButton(
             ai_bar, text="Plan \u25b8", width=72, height=26, fg_color=T.BG_ELEV,
             hover_color=T.BG_HOVER, text_color=T.TEXT_SEC, border_width=1, border_color=T.BORDER,
             font=ctk.CTkFont(family=T.ui_family(), size=11), corner_radius=8,
             command=self.toggle_drawer)
-        self.drawer_btn.grid(row=0, column=2, sticky="e", padx=4)
+        self.drawer_btn.grid(row=0, column=5, sticky="e", padx=4)
         self.drawer_btn.grid_remove()                       # only in the narrow layout
 
         ctk.CTkButton(ai_bar, text="Clear", width=72, height=26,
@@ -561,12 +569,13 @@ class AgentGUI(ctk.CTk):
                       text_color=T.TEXT_SEC, border_width=1, border_color=T.BORDER,
                       font=ctk.CTkFont(family=T.ui_family(), size=11),
                       command=self.clear_ai_output,
-                      corner_radius=8).grid(row=0, column=3, sticky="e", padx=4)
+                      corner_radius=8).grid(row=0, column=6, sticky="e", padx=4)
 
         # A small requested height lets grid shrink the feed; weight=1 still
         # expands it to fill the tab. Without this, its content size pushes
         # the composer off the bottom of the window.
         self.ai_feed = StepFeed(mid, height=180)
+        self.ai_feed.token_source = lambda: self._token_counter     # per-card token spend
         self.ai_feed.grid(row=1, column=0, sticky="nsew")
         self._build_composer(mid)
 
@@ -1348,10 +1357,12 @@ class AgentGUI(ctk.CTk):
         if self._session_start:
             delta = datetime.datetime.now() - self._session_start
             self.session_timer_lbl.configure(text=f"⏱ {str(delta).split('.')[0]}")
+            self.tl_time.set(fmt_duration(delta.total_seconds()), T.TEXT_SEC)
             self.after(1000, self._update_timer)
 
     def _increment_tokens_impl(self, count: int):
         self._token_counter += count
+        self.tl_tokens.set(fmt_tokens(self._token_counter), T.TEXT_SEC)
         self.token_counter_lbl.configure(text=f"Tokens: {self._token_counter}")
 
     # ══════════════════════════════════════════════════════════════════════
@@ -1399,6 +1410,7 @@ class AgentGUI(ctk.CTk):
         self.current_turns = []
         self.plan_brief = {}
         self.plan = None
+        self._plan_card = None
         self.design_ctx = {}
         self.reactbits_installed = set()
         self.planner_calls = 0
@@ -1528,6 +1540,12 @@ class AgentGUI(ctk.CTk):
         generic = generic or getattr(plan, "generic", False)
         self._log_plan_card(plan, generic)
         self.ai_feed.set_result(True, "Awaiting approval")
+        self._plan_card = self.ai_feed._current
+        if self._plan_card is not None:           # the same decision, inline in the timeline
+            self._plan_card.add_actions([
+                ("Approve & run", self.plan_section._approve, "primary"),
+                ("Edit plan", self.plan_section.toggle_edit, "ghost"),
+                ("Cancel", self.plan_section._cancel, "danger")])
         self._pending_run = (goal, goal_type)
         self.center_tabs.set("AI Agent Mode")
         self._reveal_right_panel()
@@ -1552,6 +1570,7 @@ class AgentGUI(ctk.CTk):
         if modal is not None:
             modal.destroy()
         self.plan_section.reviewing = False
+        self._resolve_plan_card("completed")
         if plan.edited:
             plan.finalize_user_edits()
             if not plan.steps:
@@ -1574,7 +1593,18 @@ class AgentGUI(ctk.CTk):
         self.update_checklist(plan)                 # live checklist takes over from the review
         start_agent_thread(self, goal, goal_type, plan, context_hints)
 
+    def _resolve_plan_card(self, state: str):
+        card = getattr(self, "_plan_card", None)
+        if card is not None:
+            try:
+                card.clear_actions()
+                card.set_state(state)
+            except Exception:
+                pass
+            self._plan_card = None
+
     def _cancel_plan(self, modal=None):
+        self._resolve_plan_card("cancelled")
         if modal is not None:
             modal.destroy()
         self._log_ai_status_impl("Stopped", "plan cancelled before execution")
