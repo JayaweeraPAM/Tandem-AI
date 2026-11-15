@@ -10,6 +10,8 @@ from tools import execute_tool, parse_tool_call
 import design_intel
 from monitor import bus
 import design_skill
+import coder_assist
+import llm
 import reactbits as rb
 import settings as _settings
 from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
@@ -17,6 +19,8 @@ from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
 
 # Keeps the prompt from growing without bound over a long session.
 MAX_HISTORY_TURNS = 24
+COMPACT_HISTORY_TURNS = 6      # a 7B model needs a short, recent history
+COMPACT_TURN_CHARS = 500
 MAX_TURN_CHARS = 1200          # a turn holding a whole HTML file drowns the model
 MAX_TREE_ENTRIES = 120
 
@@ -757,6 +761,7 @@ def _step_failed(tool_json: str, result: str) -> bool:
 _PROTOCOL_PREFIXES = ("JSON parse error", "Unknown tool", "Empty response")
 
 
+
 def _protocol_failed(tool_json: str, result: str) -> bool:
     return not tool_json or result.startswith(_PROTOCOL_PREFIXES)
 
@@ -1012,10 +1017,26 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
 
         ui.log_terminal(f"\n--- {step.id}: {step.title}"
                         + (f"  (retry {attempt_no})" if attempt_no > 1 else "") + " ---")
-        full_prompt = build_system_prompt(ui, goal_type, goal, plan,
-                                          live_hints(ui, context_hints), step) + "\n\n"
-        for turn in ui.session_history[-MAX_HISTORY_TURNS:]:
-            full_prompt += _shrink(turn) + "\n"
+        compact = coder_assist.compact_enabled(llm)
+        if compact:
+            state = _verify_state(ui)
+            vb = ""
+            if requires_verification(goal_type):
+                if state.get("ok"):
+                    vb = "VERIFICATION: last browser check PASSED."
+                elif state.get("errors"):
+                    vb = "VERIFICATION: last browser check FAILED:\n" + "\n".join(
+                        f"  - {e}" for e in state["errors"][:6]) + "\nFix these before step_done."
+            full_prompt = coder_assist.build_compact_prompt(
+                ui, goal_type, goal, plan, step, live_hints(ui, context_hints), vb,
+                tools_block(ui)) + "\n"
+            history = ui.session_history[-COMPACT_HISTORY_TURNS:]
+        else:
+            full_prompt = build_system_prompt(ui, goal_type, goal, plan,
+                                              live_hints(ui, context_hints), step) + "\n\n"
+            history = ui.session_history[-MAX_HISTORY_TURNS:]
+        for turn in history:
+            full_prompt += (_shrink(turn)[:COMPACT_TURN_CHARS] if compact else _shrink(turn)) + "\n"
         full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
                         f"{tool_reminder(ui)}\nAgent Choice:")
 
@@ -1041,7 +1062,12 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
         st.tool_calls += 1
         calls += 1
         ui.log_ai_step(st.tool_calls, 0, clean, preamble, attempt_no)
-        if not clean:
+        bad = coder_assist.bad_reply_reason(response)
+        if bad:
+            clean = ""
+            result = f"JSON parse error: {bad}"
+            ui.log_terminal(result, tag="error")
+        elif not clean:
             result = "Empty response from the model - no tool call to run."
             ui.log_terminal(result, tag="error")
         else:
@@ -1052,6 +1078,8 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
             bus.tool_start("coder", tname, targs, raw=clean)
             t_tool = time.time()
             result = execute_tool(clean, ui)
+            if result.startswith(coder_assist.NODE_MISSING_PREFIX):
+                result = _resolve_node_missing(ui, clean, result)
             bus.tool_call("coder", tname, targs, result, (time.time() - t_tool) * 1000,
                           not _step_failed(clean, result), raw=clean)
         ok = not _step_failed(clean, result)
@@ -1100,10 +1128,52 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
                             f"spending a step ({free_retries}/{MAX_FREE_RETRIES}).", tag="error")
 
 
+def _resolve_node_missing(ui, clean: str, result: str) -> str:
+    """Node/npm is absent. Ask the user once per attempt instead of letting the model loop on npm."""
+    for _ in range(3):
+        choice = ui.ask_user("Node.js is not installed",
+                             result.split(": ", 1)[-1] + "\n\nInstall it, then press Retry. "
+                             "(The agent will not keep retrying on its own.)",
+                             ["Retry", "Stop"])
+        if choice != "Retry":
+            raise RunStopped("Node.js / npm is required but not installed")
+        if coder_assist.node_available():
+            return execute_tool(clean, ui)
+    raise RunStopped("Node.js / npm is still not available")
+
+
+def _scaffold_if_needed(ui, goal, plan, step) -> dict:
+    """React/Vite builds: the harness writes package.json, vite/tsconfig/index.html/main.tsx...
+    itself (known-good files). A step that only exists to create them is then complete."""
+    ctx = getattr(ui, "design_ctx", None) or {}
+    ws = ui.current_workspace_path
+    if getattr(ui, "_scaffolded", None) == ws or not coder_assist.wants_react(goal, plan, ctx):
+        return {}
+    ui._scaffolded = ws
+    try:
+        created = coder_assist.scaffold_react(ws, goal, plan)
+    except Exception as e:                       # never block a run on the scaffold
+        ui.log_terminal(f"Scaffold skipped: {e}", tag="error")
+        return {}
+    if created:
+        ui.log_terminal("Project scaffold written by the agent (not the model): " + ", ".join(created))
+        ui.refresh_file_tree()
+        ui.session_history.append("System: project scaffold already exists: " + ", ".join(created)
+                                  + ". Do NOT rewrite these files.")
+    return {"created": created}
+
+
 def _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model) -> dict:
     """Run one plan step with up to LOCAL_RETRIES retries. Marks it done or failed.
     Returns {"status", "verify_tail", "changes", "milestone", "attempts"}."""
     step.status = ACTIVE
+    sc = _scaffold_if_needed(ui, goal, plan, step) if coder_assist.compact_enabled(llm) else {}
+    if sc.get("created") and coder_assist.step_files_exist(ui.current_workspace_path, step.files):
+        step.status, step.attempts = DONE, 1
+        ui.update_checklist(plan)
+        ui.log_ai_result(True, f"{step.id} done: scaffold created by the agent ({', '.join(sc['created'][:6])})")
+        return {"status": "done", "verify_tail": "", "attempts": 1, "milestone": "",
+                "changes": "scaffold written by the agent: " + ", ".join(sc["created"][:8])}
     bus.set_step(step.id, step.title)
     bus.handoff("planner", "coder", step.id, step.title)
     ui.update_checklist(plan)

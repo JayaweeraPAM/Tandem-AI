@@ -80,9 +80,14 @@ def resolve_role(role: str) -> dict:
     return r
 
 
-def role_options(r: dict, provider_kind: str) -> ChatOptions:
+def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
+    local = provider_kind == "ollama"
+    # A local coder that loops can emit thousands of tokens of the same line: cap one reply
+    # (a whole source file fits in 4096 tokens) and penalise repetition.
+    max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else None)
     return ChatOptions(
-        temperature=r.get("temperature"), max_tokens=r.get("max_tokens"),
+        repeat_penalty=(1.12 if local and role == "coder" else None),
+        temperature=r.get("temperature"), max_tokens=max_tokens,
         num_ctx=r.get("num_ctx") if provider_kind == "ollama" else None,
         keep_alive=settings.get().keep_alive if provider_kind == "ollama" else None,
         timeout=float(r.get("timeout") or 120))
@@ -148,7 +153,7 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
         cid = bus.start_call(role, pid, model, prompt, attempt + 1, fallback, agent=agent)
         t0 = time.time()
         try:
-            res, ttft, est = _stream_call(prov, model, prompt, role_options(r, prov.cfg.kind), role, cid)
+            res, ttft, est = _stream_call(prov, model, prompt, role_options(r, prov.cfg.kind, role), role, cid)
             bus.end_call(cid, role, True, res.text, res.thinking, res.usage.prompt_tokens,
                          res.usage.completion_tokens, ttft, res.latency_ms, estimated=est)
             return res, attempt + 1

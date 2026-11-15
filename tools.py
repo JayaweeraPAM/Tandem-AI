@@ -40,7 +40,7 @@ LONG_PATTERNS = [
 
 def parse_tool_call(tool_json: str) -> dict:
     try:
-        data = json.loads(tool_json)
+        data = json.loads(tool_json, strict=False)      # strict=False: raw newlines inside strings
         if isinstance(data, dict):
             return data
     except (json.JSONDecodeError, TypeError):
@@ -51,7 +51,8 @@ def parse_tool_call(tool_json: str) -> dict:
     keys = ["tool", "path", "filepath", "file", "content", "code", "text",
             "command", "cmd", "message", "msg", "action", "url_or_path", "selector"]
     for key in keys:
-        match = re.search(rf'"{key}"\s*:\s*"(.*?)"(?=\s*,\s*"[a-zA-Z0-9_]+"\s*:|\s*}})',
+        # key may be written `"key":"v"` or, by small models, `"key="v"`
+        match = re.search(rf'"{key}"?\s*[:=]\s*"(.*?)"(?=\s*,\s*"[a-zA-Z0-9_]+"?\s*[:=]|\s*}})',
                           tool_json or "", re.DOTALL)
         if match:
             val = match.group(1)
@@ -101,6 +102,15 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
             return msg
 
         tool = data.get("tool")
+
+        import coder_assist
+        for pk in ("path", "filepath", "file"):
+            if tool in ("write_file", "read_file") and pk in data and not coder_assist.valid_path(str(data[pk])):
+                msg = (f"JSON parse error: {str(data[pk])[:80]!r} is not a valid file path. Reply with exactly "
+                       '{"tool":"write_file","path":"src/App.tsx","content":"...complete file..."} '
+                       "(valid JSON: every key quoted, a colon after each key).")
+                ui_delegate.log_terminal(msg, tag="error")
+                return msg
 
         # Multi-agent runs: an agent may only use the tools its role allows.
         allowed = getattr(ui_delegate, "tools_allowed", None)
@@ -260,6 +270,12 @@ def _run_command(data, ui_delegate, workspace) -> str:
         msg = (f"Refused to run '{cmd}': interactive scaffolders hang waiting for keyboard "
                "input here.\nInstead: write package.json, vite.config.js, index.html and "
                "src/* yourself with write_file, then run 'npm install'.")
+        ui_delegate.log_terminal(msg, tag="error")
+        return msg
+
+    import coder_assist
+    if coder_assist.needs_node(cmd) and not coder_assist.node_available():
+        msg = coder_assist.NODE_MISSING_MSG.format(cmd=cmd[:80])
         ui_delegate.log_terminal(msg, tag="error")
         return msg
 

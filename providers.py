@@ -79,6 +79,7 @@ class ChatOptions:
     max_tokens: Optional[int] = None
     num_ctx: Optional[int] = None          # Ollama only
     keep_alive: Optional[str] = None       # Ollama only, e.g. "30m"
+    repeat_penalty: Optional[float] = None  # Ollama only: discourages endless repeated lines
     timeout: float = 120.0
 
 
@@ -250,6 +251,8 @@ class OllamaProvider(LLMProvider):
             options["temperature"] = opts.temperature
         if opts.max_tokens:
             options["num_predict"] = opts.max_tokens
+        if opts.repeat_penalty:
+            options["repeat_penalty"] = opts.repeat_penalty
         p = {"model": model, "messages": messages, "stream": stream, "options": options}
         if opts.keep_alive:
             p["keep_alive"] = opts.keep_alive

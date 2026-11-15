@@ -1,0 +1,251 @@
+"""Helpers that make a small local coding model (e.g. qwen2.5-coder 7B) reliable.
+
+A 7B model fails when it is given a 37 KB prompt, asked to hand-write build config, or left
+to guess the next action. So for local coders we (1) send a short focused prompt, (2) tell it
+exactly which file to write next, (3) create the project scaffold in code, not with the model,
+(4) detect looping / cut-off replies, and (5) check Node before any npm command.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+# ── Node / npm ────────────────────────────────────────────────────────────────────────────
+
+NODE_CMD_RE = re.compile(r"^\s*(npm|npx|node|pnpm|yarn)(\.cmd)?\b", re.IGNORECASE)
+
+NODE_MISSING_PREFIX = "NODE_MISSING"
+NODE_MISSING_MSG = (
+    NODE_MISSING_PREFIX + ": Node.js / npm is not installed (or not on PATH) on this machine, so "
+    "'{cmd}' cannot run. Do NOT retry npm commands yourself. Install Node.js LTS "
+    "(PowerShell: winget install OpenJS.NodeJS.LTS  - or https://nodejs.org), then retry.")
+
+
+def _node_dirs() -> List[Path]:
+    env = os.environ
+    dirs = [Path(env.get("ProgramFiles", r"C:\Program Files")) / "nodejs",
+            Path(env.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "nodejs",
+            Path(env.get("LOCALAPPDATA", "")) / "Programs" / "nodejs",
+            Path(env.get("APPDATA", "")) / "npm",
+            Path(env.get("NVM_SYMLINK", "")) if env.get("NVM_SYMLINK") else Path("")]
+    nvm = env.get("NVM_HOME")
+    if nvm and Path(nvm).is_dir():
+        dirs += [p for p in Path(nvm).glob("v*") if p.is_dir()]
+    return [d for d in dirs if str(d) not in ("", ".")]
+
+
+def node_available() -> bool:
+    """True when `npm` can be run. A fresh install is found even if this process's PATH is stale."""
+    if shutil.which("npm"):
+        return True
+    for d in _node_dirs():
+        if (d / "npm.cmd").is_file() or (d / "npm").is_file():
+            os.environ["PATH"] = str(d) + os.pathsep + os.environ.get("PATH", "")
+            return bool(shutil.which("npm"))
+    return False
+
+
+def needs_node(command: str) -> bool:
+    return bool(NODE_CMD_RE.match(command or ""))
+
+
+# ── tool-call hygiene ─────────────────────────────────────────────────────────────────────
+
+_BAD_PATH_CHARS = set('"<>|?*\n\r\t=')
+
+
+def valid_path(p: str) -> bool:
+    p = (p or "").strip()
+    return bool(p) and len(p) <= 200 and not any(c in _BAD_PATH_CHARS for c in p) and ".." not in Path(p).parts
+
+
+def bad_reply_reason(response: str) -> str:
+    """'' when the reply is usable; otherwise a specific instruction for the model. Catches the
+    two small-model failures: an endless repeated line, and a reply cut off before its closing }."""
+    text = response or ""
+    lines = [ln.strip() for ln in text.splitlines() if len(ln.strip()) > 12]
+    if lines:
+        worst = max(set(lines), key=lines.count)
+        if lines.count(worst) >= 8:
+            return (f"your reply repeated the same line {lines.count(worst)} times (a loop): "
+                    f"'{worst[:60]}'. Write each line ONCE and keep the file under 120 lines.")
+    a = text.find("{")
+    if a != -1 and text.rfind("}") <= a:
+        return ("your reply was cut off before the closing }. Write a SMALLER file (under 120 lines); "
+                "split big components into several files, one per reply.")
+    return ""
+
+
+# ── scaffold done in code (never by the model) ───────────────────────────────────────────
+
+_EXTRA_DEPS = [   # (keyword in goal/plan, package, spec, dev?)
+    ("react-router", "react-router-dom", "^6.28.0", False),
+    ("framer", "framer-motion", "^11.15.0", False),
+    ("lucide", "lucide-react", "^0.460.0", False),
+    ("vitest", "vitest", "^2.1.0", True),
+]
+
+
+def wants_react(goal: str, plan=None, ctx: Optional[dict] = None) -> bool:
+    text = (goal or "").lower()
+    if plan is not None and hasattr(plan, "steps"):
+        text += " " + " ".join((s.title + " " + s.instruction) for s in plan.steps).lower()
+    if (ctx or {}).get("use_rb"):
+        return True
+    return bool(re.search(r"\b(react|vite|tsx)\b", text))
+
+
+def scaffold_react(workspace, goal: str, plan=None) -> List[str]:
+    """Create package.json, vite/tsconfig/index.html/src/main.tsx/... when missing, then add the
+    libraries the spec names. Known-good files, so step 1 never depends on the model."""
+    import reactbits as rb
+    root = Path(workspace)
+    created = rb.ensure_scaffold(root)
+    pj = root / "package.json"
+    if not pj.is_file():
+        return created
+    try:
+        data = json.loads(pj.read_text(encoding="utf-8"))
+    except ValueError:
+        return created
+    text = (goal or "").lower()
+    if plan is not None and hasattr(plan, "steps"):
+        text += " " + " ".join((s.title + " " + s.instruction) for s in plan.steps).lower()
+    changed = False
+    for key, pkg, spec, dev in _EXTRA_DEPS:
+        if key in text:
+            bucket = data.setdefault("devDependencies" if dev else "dependencies", {})
+            if pkg not in data.get("dependencies", {}) and pkg not in data.get("devDependencies", {}):
+                bucket[pkg] = spec
+                changed = True
+    scripts = data.setdefault("scripts", {})
+    for name, cmd in (("typecheck", "tsc --noEmit"),) + ((("test", "vitest run"),) if "vitest" in text else ()):
+        if name not in scripts:
+            scripts[name] = cmd
+            changed = True
+    if changed:
+        pj.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        if "package.json" not in created:
+            created.append("package.json (extended)")
+    return created
+
+
+def step_files_exist(workspace, files: List[str]) -> bool:
+    root = Path(workspace)
+    files = [f.strip() for f in (files or []) if f and f.strip()]
+    return bool(files) and all((root / f).is_file() and (root / f).stat().st_size > 0 for f in files)
+
+
+# ── the compact prompt ──────────────────────────────────────────────────────────────────
+
+def compact_enabled(llm_module) -> bool:
+    """Compact prompts for local coders (the 7B-class models); cloud coders keep the full one."""
+    try:
+        import settings
+        mode = str(settings.get().data.get("coder_prompt", "auto")).lower()
+        if mode in ("full", "compact"):
+            return mode == "compact"
+        pid = llm_module.resolve_role("coder")["provider"]
+        cfg = llm_module.configs().get(pid)
+        return bool(cfg and cfg.local)
+    except Exception:
+        return False
+
+
+_FILE_HINTS = {
+    ".tsx": "a TypeScript React component: `export default function Name()`, Tailwind classes, import only "
+            "files that already exist, no `any`.",
+    ".ts": "TypeScript with explicit types; export what other files import.",
+    ".css": "CSS: define colour/radius/shadow tokens as variables on :root and in a dark-theme selector; "
+            "then use var(--token) everywhere.",
+    ".json": "valid JSON only.",
+    ".html": "complete HTML5 document with real content.",
+    ".md": "short, accurate markdown.",
+}
+
+QUALITY_BAR = """QUALITY BAR (premium look):
+- Colours, radii, shadows come from CSS variables / Tailwind theme tokens. No raw hex inside components.
+- 8px spacing rhythm, max content width 1200px, generous whitespace, clear type hierarchy (one display font, one body font).
+- Every interactive element: real <button>/<a>, hover + visible focus state, 44px touch target.
+- Responsive from 375px up with no horizontal scroll. Real, specific copy - never lorem ipsum.
+- Respect prefers-reduced-motion. Animate transform/opacity only.
+- Files are COMPLETE and under ~120 lines each; split a big component into several files."""
+
+
+def _tree(workspace: str, limit: int = 40) -> str:
+    out, root = [], Path(workspace)
+    skip = {"node_modules", ".git", "dist", ".tandem", "__pycache__"}
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and not (set(p.relative_to(root).parts) & skip):
+            out.append(f"  {p.relative_to(root).as_posix()} ({p.stat().st_size}b)")
+        if len(out) >= limit:
+            out.append("  ...")
+            break
+    return "\n".join(out) or "  (empty)"
+
+
+def next_action(workspace: str, step) -> Tuple[str, str]:
+    """(status lines, NEXT line): the exact next thing to do, computed from disk."""
+    root = Path(workspace)
+    files = [f.strip() for f in (step.files or []) if f and f.strip()]
+    if not files:
+        return "", "NEXT: do what the instruction says, then reply step_done."
+    rows, missing = [], []
+    for f in files:
+        p = root / f
+        if p.is_file() and p.stat().st_size > 0:
+            rows.append(f"  [x] {f} ({p.stat().st_size} bytes)")
+        else:
+            rows.append(f"  [ ] {f}  <- still to write")
+            missing.append(f)
+    if missing:
+        ext = Path(missing[0]).suffix.lower()
+        hint = _FILE_HINTS.get(ext, "")
+        return "\n".join(rows), (f"NEXT: write_file path=\"{missing[0]}\" with the COMPLETE file. "
+                                 + (f"It is {hint}" if hint else ""))
+    return "\n".join(rows), ("NEXT: every file for this step exists. Reply with step_done now "
+                             "(only do more if a check below reported an error).")
+
+
+def build_compact_prompt(ui, goal_type: str, goal: str, plan, step, hints: str, verify_block: str,
+                         tools_text: str) -> str:
+    ws = ui.current_workspace_path
+    plan_lines = []
+    if plan is not None and hasattr(plan, "steps"):
+        for s in plan.steps:
+            mark = {"done": "x", "active": ">", "failed": "!"}.get(str(s.status), " ")
+            plan_lines.append(f"  [{mark}] {s.id} {s.title[:70]}")
+    status, nxt = next_action(ws, step) if step is not None else ("", "")
+    ctx = getattr(ui, "design_ctx", None) or {}
+    design = (getattr(ui, "design_system", "") or "").strip()
+    installed = sorted(getattr(ui, "reactbits_installed", set()) or [])
+    parts = [
+        "You are the CODING model. You write code with ONE tool call per reply. "
+        "You do exactly the current step - nothing else, no planning.",
+        f"GOAL: {goal[:420].strip()}" + (" ..." if len(goal) > 420 else ""),
+    ]
+    if hints:
+        parts.append(f"USER HINTS: {hints[:300]}")
+    if plan_lines:
+        parts.append("PLAN:\n" + "\n".join(plan_lines))
+    if step is not None:
+        parts.append(f"CURRENT STEP {step.id}: {step.title}\nInstruction: {step.instruction[:900]}\n"
+                     + (f"Acceptance check: {step.acceptance_check[:300]}\n" if step.acceptance_check else "")
+                     + (f"FILES FOR THIS STEP:\n{status}\n" if status else "")
+                     + nxt)
+    if verify_block:
+        parts.append(verify_block.strip())
+    if goal_type == "Web Design" or ctx.get("use_skill"):
+        parts.append(QUALITY_BAR)
+        if design:
+            parts.append("DESIGN SYSTEM (use these exact values):\n" + design[:1400])
+    if installed:
+        parts.append("INSTALLED REACT BITS (import from src/components/reactbits/<Name>, wrap animated ones in "
+                     "<MotionGate fallback={...}>): " + ", ".join(installed))
+    parts.append(f"WORKSPACE: {ws}\nFILES NOW:\n{_tree(ws)}")
+    parts.append(tools_text)
+    return "\n\n".join(parts) + "\n\n"
