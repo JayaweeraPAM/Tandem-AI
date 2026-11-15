@@ -1,0 +1,430 @@
+"""Provider abstraction for Tandem AI.
+
+One interface (`LLMProvider`: chat / stream / list_models / test_connection) with
+three adapters:
+
+  * OllamaProvider        native Ollama API (num_ctx, keep_alive)
+  * OpenAICompatProvider  any OpenAI-style /chat/completions endpoint
+  * AnthropicProvider     Anthropic Messages API
+
+Errors, token usage and streaming chunks are normalised so the agent never
+needs to know which backend answered. Everything here is blocking and must be
+called off the UI thread.
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from typing import Dict, Iterator, List, Optional, Tuple
+
+import requests
+
+# ── Normalised types ──────────────────────────────────────────────────────
+
+
+class ProviderError(Exception):
+    """kind: auth | rate_limit | server | timeout | connection | bad_request | unknown"""
+
+    def __init__(self, kind: str, message: str, status: Optional[int] = None,
+                 provider: str = ""):
+        super().__init__(message)
+        self.kind, self.message, self.status, self.provider = kind, message, status, provider
+
+    @property
+    def retryable(self) -> bool:
+        return self.kind in ("rate_limit", "server", "timeout", "connection")
+
+    def __str__(self) -> str:
+        who = f"[{self.provider}] " if self.provider else ""
+        code = f" (HTTP {self.status})" if self.status else ""
+        return f"{who}{self.kind}{code}: {self.message}"
+
+
+@dataclass
+class Usage:
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    @property
+    def total(self) -> int:
+        return self.prompt_tokens + self.completion_tokens
+
+
+@dataclass
+class ChatResult:
+    text: str = ""
+    thinking: str = ""
+    usage: Usage = field(default_factory=Usage)
+    model: str = ""
+    latency_ms: int = 0
+
+
+@dataclass
+class StreamChunk:
+    text: str = ""
+    thinking: str = ""
+    done: bool = False
+    usage: Optional[Usage] = None
+
+
+@dataclass
+class ChatOptions:
+    temperature: Optional[float] = None
+    max_tokens: Optional[int] = None
+    num_ctx: Optional[int] = None          # Ollama only
+    keep_alive: Optional[str] = None       # Ollama only, e.g. "30m"
+    timeout: float = 120.0
+
+
+@dataclass
+class ProviderConfig:
+    id: str
+    name: str
+    kind: str                              # "ollama" | "openai" | "anthropic"
+    base_url: str
+    enabled: bool = True
+    headers: Dict[str, str] = field(default_factory=dict)
+    local: bool = False
+    needs_key: bool = True
+    builtin: bool = True
+
+
+# Presets: id -> ProviderConfig. Base URLs are editable in Settings.
+def _p(id, name, kind, url, local=False, needs_key=True):
+    return ProviderConfig(id=id, name=name, kind=kind, base_url=url,
+                          enabled=local, local=local, needs_key=needs_key)
+
+
+PRESETS: Dict[str, ProviderConfig] = {c.id: c for c in [
+    _p("ollama", "Ollama", "ollama", "http://localhost:11434", local=True, needs_key=False),
+    _p("llamacpp", "llama.cpp", "openai", "http://localhost:8080/v1", local=True, needs_key=False),
+    _p("lmstudio", "LM Studio", "openai", "http://localhost:1234/v1", local=True, needs_key=False),
+    _p("openai_compat", "OpenAI-compatible (custom)", "openai", "http://localhost:8000/v1",
+       local=True, needs_key=False),
+    _p("nvidia", "NVIDIA NIM", "openai", "https://integrate.api.nvidia.com/v1"),
+    _p("gemini", "Google Gemini", "openai",
+       "https://generativelanguage.googleapis.com/v1beta/openai/"),
+    _p("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1"),
+    _p("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1"),
+    _p("openai", "OpenAI", "openai", "https://api.openai.com/v1"),
+    _p("groq", "Groq", "openai", "https://api.groq.com/openai/v1"),
+    _p("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1"),
+    _p("mistral", "Mistral", "openai", "https://api.mistral.ai/v1"),
+    _p("together", "Together", "openai", "https://api.together.xyz/v1"),
+]}
+
+# ── Base class ────────────────────────────────────────────────────────────
+
+
+class LLMProvider:
+    def __init__(self, cfg: ProviderConfig, api_key: str = ""):
+        self.cfg = cfg
+        self.api_key = api_key or ""
+        self.base = cfg.base_url.rstrip("/")
+
+    # -- public interface -------------------------------------------------
+    def chat(self, model: str, messages: List[dict], opts: ChatOptions = None) -> ChatResult:
+        raise NotImplementedError
+
+    def stream(self, model: str, messages: List[dict],
+               opts: ChatOptions = None) -> Iterator[StreamChunk]:
+        raise NotImplementedError
+
+    def list_models(self, timeout: float = 10) -> List[str]:
+        raise NotImplementedError
+
+    def test_connection(self, timeout: float = 10) -> Tuple[bool, int, str]:
+        """Returns (ok, latency_ms, message). Never raises."""
+        t0 = time.time()
+        try:
+            models = self.list_models(timeout=timeout)
+            ms = int((time.time() - t0) * 1000)
+            return True, ms, f"OK — {len(models)} model(s) visible"
+        except ProviderError as e:
+            return False, int((time.time() - t0) * 1000), e.message
+        except Exception as e:  # pragma: no cover - defensive
+            return False, int((time.time() - t0) * 1000), str(e)
+
+    # -- helpers ----------------------------------------------------------
+    def _headers(self) -> Dict[str, str]:
+        h = {"Content-Type": "application/json"}
+        h.update(self.cfg.headers or {})
+        return h
+
+    def _err(self, kind, msg, status=None) -> ProviderError:
+        return ProviderError(kind, msg, status, provider=self.cfg.name)
+
+    def _http_error(self, r: requests.Response) -> ProviderError:
+        try:
+            body = r.json()
+            detail = (body.get("error", {}).get("message") if isinstance(body.get("error"), dict)
+                      else body.get("error") or body.get("message") or r.text)
+        except Exception:
+            detail = r.text
+        detail = str(detail)[:300]
+        s = r.status_code
+        kind = ("auth" if s in (401, 403) else "rate_limit" if s == 429
+                else "server" if s >= 500 else "bad_request" if s in (400, 404, 422)
+                else "unknown")
+        return self._err(kind, detail or f"HTTP {s}", s)
+
+    def _request(self, method: str, url: str, *, stream=False, timeout=120, **kw):
+        try:
+            r = requests.request(method, url, headers=self._headers(), stream=stream,
+                                 timeout=(min(10, timeout), timeout), **kw)
+        except requests.exceptions.Timeout:
+            raise self._err("timeout", f"Timed out after {timeout:.0f}s")
+        except requests.exceptions.ConnectionError as e:
+            raise self._err("connection", f"Cannot reach {self.base}: {type(e).__name__}")
+        except requests.exceptions.RequestException as e:
+            raise self._err("unknown", str(e))
+        if r.status_code >= 400:
+            err = self._http_error(r)
+            r.close()
+            raise err
+        return r
+
+    @staticmethod
+    def _json(r: requests.Response) -> dict:
+        try:
+            data = r.json()
+        except ValueError:
+            raise ProviderError("unknown", "Invalid JSON in response")
+        if not isinstance(data, dict):
+            raise ProviderError("unknown", f"Unexpected response type {type(data).__name__}")
+        return data
+
+    @staticmethod
+    def _sse(r: requests.Response) -> Iterator[Tuple[str, str]]:
+        """Yield (event, data) pairs from a Server-Sent-Events body."""
+        event = ""
+        for raw in r.iter_lines(decode_unicode=False):
+            if raw is None:
+                continue
+            line = raw.decode("utf-8", "replace")
+            if not line:
+                event = ""
+            elif line.startswith("event:"):
+                event = line[6:].strip()
+            elif line.startswith("data:"):
+                yield event, line[5:].strip()
+
+
+# ── Ollama (native) ───────────────────────────────────────────────────────
+
+
+class OllamaProvider(LLMProvider):
+    def _payload(self, model, messages, opts, stream):
+        opts = opts or ChatOptions()
+        options = {}
+        if opts.num_ctx:
+            options["num_ctx"] = opts.num_ctx
+        if opts.temperature is not None:
+            options["temperature"] = opts.temperature
+        if opts.max_tokens:
+            options["num_predict"] = opts.max_tokens
+        p = {"model": model, "messages": messages, "stream": stream, "options": options}
+        if opts.keep_alive:
+            p["keep_alive"] = opts.keep_alive
+        return p
+
+    @staticmethod
+    def _usage(d: dict) -> Usage:
+        return Usage(int(d.get("prompt_eval_count") or 0), int(d.get("eval_count") or 0))
+
+    def chat(self, model, messages, opts=None):
+        opts = opts or ChatOptions()
+        t0 = time.time()
+        r = self._request("POST", f"{self.base}/api/chat", timeout=opts.timeout,
+                          json=self._payload(model, messages, opts, False))
+        d = self._json(r)
+        msg = d.get("message") or {}
+        return ChatResult(text=msg.get("content") or "", thinking=msg.get("thinking") or "",
+                          usage=self._usage(d), model=d.get("model", model),
+                          latency_ms=int((time.time() - t0) * 1000))
+
+    def stream(self, model, messages, opts=None):
+        opts = opts or ChatOptions()
+        r = self._request("POST", f"{self.base}/api/chat", stream=True, timeout=opts.timeout,
+                          json=self._payload(model, messages, opts, True))
+        with r:
+            for raw in r.iter_lines():
+                if not raw:
+                    continue
+                try:
+                    d = json.loads(raw)
+                except ValueError:
+                    continue
+                if d.get("error"):
+                    raise self._err("unknown", str(d["error"]))
+                msg = d.get("message") or {}
+                done = bool(d.get("done"))
+                yield StreamChunk(text=msg.get("content") or "",
+                                  thinking=msg.get("thinking") or "", done=done,
+                                  usage=self._usage(d) if done else None)
+
+    def list_models(self, timeout=10):
+        d = self._json(self._request("GET", f"{self.base}/api/tags", timeout=timeout))
+        return [m["name"] for m in d.get("models", []) if m.get("name")]
+
+
+# ── OpenAI-compatible ─────────────────────────────────────────────────────
+
+
+class OpenAICompatProvider(LLMProvider):
+    def _headers(self):
+        h = super()._headers()
+        if self.api_key:
+            h["Authorization"] = f"Bearer {self.api_key}"
+        return h
+
+    def _payload(self, model, messages, opts, stream):
+        opts = opts or ChatOptions()
+        p = {"model": model, "messages": messages, "stream": stream}
+        if opts.temperature is not None:
+            p["temperature"] = opts.temperature
+        if opts.max_tokens:
+            p["max_tokens"] = opts.max_tokens
+        if stream:
+            p["stream_options"] = {"include_usage": True}
+        return p
+
+    @staticmethod
+    def _usage(d: dict) -> Usage:
+        u = d.get("usage") or {}
+        return Usage(int(u.get("prompt_tokens") or 0), int(u.get("completion_tokens") or 0))
+
+    def chat(self, model, messages, opts=None):
+        opts = opts or ChatOptions()
+        t0 = time.time()
+        r = self._request("POST", f"{self.base}/chat/completions", timeout=opts.timeout,
+                          json=self._payload(model, messages, opts, False))
+        d = self._json(r)
+        choices = d.get("choices") or []
+        if not choices:
+            raise self._err("unknown", "Response contained no choices")
+        msg = choices[0].get("message") or {}
+        return ChatResult(
+            text=msg.get("content") or "",
+            thinking=msg.get("reasoning_content") or msg.get("reasoning") or "",
+            usage=self._usage(d), model=d.get("model", model),
+            latency_ms=int((time.time() - t0) * 1000))
+
+    def stream(self, model, messages, opts=None):
+        opts = opts or ChatOptions()
+        r = self._request("POST", f"{self.base}/chat/completions", stream=True,
+                          timeout=opts.timeout, json=self._payload(model, messages, opts, True))
+        usage = None
+        with r:
+            for _, data in self._sse(r):
+                if data == "[DONE]":
+                    break
+                try:
+                    d = json.loads(data)
+                except ValueError:
+                    continue
+                if d.get("usage"):
+                    usage = self._usage(d)
+                for ch in d.get("choices") or []:
+                    delta = ch.get("delta") or {}
+                    text = delta.get("content") or ""
+                    think = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                    if text or think:
+                        yield StreamChunk(text=text, thinking=think)
+        yield StreamChunk(done=True, usage=usage or Usage())
+
+    def list_models(self, timeout=10):
+        d = self._json(self._request("GET", f"{self.base}/models", timeout=timeout))
+        items = d.get("data") or d.get("models") or []
+        ids = []
+        for m in items:
+            mid = m.get("id") or m.get("name") if isinstance(m, dict) else m
+            if mid:
+                ids.append(str(mid).removeprefix("models/"))   # Gemini prefixes ids
+        return sorted(set(ids))
+
+
+# ── Anthropic ─────────────────────────────────────────────────────────────
+
+
+class AnthropicProvider(LLMProvider):
+    VERSION = "2023-06-01"
+
+    def _headers(self):
+        h = super()._headers()
+        h["anthropic-version"] = self.VERSION
+        if self.api_key:
+            h["x-api-key"] = self.api_key
+        return h
+
+    def _payload(self, model, messages, opts, stream):
+        opts = opts or ChatOptions()
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        convo = [m for m in messages if m["role"] != "system"]
+        p = {"model": model, "messages": convo, "max_tokens": opts.max_tokens or 4096,
+             "stream": stream}
+        if system:
+            p["system"] = system
+        if opts.temperature is not None:
+            p["temperature"] = opts.temperature
+        return p
+
+    def chat(self, model, messages, opts=None):
+        opts = opts or ChatOptions()
+        t0 = time.time()
+        r = self._request("POST", f"{self.base}/messages", timeout=opts.timeout,
+                          json=self._payload(model, messages, opts, False))
+        d = self._json(r)
+        text = "".join(b.get("text", "") for b in d.get("content", []) if b.get("type") == "text")
+        think = "".join(b.get("thinking", "") for b in d.get("content", [])
+                        if b.get("type") == "thinking")
+        u = d.get("usage") or {}
+        return ChatResult(text=text, thinking=think,
+                          usage=Usage(int(u.get("input_tokens") or 0),
+                                      int(u.get("output_tokens") or 0)),
+                          model=d.get("model", model),
+                          latency_ms=int((time.time() - t0) * 1000))
+
+    def stream(self, model, messages, opts=None):
+        opts = opts or ChatOptions()
+        r = self._request("POST", f"{self.base}/messages", stream=True, timeout=opts.timeout,
+                          json=self._payload(model, messages, opts, True))
+        usage = Usage()
+        with r:
+            for event, data in self._sse(r):
+                try:
+                    d = json.loads(data)
+                except ValueError:
+                    continue
+                if event == "message_start":
+                    usage.prompt_tokens = int(((d.get("message") or {}).get("usage") or {})
+                                              .get("input_tokens") or 0)
+                elif event == "content_block_delta":
+                    delta = d.get("delta") or {}
+                    if delta.get("type") == "text_delta":
+                        yield StreamChunk(text=delta.get("text", ""))
+                    elif delta.get("type") == "thinking_delta":
+                        yield StreamChunk(thinking=delta.get("thinking", ""))
+                elif event == "message_delta":
+                    usage.completion_tokens = int((d.get("usage") or {}).get("output_tokens") or 0)
+                elif event == "error":
+                    raise self._err("server", str((d.get("error") or {}).get("message", d)))
+        yield StreamChunk(done=True, usage=usage)
+
+    def list_models(self, timeout=10):
+        d = self._json(self._request("GET", f"{self.base}/models", timeout=timeout))
+        return [m["id"] for m in d.get("data", []) if m.get("id")]
+
+
+# ── Factory ───────────────────────────────────────────────────────────────
+
+_KINDS = {"ollama": OllamaProvider, "openai": OpenAICompatProvider,
+          "anthropic": AnthropicProvider}
+
+
+def make_provider(cfg: ProviderConfig, api_key: str = "") -> LLMProvider:
+    try:
+        return _KINDS[cfg.kind](cfg, api_key)
+    except KeyError:
+        raise ProviderError("bad_request", f"Unknown provider kind '{cfg.kind}'")
