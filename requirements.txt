@@ -1,0 +1,6 @@
+customtkinter
+psutil
+requests
+Pillow
+playwright
+keyring
