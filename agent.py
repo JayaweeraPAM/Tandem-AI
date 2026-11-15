@@ -20,6 +20,7 @@ import psutil
 import customtkinter as ctk
 
 import paths
+import redact as _redact
 from config import (MEMORY_ROOT, BRAINSTORMING_MODEL_NAME,
                     CODING_MODEL_NAME, WORKSPACE_ROOT, UIUX_SKILL_DIR)
 from utils import strip_ansi
@@ -61,6 +62,8 @@ def new_build_workspace() -> Path:
 class AgentGUI(ctk.CTk):
     def __init__(self):
         super().__init__()
+        _redact.refresh()
+        _redact.install_logging_filter()
         self.title("Tandem AI — Workspace")
         self.geometry("1500x900")
         self.resizable(True, True)
@@ -737,25 +740,27 @@ class AgentGUI(ctk.CTk):
                 pass  # window already destroyed
 
     def log_terminal(self, msg: str, tag: str = "info"):
-        self._ui_call(self._log_terminal_impl, msg, tag)
+        self._ui_call(self._log_terminal_impl, _redact.redact(msg), tag)
 
     def log_ai(self, msg: str):
-        self._ui_call(self._log_ai_impl, msg)
+        self._ui_call(self._log_ai_impl, _redact.redact(msg))
 
     def log_ai_step(self, index: int, total: int, tool_json: str, preamble: str = "",
                     attempt: int = 1):
-        self._ui_call(self._log_ai_step_impl, index, total, tool_json, preamble, attempt)
+        self._ui_call(self._log_ai_step_impl, index, total, _redact.redact(tool_json),
+                      _redact.redact(preamble), attempt)
 
     def log_ai_role_step(self, kind: str, title: str, body: str = "",
                          role: str = "", prose: bool = True):
         """A phase card (brainstorming / approval) rather than a tool call."""
-        self._ui_call(self._log_ai_role_step_impl, kind, title, body, role, prose)
+        self._ui_call(self._log_ai_role_step_impl, kind, _redact.redact(title),
+                      _redact.redact(body), role, prose)
 
     def log_ai_result(self, ok: bool, result: str):
-        self._ui_call(self._log_ai_result_impl, ok, result)
+        self._ui_call(self._log_ai_result_impl, ok, _redact.redact(result))
 
     def log_ai_status(self, status: str, meta: str = ""):
-        self._ui_call(self._log_ai_status_impl, status, meta)
+        self._ui_call(self._log_ai_status_impl, status, _redact.redact(meta))
 
     def clear_ai_output(self):
         self.ai_feed.clear()
