@@ -319,22 +319,6 @@ class AgentGUI(ctk.CTk):
                      text_color="#2ecc71", font=ctk.CTkFont(size=12, weight="bold"))
         self.status_lbl.pack(anchor="w", padx=14, pady=(6, 14))
 
-    def _build_role_selector(self, parent, label: str, variable) -> ctk.CTkOptionMenu:
-        """One labelled model dropdown, styled like the rest of the sidebar."""
-        ctk.CTkLabel(parent, text=label,
-                     font=ctk.CTkFont(size=11, weight="bold"),
-                     text_color="#8b949e").pack(anchor="w", padx=14, pady=(4, 1))
-        menu = ctk.CTkOptionMenu(
-            parent, values=[variable.get()],
-            variable=variable,
-            width=250, height=28,
-            font=ctk.CTkFont(size=11),
-            fg_color="#1f2937", button_color="#374151",
-            button_hover_color="#4b5563",
-            corner_radius=10)
-        menu.pack(anchor="w", padx=14, pady=(1, 4))
-        return menu
-
     def open_settings(self):
         """Settings window (providers, keys, models). Single instance."""
         win = getattr(self, "_settings_win", None)
