@@ -251,16 +251,14 @@ def _run_command(data, ui_delegate, workspace) -> str:
                                should_stop=lambda: bool(getattr(ui_delegate, "_stop_requested", False)),
                                env=getattr(ui_delegate, "command_env", None))
     if how == "timeout":
-        msg = (f"Command timed out after {timeout}s: {cmd}
-"
+        msg = (f"Command timed out after {timeout}s: {cmd}\n"
                "If this was a server, do not start servers -- build and open the file instead.")
     elif how == "stopped":
         msg = f"Command stopped: {cmd}"
     else:
         status = "SUCCESS" if code == 0 else f"FAILED (exit {code})"
-        msg = f"{status}: {cmd}
-{_truncate(out) or '(no output)'}"
-        if code == 0 and re.search(r"build", cmd, re.IGNORECASE):
+        msg = f"{status}: {cmd}\n{_truncate(out) or '(no output)'}"
+        if code == 0 and re.search(r"\bbuild\b", cmd, re.IGNORECASE):
             state["built"] = True
         elif code != 0:
             state["ok"] = False
