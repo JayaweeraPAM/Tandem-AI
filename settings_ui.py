@@ -271,6 +271,7 @@ class SettingsWindow(ctk.CTkToplevel):
         tabs.pack(fill="both", expand=True, padx=10, pady=10)
         self.prov_tab = tabs.add("Providers")
         gen = tabs.add("General")
+        design_tab = tabs.add("Design")
 
         top = ctk.CTkFrame(self.prov_tab, fg_color="transparent")
         top.pack(fill="x", pady=(0, 6))
@@ -282,6 +283,8 @@ class SettingsWindow(ctk.CTkToplevel):
         self.scroll.pack(fill="both", expand=True)
         self.cards = {}
         self._rebuild()
+
+        self._build_design_tab(design_tab)
 
         # General tab
         ctk.CTkLabel(gen, text="Ollama keep_alive", text_color=T.TEXT_SEC).pack(anchor="w", padx=12, pady=(14, 2))
@@ -330,6 +333,64 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkButton(row, text="Export settings (no keys)", command=self._export).pack(side="left")
         ctk.CTkButton(row, text="Import settings", fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
                       command=self._import).pack(side="left", padx=8)
+
+    # ── Design tab ─────────────────────────────────────────────────────────
+    def _build_design_tab(self, tab):
+        self.design_tab = tab
+        D = self.S.design
+        ctk.CTkLabel(tab, text="Design skill", text_color=T.TEXT,
+                     font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=12, pady=(10, 0))
+        ctk.CTkLabel(tab, text="A short design playbook (spacing, type, colour, accessibility, section "
+                               "patterns, anti-patterns) added to the Planner and Coder prompts.",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=640,
+                     justify="left").pack(anchor="w", padx=12, pady=(0, 6))
+        self.use_skill_var = ctk.BooleanVar(value=bool(D.get("use_skill", True)))
+        ctk.CTkSwitch(tab, text="Use design skill", variable=self.use_skill_var,
+                      command=lambda: self.S.set_design(use_skill=bool(self.use_skill_var.get()))
+                      ).pack(anchor="w", padx=12, pady=4)
+        ctk.CTkLabel(tab, text="Override file (optional; a .md file or a skill folder)",
+                     text_color=T.TEXT_SEC).pack(anchor="w", padx=12, pady=(8, 2))
+        row = ctk.CTkFrame(tab, fg_color="transparent")
+        row.pack(fill="x", padx=12)
+        self.skill_path = ctk.CTkEntry(row, fg_color=T.BG_ELEV_2, width=420,
+                                       placeholder_text="empty = use the bundled playbook")
+        if D.get("skill_path"):
+            self.skill_path.insert(0, D["skill_path"])
+        self.skill_path.pack(side="left")
+        self.skill_path.bind("<FocusOut>", lambda e: self._save_skill_path())
+        self.skill_path.bind("<Return>", lambda e: self._save_skill_path())
+        ctk.CTkButton(row, text="Browse\u2026", width=80, fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                      command=self._browse_skill).pack(side="left", padx=6)
+        ctk.CTkButton(row, text="Reload", width=80, command=self.reload_skill).pack(side="left")
+        self.skill_status = ctk.CTkLabel(tab, text="", text_color=T.TEXT_TERT, anchor="w",
+                                         font=ctk.CTkFont(size=11), wraplength=640, justify="left")
+        self.skill_status.pack(anchor="w", padx=12, pady=(4, 0))
+        self.reload_skill()
+
+    def _save_skill_path(self):
+        self.S.set_design(skill_path=self.skill_path.get().strip())
+        self.reload_skill()
+
+    def _browse_skill(self):
+        p = filedialog.askopenfilename(filetypes=[("Markdown", "*.md"), ("All files", "*.*")])
+        if p:
+            self.skill_path.delete(0, "end")
+            self.skill_path.insert(0, p)
+            self._save_skill_path()
+
+    def reload_skill(self):
+        """Re-read the playbook from disk and show where it came from."""
+        import design_skill
+        i = design_skill.reload()
+        if i["source"] == "none":
+            msg = "No design playbook found."
+        else:
+            msg = f"Loaded: {i['source']} \u00b7 {i['words']} words \u00b7 {i['path']}"
+            if i["words"] > design_skill.SOFT_WORD_LIMIT:
+                msg += f"  (over {design_skill.SOFT_WORD_LIMIT} words: may crowd a small local model)"
+        if i.get("note"):
+            msg += f"  [{i['note']}]"
+        self.skill_status.configure(text=msg)
 
     def _save_safety(self, key):
         e = self.safety_entries[key]

@@ -49,12 +49,20 @@ def default_settings() -> dict:
         },
         "ollama": {"keep_alive": "30m"},
         # Tiers only HINT the Planner at a plan size; they are never limits.
+        # `reactbits` is the component budget for that tier: how many React Bits components a
+        # plan may use (min..max) and how many of those may be heavy (WebGL).
         "tiers": {
-            "simple": {"label": "Simple", "planning_hint": "small, usually 4-10 steps"},
-            "normal": {"label": "Normal", "planning_hint": "8-20 steps"},
-            "premium": {"label": "Premium", "planning_hint": "15-40 steps"},
-            "custom": {"label": "Custom", "planning_hint": ""},
+            "simple": {"label": "Simple", "planning_hint": "small, usually 4-10 steps",
+                       "reactbits": {"min": 0, "max": 0, "max_heavy": 0}},
+            "normal": {"label": "Normal", "planning_hint": "8-20 steps",
+                       "reactbits": {"min": 3, "max": 5, "max_heavy": 0}},
+            "premium": {"label": "Premium", "planning_hint": "15-40 steps",
+                        "reactbits": {"min": 6, "max": 10, "max_heavy": 2}},
+            "custom": {"label": "Custom", "planning_hint": "",
+                       "reactbits": {"min": 0, "max": 10, "max_heavy": 2}},
         },
+        "design": {"use_skill": True, "use_reactbits": True, "skill_path": "",
+                   "disabled_components": [], "max_heavy": 2},
         "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
         "replan_every_n": 3,          # call the Planner after every N completed steps
         "safety": dict(DEFAULT_SAFETY),
@@ -108,12 +116,15 @@ class Settings:
                 d["roles"][role].update(r)
         if isinstance(incoming.get("ollama"), dict):
             d["ollama"].update(incoming["ollama"])
-        for key in ("ui", "safety"):
+        for key in ("ui", "safety", "design"):
             if isinstance(incoming.get(key), dict):
                 d[key].update(incoming[key])
         for name, t in (incoming.get("tiers") or {}).items():
             if isinstance(t, dict) and name in d["tiers"]:
+                rb = t.pop("reactbits", None)
                 d["tiers"][name].update(t)
+                if isinstance(rb, dict):
+                    d["tiers"][name]["reactbits"].update(rb)
         if isinstance(incoming.get("replan_every_n"), int):
             d["replan_every_n"] = max(1, incoming["replan_every_n"])
 
@@ -214,6 +225,34 @@ class Settings:
 
     def tier_labels(self) -> Dict[str, str]:
         return {k: v.get("label", k.title()) for k, v in self.data["tiers"].items()}
+
+    # -- design: skill + React Bits ---------------------------------------------
+    @property
+    def design(self) -> dict:
+        return self.data["design"]
+
+    def set_design(self, **fields) -> None:
+        with self._lock:
+            self.data["design"].update(fields)
+            self.save()
+
+    def reactbits_enabled(self) -> bool:
+        return bool(self.design.get("use_reactbits", True))
+
+    def disabled_components(self) -> set:
+        return set(self.design.get("disabled_components") or [])
+
+    def reactbits_budget(self, tier: str = "") -> dict:
+        """{"min", "max", "max_heavy"} for the tier, with the global heavy cap applied.
+        All zeros when React Bits is off."""
+        if not self.reactbits_enabled():
+            return {"min": 0, "max": 0, "max_heavy": 0}
+        b = dict(self.data["tiers"].get(tier or self.tier, {}).get(
+            "reactbits", {"min": 0, "max": 0, "max_heavy": 0}))
+        cap = int(self.design.get("max_heavy", 2))
+        b["max_heavy"] = max(0, min(int(b.get("max_heavy", 0)), cap))
+        b["min"] = min(int(b.get("min", 0)), int(b.get("max", 0)))
+        return b
 
     def set_ui(self, **fields) -> None:
         with self._lock:
