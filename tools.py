@@ -172,9 +172,16 @@ def _write_file(data, ui_delegate, workspace) -> str:
     placeholder = re.search(r"(rest of (the )?code|your code here|\.\.\. ?omitted|TODO: fill)",
                             body, re.IGNORECASE)
     target = Path(data["path"])
+    try:                                    # what the file looked like before the agent touched it
+        before = target.read_text(encoding="utf-8") if target.is_file() else None
+    except (OSError, UnicodeDecodeError):
+        before = None
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(body, encoding="utf-8")
     record_file_created(workspace, str(target))
+    recorder = getattr(ui_delegate, "record_change", None)
+    if recorder:
+        recorder(str(target), before, body)  # feeds the live diff (accept / reject)
 
     msg = f"Written -> {target} ({len(body)} chars)"
     if placeholder:

@@ -30,6 +30,7 @@ import llm
 import settings as _settings
 from role_panel import RolePanel
 from plan_panel import PlanSection
+from diff_view import DiffPanel
 from ui_kit import Badge, Collapsible, Sparkline, fmt_duration, fmt_tokens
 from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
                         fallback_plan)
@@ -551,10 +552,16 @@ class AgentGUI(ctk.CTk):
             font=ctk.CTkFont(family=T.ui_family(), size=11))
         self.ai_meta_lbl.grid(row=0, column=2, sticky="w")
 
-        self.tl_tokens = Badge(ai_bar, "0 tok", T.TEXT_SEC, size=10)
-        self.tl_tokens.grid(row=0, column=3, padx=3)
-        self.tl_time = Badge(ai_bar, "0s", T.TEXT_SEC, size=10)
-        self.tl_time.grid(row=0, column=4, padx=3)
+        chips = ctk.CTkFrame(ai_bar, fg_color="transparent")
+        chips.grid(row=0, column=3, columnspan=2, sticky="e")
+        self.tl_changes = Badge(chips, "0 changes", T.TEXT_SEC, size=10)
+        self.tl_changes.configure(cursor="hand2")
+        self.tl_changes.bind("<Button-1>", lambda e: self.center_tabs.set("Diff View"))
+        self.tl_changes.pack(side="left", padx=3)
+        self.tl_tokens = Badge(chips, "0 tok", T.TEXT_SEC, size=10)
+        self.tl_tokens.pack(side="left", padx=3)
+        self.tl_time = Badge(chips, "0s", T.TEXT_SEC, size=10)
+        self.tl_time.pack(side="left", padx=3)
 
         self.drawer_btn = ctk.CTkButton(
             ai_bar, text="Plan \u25b8", width=72, height=26, fg_color=T.BG_ELEV,
@@ -596,21 +603,16 @@ class AgentGUI(ctk.CTk):
         self.bind("<Configure>", self._on_resize, add="+")
 
         # ── Diff View Tab ────────────────────────────────────────────────
-        # (composer helpers live below in _build_composer)
+        # Live diff of every file the agent writes, with Accept / Reject.
         diff_frame = center.tab("Diff View")
+        diff_frame.configure(fg_color=T.BG_APP)
         diff_frame.grid_rowconfigure(0, weight=1)
         diff_frame.grid_columnconfigure(0, weight=1)
-
-        self.diff_box = ctk.CTkTextbox(
-            diff_frame,
-            font=ctk.CTkFont(family="Courier New", size=11),
-            text_color="#ff79c6", fg_color="#0a0a0a",
-            border_color="#333333", border_width=1, wrap="none")
-        self.diff_box.grid(row=0, column=0, sticky="nsew")
-
-        ctk.CTkButton(diff_frame, text="Clear",
-                      fg_color="#1f2937", hover_color="#2d3a4a",
-                      command=lambda: self.diff_box.delete("1.0", "end")).grid(row=1, column=0, pady=4)
+        self.diff_panel = DiffPanel(diff_frame, workspace=lambda: self.current_workspace_path,
+                                    on_event=self._on_diff_event)
+        self.diff_panel.grid(row=0, column=0, sticky="nsew")
+        self.diff_box = self.diff_panel.box              # older name
+        self.file_changes = self.diff_panel.changes
 
     # ══════════════════════════════════════════════════════════════════════
     #  AGENT MODE COMPOSER
@@ -1669,11 +1671,25 @@ class AgentGUI(ctk.CTk):
 
     def _show_diff_impl(self, filepath: str):
         try:
-            content = Path(filepath).read_text(encoding="utf-8")
-            self.diff_box.delete("1.0", "end")
-            self.diff_box.insert("1.0", f"--- {filepath}\n+++ {filepath}\n{content}")
+            self.diff_panel.show(filepath)
         except Exception as e:
             self.log_terminal(f"⚠️  Diff error: {e}", tag="error")
+
+    def record_change(self, path: str, before, after: str):
+        """The agent wrote `path`. Called from the worker thread; the diff updates live."""
+        self._ui_call(self.diff_panel.record, path, before, after)
+
+    def _on_diff_event(self, kind: str, path: str, extra):
+        if kind == "summary":
+            n, add, rem, pend = extra
+            self.tl_changes.set(f"{n} change{'s' if n != 1 else ''}" + (f" \u00b7 {pend} pending" if pend else ""),
+                                T.ORANGE if pend else T.TEXT_SEC)
+        elif kind in ("accepted", "rejected"):
+            self.log_terminal(f"{'Accepted' if kind == 'accepted' else 'Rejected, restored'}: "
+                              f"{self.diff_panel.rel(path)}", tag="info")
+            self.refresh_file_tree()
+        elif kind == "error":
+            self.log_terminal(extra, tag="error")
 
     # Browser actions moved to browser.py
     # ── Planner failure: never silently replaced by a default plan ────────
