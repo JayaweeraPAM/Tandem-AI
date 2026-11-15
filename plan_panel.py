@@ -111,6 +111,10 @@ class PlanSection(ctk.CTkFrame):
         else:
             self.count_lbl.grid_remove()
         self.progress.set(max(0.0, min(1.0, frac)))
+        if count_text and self.open:
+            self.progress.grid(row=1, column=0, sticky="ew", padx=14, pady=(8, 0))
+        else:
+            self.progress.grid_remove()               # no plan yet: no empty progress stub
         self.reason_lbl.configure(text=reasoning or "")
 
     def clear(self):

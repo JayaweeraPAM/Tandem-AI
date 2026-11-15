@@ -424,23 +424,25 @@ class AgentGUI(ctk.CTk):
         self.goal_type_menu = ctk.CTkOptionMenu(
             inp1, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
             variable=self.goal_type_var, width=130, height=38,
-            font=ctk.CTkFont(size=12),
-            fg_color="#1f2937", button_color="#374151",
-            button_hover_color="#4b5563",
-            corner_radius=10)
+            font=ctk.CTkFont(family=T.ui_family(), size=12),
+            fg_color=T.BG_ELEV_2, button_color=T.BG_ELEV_2,
+            button_hover_color=T.BG_HOVER, text_color=T.TEXT,
+            dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT,
+            dropdown_hover_color=T.BG_HOVER, corner_radius=10)
         self.goal_type_menu.grid(row=0, column=0, padx=(0, 6), sticky="w")
 
         self.goal_input = ctk.CTkEntry(
             inp1, placeholder_text="Enter orchestration goal…",
-            height=38, font=ctk.CTkFont(size=13),
-            corner_radius=10)
+            height=38, font=ctk.CTkFont(family=T.ui_family(), size=13),
+            fg_color=T.BG_ELEV_2, border_color=T.BORDER, text_color=T.TEXT,
+            placeholder_text_color=T.TEXT_TERT, corner_radius=10)
         self.goal_input.grid(row=0, column=1, sticky="ew", padx=(0, 6))
         self.goal_input.bind("<Return>", lambda e: self.start_agent_pipeline())
 
         self.run_btn = ctk.CTkButton(
             inp1, text="▶ EXECUTE", width=120, height=38,
-            font=ctk.CTkFont(size=13, weight="bold"),
-            fg_color="#1f6feb", hover_color="#388bfd",
+            font=ctk.CTkFont(family=T.ui_family(), size=13, weight="bold"),
+            fg_color=T.BLUE, hover_color="#3B9BFF",
             command=self.start_agent_pipeline,
             corner_radius=10)
         self.run_btn.grid(row=0, column=2, sticky="e")
@@ -452,8 +454,9 @@ class AgentGUI(ctk.CTk):
 
         self.context_hint_entry = ctk.CTkEntry(
             inp2, placeholder_text="Context hints (e.g. Python Flask, React, …)",
-            height=32, font=ctk.CTkFont(size=12),
-            corner_radius=10)
+            height=32, font=ctk.CTkFont(family=T.ui_family(), size=12),
+            fg_color=T.BG_ELEV_2, border_color=T.BORDER, text_color=T.TEXT,
+            placeholder_text_color=T.TEXT_TERT, corner_radius=10)
         self.context_hint_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
         self.tier_var = ctk.StringVar()
@@ -466,21 +469,22 @@ class AgentGUI(ctk.CTk):
         hdr.grid(row=2, column=0, sticky="ew", pady=(2, 2))
         hdr.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(hdr, text="TERMINAL LOG",
-                     font=ctk.CTkFont(size=10, weight="bold"), text_color="#6e7681").grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(hdr, text="Terminal", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")
+                     ).grid(row=0, column=0, sticky="w", padx=(2, 0))
 
         self.scroll_lock_btn = ctk.CTkButton(
-            hdr, text="🔒 Auto-scroll", width=100, height=22,
-            fg_color="#1f2937", hover_color="#2d3a4a",
-            border_width=1, border_color="#374151",
+            hdr, text="🔒 Auto-scroll", width=100, height=24,
+            fg_color=T.BG_ELEV, hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
+            border_width=1, border_color=T.BORDER,
             font=ctk.CTkFont(size=10),
             command=self.toggle_scroll_lock,
             corner_radius=8)
         self.scroll_lock_btn.grid(row=0, column=1, sticky="e", padx=(4, 0))
 
-        ctk.CTkButton(hdr, text="Clear", width=60, height=22,
-                      fg_color="#1f2937", hover_color="#2d3a4a",
-                      border_width=1, border_color="#374151",
+        ctk.CTkButton(hdr, text="Clear", width=60, height=24,
+                      fg_color=T.BG_ELEV, hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
+                      border_width=1, border_color=T.BORDER,
                       font=ctk.CTkFont(size=10),
                       command=self.clear_log,
                       corner_radius=8).grid(row=0, column=2, sticky="e", padx=(4, 0))
@@ -488,10 +492,10 @@ class AgentGUI(ctk.CTk):
         # --- Terminal textbox (row 3, gets all the space) -----------------
         self.terminal_box = ctk.CTkTextbox(
             term_frame,
-            font=ctk.CTkFont(family="Courier New", size=12),
-            text_color="#f8f8f2", fg_color="#0d1117",
-            border_color="#21262d", border_width=1,
-            corner_radius=12)
+            font=ctk.CTkFont(family=T.mono_family(), size=12),
+            text_color=T.TEXT, fg_color=T.BG_ELEV,
+            border_color=T.BORDER, border_width=1,
+            corner_radius=T.R_CARD)
         self.terminal_box.grid(row=3, column=0, sticky="nsew", pady=(2, 0))
         self._setup_terminal_tags()
 
@@ -500,24 +504,36 @@ class AgentGUI(ctk.CTk):
         editor_frame.grid_rowconfigure(0, weight=1)
         editor_frame.grid_columnconfigure(0, weight=1)
 
-        self.editor_path_lbl = ctk.CTkLabel(editor_frame, text="No file open",
-                     font=ctk.CTkFont(size=11), text_color="#6e7681")
-        self.editor_path_lbl.grid(row=0, column=0, sticky="nw", padx=4, pady=(0, 2))
+        ehead = ctk.CTkFrame(editor_frame, fg_color="transparent")
+        ehead.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        ehead.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(ehead, text="Editor", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")
+                     ).grid(row=0, column=0, padx=(2, 12))
+        self.editor_path_lbl = ctk.CTkLabel(ehead, text="No file open", anchor="w",
+                                            font=ctk.CTkFont(family=T.mono_family(), size=11),
+                                            text_color=T.TEXT_TERT)
+        self.editor_path_lbl.grid(row=0, column=1, sticky="w")
+        self.editor_dirty_lbl = Badge(ehead, "Unsaved", T.ORANGE, dot=True, size=10)
+        self.editor_dirty_lbl.grid(row=0, column=2, padx=6)
+        self.editor_dirty_lbl.grid_remove()
+        save_btn = ctk.CTkButton(ehead, text="Save  (Ctrl+S)", width=120, height=28,
+                                 fg_color=T.BLUE, hover_color="#3B9BFF",
+                                 font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold"),
+                                 command=self.save_editor_content, corner_radius=8)
+        save_btn.grid(row=0, column=3, padx=(4, 2))
 
         self.editor_box = ctk.CTkTextbox(
             editor_frame,
-            font=ctk.CTkFont(family="Courier New", size=12),
-            text_color="#eeeeee", fg_color="#1e1e1e",
-            border_color="#444444", border_width=1, wrap="none",
-            corner_radius=12)
+            font=ctk.CTkFont(family=T.mono_family(), size=12),
+            text_color=T.TEXT, fg_color=T.BG_ELEV,
+            border_color=T.BORDER, border_width=1, wrap="none",
+            corner_radius=T.R_CARD)
         self.editor_box.grid(row=1, column=0, sticky="nsew")
         editor_frame.grid_rowconfigure(1, weight=1)
-
-        save_btn = ctk.CTkButton(editor_frame, text="💾 Save File",
-                      fg_color="#1f6feb", hover_color="#388bfd",
-                      command=self.save_editor_content,
-                      corner_radius=10)
-        save_btn.grid(row=2, column=0, pady=6)
+        self._editor_loaded = ""
+        self.editor_box._textbox.bind("<KeyRelease>", lambda e: self._editor_check_dirty(), add="+")
+        self.editor_box._textbox.bind("<Control-s>", lambda e: (self.save_editor_content(), "break")[1])
 
         # ── AI Agent Mode Tab ────────────────────────────────────────────
         # Centre: chat feed with the composer docked under it. Right (340 px): the plan on
@@ -619,13 +635,13 @@ class AgentGUI(ctk.CTk):
     #  A single docked control for starting a run: goal, kind, depth, send.
     # ══════════════════════════════════════════════════════════════════════
 
-    COMPOSER_PLACEHOLDER = ("Describe what to build…  e.g. a premium grocery "
-                            "storefront in React with a cart drawer")
+    COMPOSER_PLACEHOLDER = "Enter instructions for your agents...  e.g. a premium landing page for a coffee shop"
 
     def _build_composer(self, parent):
         shell = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=18,
-                             border_width=1, border_color=T.BORDER)
+                             border_width=1, border_color=T.BORDER_HI)
         shell.grid(row=2, column=0, sticky="ew", pady=(10, 2))
+        self.composer_shell = shell
         shell.grid_columnconfigure(0, weight=1)
 
         # The goal being worked on, read-only, while a run is active.
@@ -638,15 +654,20 @@ class AgentGUI(ctk.CTk):
 
         # ── the prompt itself ─────────────────────────────────────────────
         self.agent_goal_box = ctk.CTkTextbox(
-            shell, height=74, fg_color="transparent", border_width=0,
+            shell, height=96, fg_color="transparent", border_width=0,
             wrap="word", text_color=T.TEXT,
-            font=ctk.CTkFont(family=T.ui_family(), size=13),
+            font=ctk.CTkFont(family=T.ui_family(), size=14),
             activate_scrollbars=True)
         self.agent_goal_box.grid(row=1, column=0, sticky="ew",
                                  padx=(16, 12), pady=(10, 4))
         self._composer_placeholder_on()
         self.agent_goal_box.bind("<FocusIn>", self._composer_placeholder_off)
         self.agent_goal_box.bind("<FocusOut>", lambda e: self._composer_placeholder_on())
+        # the electric-blue ring tells you where you are typing
+        self.agent_goal_box._textbox.bind(
+            "<FocusIn>", lambda e: shell.configure(border_color=T.BLUE), add="+")
+        self.agent_goal_box._textbox.bind(
+            "<FocusOut>", lambda e: shell.configure(border_color=T.BORDER_HI), add="+")
         # Enter sends, Shift+Enter makes a new line.
         self.agent_goal_box.bind("<Return>", self._composer_return)
         self.agent_goal_box.bind("<Shift-Return>", lambda e: None)
@@ -1183,10 +1204,21 @@ class AgentGUI(ctk.CTk):
             self.editor_box.delete("1.0", "end")
             self.editor_box.insert("1.0", content)
             self._current_editor_path = str(path)
-            self.editor_path_lbl.configure(text=f"📄 {path.name}")
+            self._editor_loaded = self.editor_box.get("1.0", "end-1c")
+            self.editor_path_lbl.configure(text=str(path), text_color=T.TEXT_SEC)
+            self.editor_dirty_lbl.grid_remove()
             self.center_tabs.set("Editor")
         except Exception as e:
             self.log_terminal(f"⚠️  Could not open {path}: {e}", tag="error")
+
+    def _editor_check_dirty(self):
+        if not getattr(self, "_current_editor_path", None):
+            return
+        dirty = self.editor_box.get("1.0", "end-1c") != self._editor_loaded
+        if dirty:
+            self.editor_dirty_lbl.grid()
+        else:
+            self.editor_dirty_lbl.grid_remove()
 
     def save_editor_content(self):
         path = getattr(self, '_current_editor_path', None)
@@ -1196,6 +1228,8 @@ class AgentGUI(ctk.CTk):
         try:
             content = self.editor_box.get("1.0", "end-1c")
             Path(path).write_text(content, encoding="utf-8")
+            self._editor_loaded = content
+            self.editor_dirty_lbl.grid_remove()
             self.log_terminal(f"💾 Saved → {path}", tag="tool")
         except Exception as e:
             self.log_terminal(f"⚠️  Save error: {e}", tag="error")
