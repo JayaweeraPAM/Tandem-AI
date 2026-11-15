@@ -335,7 +335,9 @@ class SettingsWindow(ctk.CTkToplevel):
                       command=self._import).pack(side="left", padx=8)
 
     # ── Design tab ─────────────────────────────────────────────────────────
-    def _build_design_tab(self, tab):
+    def _build_design_tab(self, parent):
+        tab = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        tab.pack(fill="both", expand=True)
         self.design_tab = tab
         D = self.S.design
         ctk.CTkLabel(tab, text="Design skill", text_color=T.TEXT,
@@ -366,6 +368,79 @@ class SettingsWindow(ctk.CTkToplevel):
                                          font=ctk.CTkFont(size=11), wraplength=640, justify="left")
         self.skill_status.pack(anchor="w", padx=12, pady=(4, 0))
         self.reload_skill()
+        self._build_reactbits_section(tab)
+
+    def _build_reactbits_section(self, tab):
+        import reactbits
+        D = self.S.design
+        ctk.CTkFrame(tab, height=1, fg_color=T.BORDER).pack(fill="x", padx=12, pady=14)
+        ctk.CTkLabel(tab, text="React Bits components", text_color=T.TEXT,
+                     font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=12)
+        ctk.CTkLabel(tab, text="Animated React components the Planner can choose and the Coder installs "
+                               "with a tool (never hand-written). Their source is downloaded on demand "
+                               "from reactbits.dev into each project (MIT + Commons Clause), nothing is "
+                               "bundled with Tandem AI. How many a plan may use depends on the tier "
+                               "(Simple 0, Normal 3-5, Premium 6-10).",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=640,
+                     justify="left").pack(anchor="w", padx=12, pady=(0, 6))
+        self.use_rb_var = ctk.BooleanVar(value=bool(D.get("use_reactbits", True)))
+        ctk.CTkSwitch(tab, text="Use React Bits", variable=self.use_rb_var,
+                      command=lambda: self.S.set_design(use_reactbits=bool(self.use_rb_var.get()))
+                      ).pack(anchor="w", padx=12, pady=4)
+        row = ctk.CTkFrame(tab, fg_color="transparent")
+        row.pack(anchor="w", padx=12, pady=(6, 2))
+        ctk.CTkLabel(row, text="Max heavy (WebGL) components per build", text_color=T.TEXT_SEC
+                     ).pack(side="left")
+        self.max_heavy = ctk.CTkEntry(row, width=60, fg_color=T.BG_ELEV_2)
+        self.max_heavy.insert(0, str(D.get("max_heavy", 2)))
+        self.max_heavy.pack(side="left", padx=8)
+        self.max_heavy.bind("<FocusOut>", lambda e: self._save_max_heavy())
+        self.max_heavy.bind("<Return>", lambda e: self._save_max_heavy())
+        ctk.CTkLabel(tab, text="Components the Planner and Coder may use", text_color=T.TEXT_SEC
+                     ).pack(anchor="w", padx=12, pady=(10, 2))
+        bar = ctk.CTkFrame(tab, fg_color="transparent")
+        bar.pack(anchor="w", padx=12)
+        for label, fn in (("Enable all", lambda: self._set_components(lambda c: True)),
+                          ("Disable heavy", lambda: self._set_components(lambda c: c["weight"] != "heavy")),
+                          ("Disable all", lambda: self._set_components(lambda c: False))):
+            ctk.CTkButton(bar, text=label, width=110, height=26, fg_color=T.BG_ELEV_2,
+                          hover_color=T.BG_HOVER, command=fn).pack(side="left", padx=(0, 6))
+        self.comp_vars = {}
+        names = {"text": "Text animations", "background": "Backgrounds (WebGL, heavy)",
+                 "component": "Components", "effect": "Cursor and scroll effects"}
+        disabled = self.S.disabled_components()
+        for cat, title in names.items():
+            comps = [c for c in reactbits.components() if c["category"] == cat]
+            if not comps:
+                continue
+            ctk.CTkLabel(tab, text=title.upper(), text_color=T.TEXT_TERT,
+                         font=ctk.CTkFont(size=10, weight="bold")).pack(anchor="w", padx=12, pady=(10, 2))
+            for c in comps:
+                var = ctk.BooleanVar(value=c["id"] not in disabled)
+                self.comp_vars[c["id"]] = var
+                ctk.CTkCheckBox(tab, text=f"{c['id']}  [{c['weight']}]   {c['use_when'][:70]}",
+                                variable=var, command=self._save_components,
+                                font=ctk.CTkFont(size=11), text_color=T.TEXT_SEC
+                                ).pack(anchor="w", padx=18, pady=1)
+
+    def _save_components(self):
+        self.S.set_design(disabled_components=sorted(i for i, v in self.comp_vars.items() if not v.get()))
+
+    def _set_components(self, keep):
+        import reactbits
+        by_id = {c["id"]: c for c in reactbits.components()}
+        for i, v in self.comp_vars.items():
+            v.set(bool(keep(by_id[i])))
+        self._save_components()
+
+    def _save_max_heavy(self):
+        try:
+            n = max(0, min(10, int(self.max_heavy.get().strip())))
+        except ValueError:
+            n = int(self.S.design.get("max_heavy", 2))
+        self.S.set_design(max_heavy=n)
+        self.max_heavy.delete(0, "end")
+        self.max_heavy.insert(0, str(n))
 
     def _save_skill_path(self):
         self.S.set_design(skill_path=self.skill_path.get().strip())
