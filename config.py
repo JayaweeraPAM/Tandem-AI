@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from paths import DATA_DIR
 
 OLLAMA_URL = "http://127.0.0.1:11434/api/generate"
 
@@ -23,5 +24,5 @@ UIUX_SKILL_DIR = Path.home() / ".claude" / "skills" / "ui-ux-pro-max"
 # of the last one and never writes into the agent's own source directory.
 WORKSPACE_ROOT = Path.home() / "Documents" / "AI Agent Builds"
 
-MEMORY_ROOT = Path.home() / ".ai_agent_mj" / "memories"
+MEMORY_ROOT = DATA_DIR / "memories"
 MEMORY_ROOT.mkdir(parents=True, exist_ok=True)

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Upgraded AI Agent UI — Layout-fixed version
+"""Tandem AI — upgraded UI — Layout-fixed version
 
 Fixes applied:
 - Input bar: 2-row stacked layout so controls aren't crammed on one line
@@ -19,6 +19,7 @@ from typing import List
 import psutil
 import customtkinter as ctk
 
+import paths
 from config import (MEMORY_ROOT, BRAINSTORMING_MODEL_NAME,
                     CODING_MODEL_NAME, WORKSPACE_ROOT, UIUX_SKILL_DIR)
 from utils import strip_ansi
@@ -60,7 +61,7 @@ def new_build_workspace() -> Path:
 class AgentGUI(ctk.CTk):
     def __init__(self):
         super().__init__()
-        self.title("🤖 AI Agent by MJ — Workspace")
+        self.title("Tandem AI — Workspace")
         self.geometry("1500x900")
         self.resizable(True, True)
 
@@ -95,7 +96,9 @@ class AgentGUI(ctk.CTk):
         self.refresh_file_tree()          # auto-populate on launch
         self.fetch_ollama_models()        # fetch available Ollama models
 
-        self.log_terminal("=== AI Agent by MJ — Console Initialized ===")
+        self.log_terminal("=== Tandem AI — Console Initialized ===")
+        for note in paths.migration_notes:
+            self.log_terminal(f"Migration : {note}")
         self.log_terminal(f"Workspace : {self.current_workspace_path}  (new, empty)")
         self.log_terminal(f"Memory DB : {MEMORY_ROOT}")
         if design_intel.is_available():
@@ -141,7 +144,7 @@ class AgentGUI(ctk.CTk):
         self.sidebar = sb
 
         # ── Branding ─────────────────────────────────────────────────────
-        ctk.CTkLabel(sb, text="AI AGENT  by MJ",
+        ctk.CTkLabel(sb, text="TANDEM AI",
                      font=ctk.CTkFont(size=17, weight="bold"),
                      text_color="#3498db").pack(anchor="w", padx=14, pady=(14, 2))
         
