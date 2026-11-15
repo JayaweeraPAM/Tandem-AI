@@ -245,20 +245,25 @@ def _run_command(data, ui_delegate, workspace) -> str:
         ui_delegate.log_terminal(f"Running (may take a few minutes, timeout {timeout}s): {cmd}",
                                  tag="info")
     state = _verify_state(ui_delegate)
-    try:
-        r = subprocess.run(cmd, shell=True, capture_output=True, text=True,
-                           cwd=workspace, timeout=timeout,
-                           encoding="utf-8", errors="replace")
-        out = (r.stdout or "") + (r.stderr or "")
-        status = "SUCCESS" if r.returncode == 0 else f"FAILED (exit {r.returncode})"
-        msg = f"{status}: {cmd}\n{_truncate(out) or '(no output)'}"
-        if r.returncode == 0 and re.search(r"\bbuild\b", cmd, re.IGNORECASE):
-            state["built"] = True
-        elif r.returncode != 0:
-            state["ok"] = False
-    except subprocess.TimeoutExpired:
-        msg = (f"Command timed out after {timeout}s: {cmd}\n"
+    # Killable: Stop or a timeout ends the whole process tree (npm, servers, browsers).
+    from orchestrator import procs
+    code, out, how = procs.run(cmd, cwd=workspace, timeout=timeout,
+                               should_stop=lambda: bool(getattr(ui_delegate, "_stop_requested", False)),
+                               env=getattr(ui_delegate, "command_env", None))
+    if how == "timeout":
+        msg = (f"Command timed out after {timeout}s: {cmd}
+"
                "If this was a server, do not start servers -- build and open the file instead.")
+    elif how == "stopped":
+        msg = f"Command stopped: {cmd}"
+    else:
+        status = "SUCCESS" if code == 0 else f"FAILED (exit {code})"
+        msg = f"{status}: {cmd}
+{_truncate(out) or '(no output)'}"
+        if code == 0 and re.search(r"build", cmd, re.IGNORECASE):
+            state["built"] = True
+        elif code != 0:
+            state["ok"] = False
     ui_delegate.log_terminal(msg, tag="tool")
     return msg
 
