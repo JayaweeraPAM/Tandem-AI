@@ -383,6 +383,14 @@ class StepCard(ctk.CTkFrame):
                      ).grid(row=self._next_row(), column=0, sticky="ew",
                             padx=T.PAD, pady=(0, T.PAD - 4))
 
+    def add_link(self, text: str, command):
+        """A clickable line on the card (e.g. 'Open in editor')."""
+        lbl = ctk.CTkLabel(self, text=text, anchor="w", text_color=T.BLUE, cursor="hand2",
+                           font=ctk.CTkFont(family=T.ui_family(), size=11, underline=True))
+        lbl.grid(row=self._next_row(), column=0, sticky="ew", padx=T.PAD, pady=(0, T.PAD - 4))
+        lbl.bind("<Button-1>", lambda e: command())
+        return lbl
+
     # ── result ────────────────────────────────────────────────────────────
 
     def set_result(self, ok: bool, summary: str, detail: str = ""):

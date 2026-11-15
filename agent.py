@@ -40,6 +40,7 @@ from ai_output import StepFeed
 import design_intel
 from tools import parse_tool_call
 import theme as T
+from app_shell import AppShell
 
 # ── GUI Appearance ────────────────────────────────────────────────────────────
 ctk.set_appearance_mode("Dark")
@@ -72,7 +73,7 @@ NARROW_BELOW = 1200            # below this window width the column becomes a dr
 # ║  MAIN GUI
 # ╚══════════════════════════════════════════════════════════════════════════════
 
-class AgentGUI(ctk.CTk):
+class AgentGUI(AppShell, ctk.CTk):
     def __init__(self):
         super().__init__()
         _redact.refresh()
@@ -131,9 +132,8 @@ class AgentGUI(ctk.CTk):
         self.log_terminal("Ready.\n")
 
         # ── Shortcuts ──────────────────────────────────────────────────────
-        self.bind_all("<Control-Return>", lambda e: self.start_agent_pipeline(source="agent_mode"))
+        # Ctrl+Enter, Ctrl+K chords and the rest come from the action registry (app_actions.py)
         self.bind_all("<Escape>", lambda e: self.request_stop())
-        self.bind_all("<Control-k>", lambda e: self.clear_log())
 
     # ══════════════════════════════════════════════════════════════════════
     #  LAYOUT
@@ -146,44 +146,14 @@ class AgentGUI(ctk.CTk):
         self.grid_rowconfigure(1, weight=1)                         # work area
         self.grid_rowconfigure(2, weight=0)                         # footer
 
-        self._build_header()
+        self._build_titlebar()
         self._build_sidebar()
         self._build_center_panel()
         self.center_tabs.set("AI Agent Mode")      # default page on launch
         self._build_footer()
+        self._install_shell()
 
-    # ── Header bar ─────────────────────────────────────────────────────────
-    def _build_header(self):
-        wrap = ctk.CTkFrame(self, fg_color=T.BG_SIDE, corner_radius=0)
-        wrap.grid(row=0, column=0, columnspan=2, sticky="ew")
-        wrap.grid_columnconfigure(0, weight=1)
-        hdr = ctk.CTkFrame(wrap, fg_color="transparent", height=52)
-        hdr.grid(row=0, column=0, sticky="ew", padx=16)
-        hdr.grid_propagate(False)
-        hdr.grid_columnconfigure(1, weight=1)
-        ctk.CTkFrame(wrap, height=1, fg_color=T.BORDER, corner_radius=0).grid(row=1, column=0, sticky="ew")
-
-        logo = ctk.CTkFrame(hdr, fg_color="transparent")
-        logo.grid(row=0, column=0, sticky="w", pady=10)
-        ctk.CTkLabel(logo, text="\u2b22", text_color=T.BLUE,
-                     font=ctk.CTkFont(size=22)).pack(side="left", padx=(0, 8))
-        ctk.CTkLabel(logo, text="TANDEM AI", text_color=T.TEXT,
-                     font=ctk.CTkFont(family=T.ui_family(), size=16, weight="bold")).pack(side="left")
-
-        right = ctk.CTkFrame(hdr, fg_color="transparent")
-        right.grid(row=0, column=2, sticky="e")
-        self.hdr_state = Badge(right, "Idle", T.TEXT_TERT, dot=True)
-        self.hdr_state.pack(side="left", padx=4)
-        self.hdr_agents = Badge(right, "3 Agents Online", T.GREEN, dot=True)
-        self.hdr_agents.pack(side="left", padx=4)
-        self.hdr_workspace = Badge(right, "Workspace", T.BLUE)
-        self.hdr_workspace.configure(cursor="hand2")
-        self.hdr_workspace.bind("<Button-1>", lambda e: self.browse_workspace_folder())
-        self.hdr_workspace.pack(side="left", padx=4)
-        ctk.CTkButton(right, text="\u2699", width=34, height=30, corner_radius=8,
-                      fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
-                      font=ctk.CTkFont(size=16), command=self.open_settings).pack(side="left", padx=(8, 0))
-        self._refresh_header()
+    # (the header row is now the custom title bar: titlebar.py / app_shell.py)
 
     def agents_online(self):
         """Agents whose provider is enabled and passed its last connection check."""
@@ -216,6 +186,7 @@ class AgentGUI(ctk.CTk):
         sb_outer = ctk.CTkFrame(self, width=SIDEBAR_W, corner_radius=0, fg_color=T.BG_SIDE)
         sb_outer.grid(row=1, column=0, rowspan=2, sticky="nsew")
         sb_outer.grid_propagate(False)
+        self.sb_outer = sb_outer
         sb_outer.grid_rowconfigure(0, weight=1)
         sb_outer.grid_columnconfigure(0, weight=1)
 
@@ -366,11 +337,10 @@ class AgentGUI(ctk.CTk):
     def _build_monitor_dot(self):
         """A small dot on the tab button while a model is streaming (even from another tab)."""
         try:
-            btn = self.center_tabs._segmented_button._buttons_dict["Model Monitor"]
-            btn.configure(text="Model Monitor   ")
+            btn = self.titlebar.view_buttons["Model Monitor"]      # the view switcher lives in the title bar
             self._mm_dot = ctk.CTkLabel(btn, text="\u25cf", width=8, height=8, fg_color="transparent",
                                         text_color=T.GREEN, font=ctk.CTkFont(size=11), cursor="hand2")
-            self._mm_dot.bind("<Button-1>", lambda e: self.center_tabs.set("Model Monitor"))
+            self._mm_dot.bind("<Button-1>", lambda e: self.show_view("Model Monitor"))
         except Exception:
             self._mm_dot = None
 
@@ -496,40 +466,7 @@ class AgentGUI(ctk.CTk):
         self._build_monitor_dot()
 
         # ── Editor Tab ───────────────────────────────────────────────────
-        editor_frame = center.tab("Editor")
-        editor_frame.grid_rowconfigure(0, weight=1)
-        editor_frame.grid_columnconfigure(0, weight=1)
-
-        ehead = ctk.CTkFrame(editor_frame, fg_color="transparent")
-        ehead.grid(row=0, column=0, sticky="ew", pady=(0, 6))
-        ehead.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(ehead, text="Editor", text_color=T.TEXT,
-                     font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")
-                     ).grid(row=0, column=0, padx=(2, 12))
-        self.editor_path_lbl = ctk.CTkLabel(ehead, text="No file open", anchor="w",
-                                            font=ctk.CTkFont(family=T.mono_family(), size=11),
-                                            text_color=T.TEXT_TERT)
-        self.editor_path_lbl.grid(row=0, column=1, sticky="w")
-        self.editor_dirty_lbl = Badge(ehead, "Unsaved", T.ORANGE, dot=True, size=10)
-        self.editor_dirty_lbl.grid(row=0, column=2, padx=6)
-        self.editor_dirty_lbl.grid_remove()
-        save_btn = ctk.CTkButton(ehead, text="Save  (Ctrl+S)", width=120, height=28,
-                                 fg_color=T.BLUE, hover_color="#3B9BFF",
-                                 font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold"),
-                                 command=self.save_editor_content, corner_radius=8)
-        save_btn.grid(row=0, column=3, padx=(4, 2))
-
-        self.editor_box = ctk.CTkTextbox(
-            editor_frame,
-            font=ctk.CTkFont(family=T.mono_family(), size=12),
-            text_color=T.TEXT, fg_color=T.BG_ELEV,
-            border_color=T.BORDER, border_width=1, wrap="none",
-            corner_radius=T.R_CARD)
-        self.editor_box.grid(row=1, column=0, sticky="nsew")
-        editor_frame.grid_rowconfigure(1, weight=1)
-        self._editor_loaded = ""
-        self.editor_box._textbox.bind("<KeyRelease>", lambda e: self._editor_check_dirty(), add="+")
-        self.editor_box._textbox.bind("<Control-s>", lambda e: (self.save_editor_content(), "break")[1])
+        self._build_editor_view(center.tab("Editor"))
 
         # ── AI Agent Mode Tab ────────────────────────────────────────────
         # Centre: chat feed with the composer docked under it. Right (340 px): the plan on
@@ -911,18 +848,32 @@ class AgentGUI(ctk.CTk):
     def _build_footer(self):
         footer = ctk.CTkFrame(self, fg_color="#161b22", height=30, corner_radius=0)
         footer.grid(row=2, column=1, sticky="ew")
-        footer.grid_columnconfigure(1, weight=1)
+        footer.grid_columnconfigure(5, weight=1)
+        self.footer = footer
+
+        # status pills (moved here from the top bar)
+        self.hdr_state = Badge(footer, "Idle", T.TEXT_TERT, dot=True, size=10)
+        self.hdr_state.grid(row=0, column=0, padx=(10, 3), pady=3)
+        self.hdr_agents = Badge(footer, "3 Agents Online", T.GREEN, dot=True, size=10)
+        self.hdr_agents.configure(cursor="hand2")
+        self.hdr_agents.bind("<Button-1>", lambda e: self.open_agent_map())
+        self.hdr_agents.grid(row=0, column=1, padx=3, pady=3)
+        self.hdr_workspace = Badge(footer, "Workspace", T.BLUE, size=10)
+        self.hdr_workspace.configure(cursor="hand2")
+        self.hdr_workspace.bind("<Button-1>", lambda e: self.browse_workspace_folder())
+        self.hdr_workspace.grid(row=0, column=2, padx=3, pady=3)
 
         self.session_timer_lbl = ctk.CTkLabel(footer, text="⏱ 00:00:00",
                      font=ctk.CTkFont(size=10), text_color="#6e7681")
-        self.session_timer_lbl.grid(row=0, column=0, padx=(12, 8), pady=4)
+        self.session_timer_lbl.grid(row=0, column=3, padx=(10, 8), pady=4)
 
         self.token_counter_lbl = ctk.CTkLabel(footer, text="Tokens: 0",
                      font=ctk.CTkFont(size=10), text_color="#6e7681")
-        self.token_counter_lbl.grid(row=0, column=1, padx=8, pady=4, sticky="w")
+        self.token_counter_lbl.grid(row=0, column=4, padx=8, pady=4, sticky="w")
 
         ctk.CTkLabel(footer, text="Created by ",
-                     font=ctk.CTkFont(size=10), text_color="#444c56").grid(row=0, column=2, sticky="e", padx=12, pady=4)
+                     font=ctk.CTkFont(size=10), text_color="#444c56").grid(row=0, column=6, sticky="e", padx=12, pady=4)
+        self._refresh_header()
 
     # ══════════════════════════════════════════════════════════════════════
     #  UI HELPERS
@@ -1080,10 +1031,14 @@ class AgentGUI(ctk.CTk):
             payload = data.get("message") or data.get("msg") or ""
             label = "Summary"
 
-        self.ai_feed.add_step(shown, total, tool, target=target,
-                              timestamp=self._clock(), preamble=preamble,
-                              payload=payload, payload_label=label,
-                              prose=(tool == "complete"), role=T.ROLE_CODING)
+        card = self.ai_feed.add_step(shown, total, tool, target=target,
+                                     timestamp=self._clock(), preamble=preamble,
+                                     payload=payload, payload_label=label,
+                                     prose=(tool == "complete"), role=T.ROLE_CODING)
+        if tool == "write_file" and target:
+            line = 1
+            card.add_link("Open in editor", lambda t=target: self.open_file_in_editor(
+                os.path.join(self.current_workspace_path, t), line=line))
         self._log_ai_status_impl("Running", f"\u00b7 {tool}")
 
     #: Lines worth promoting to the headline when a step fails.
@@ -1135,6 +1090,8 @@ class AgentGUI(ctk.CTk):
         self.log_terminal(banner, tag="tool")
         self._active_tool = f"{icon} {tool} → {os.path.basename(detail) if detail else ''}"
         self.active_tool_lbl.configure(text=self._active_tool)
+        if tool == "write_file" and detail:
+            self.editor.agent_lock(detail)
 
     def clear_log(self):
         self.terminal_box.configure(state="normal")
@@ -1164,7 +1121,7 @@ class AgentGUI(ctk.CTk):
         font = ctk.CTkFont(family=T.ui_family(), size=12)
         for root, dirs, files in os.walk(base):
             dirs[:] = [d for d in sorted(dirs) if not d.startswith(".") and d not in
-                       ("node_modules", "__pycache__", ".git", "venv", ".venv", "dist-ssr")]
+                       ("node_modules", "__pycache__", ".git", "venv", ".venv", "dist-ssr", "dist")]
             rel = os.path.relpath(root, base)
             depth = 0 if rel == "." else len(Path(rel).parts)
             if rel != ".":
@@ -1190,7 +1147,8 @@ class AgentGUI(ctk.CTk):
                     ctk.CTkLabel(row, text="\u25cf", width=14, text_color=T.ORANGE,
                                  font=ctk.CTkFont(size=9)).grid(row=0, column=2, padx=(0, 6))
                 for w in (row, name):
-                    w.bind("<Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp))
+                    w.bind("<Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp, preview=True))
+                    w.bind("<Double-Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp))
                     w.bind("<Enter>", lambda e, r=row: r.configure(fg_color=T.BG_HOVER))
                     w.bind("<Leave>", lambda e, r=row: r.configure(fg_color="transparent"))
                 count += 1
@@ -1198,41 +1156,8 @@ class AgentGUI(ctk.CTk):
             ctk.CTkLabel(self.file_tree, text="(empty workspace)", text_color=T.TEXT_TERT,
                          font=ctk.CTkFont(size=11)).pack(anchor="w", padx=8, pady=6)
 
-    def open_file_in_editor(self, path: Path):
-        try:
-            content = path.read_text(encoding="utf-8")
-            self.editor_box.delete("1.0", "end")
-            self.editor_box.insert("1.0", content)
-            self._current_editor_path = str(path)
-            self._editor_loaded = self.editor_box.get("1.0", "end-1c")
-            self.editor_path_lbl.configure(text=str(path), text_color=T.TEXT_SEC)
-            self.editor_dirty_lbl.grid_remove()
-            self.center_tabs.set("Editor")
-        except Exception as e:
-            self.log_terminal(f"⚠️  Could not open {path}: {e}", tag="error")
-
-    def _editor_check_dirty(self):
-        if not getattr(self, "_current_editor_path", None):
-            return
-        dirty = self.editor_box.get("1.0", "end-1c") != self._editor_loaded
-        if dirty:
-            self.editor_dirty_lbl.grid()
-        else:
-            self.editor_dirty_lbl.grid_remove()
-
     def save_editor_content(self):
-        path = getattr(self, '_current_editor_path', None)
-        if not path:
-            self.log_terminal("⚠️  No file open to save.", tag="error")
-            return
-        try:
-            content = self.editor_box.get("1.0", "end-1c")
-            Path(path).write_text(content, encoding="utf-8")
-            self._editor_loaded = content
-            self.editor_dirty_lbl.grid_remove()
-            self.log_terminal(f"💾 Saved → {path}", tag="tool")
-        except Exception as e:
-            self.log_terminal(f"⚠️  Save error: {e}", tag="error")
+        self.editor.save()
 
     # ══════════════════════════════════════════════════════════════════════
     #  MEMORY FACTS UI
@@ -1715,6 +1640,7 @@ class AgentGUI(ctk.CTk):
     def record_change(self, path: str, before, after: str):
         """The agent wrote `path`. Called from the worker thread; the diff updates live."""
         self._ui_call(self.diff_panel.record, path, before, after)
+        self._ui_call(self.editor.agent_wrote, path, before, after)
 
     def _on_diff_event(self, kind: str, path: str, extra):
         if kind == "summary":
