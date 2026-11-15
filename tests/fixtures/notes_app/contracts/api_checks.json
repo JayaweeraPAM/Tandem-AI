@@ -1,0 +1,16 @@
+{
+  "checks": [
+    {"name": "health", "method": "GET", "path": "/health", "expect_status": 200, "expect_contains": {"status": "ok"}},
+    {"name": "signup", "method": "POST", "path": "/signup", "json": {"email": "u{{rand}}@example.com", "password": "pw-{{rand}}"}, "expect_status": 201, "save": {"user_id": "id"}},
+    {"name": "signup duplicate is rejected", "method": "POST", "path": "/signup", "json": {"email": "u{{rand}}@example.com", "password": "pw-{{rand}}"}, "expect_status": 409},
+    {"name": "signup without password is rejected", "method": "POST", "path": "/signup", "json": {"email": "x{{rand}}@example.com"}, "expect_status": 400},
+    {"name": "login with wrong password is rejected", "method": "POST", "path": "/login", "json": {"email": "u{{rand}}@example.com", "password": "wrong"}, "expect_status": 401},
+    {"name": "login", "method": "POST", "path": "/login", "json": {"email": "u{{rand}}@example.com", "password": "pw-{{rand}}"}, "expect_status": 200, "save": {"token": "token"}},
+    {"name": "notes start empty", "method": "GET", "path": "/notes", "auth": "bearer {{token}}", "expect_status": 200},
+    {"name": "create note", "method": "POST", "path": "/notes", "auth": "bearer {{token}}", "json": {"title": "First {{rand}}", "body": "hello"}, "expect_status": 201, "save": {"note_id": "id"}, "expect_contains": {"title": "First {{rand}}"}},
+    {"name": "create note without title is rejected", "method": "POST", "path": "/notes", "auth": "bearer {{token}}", "json": {"body": "no title"}, "expect_status": 400},
+    {"name": "list shows the note", "method": "GET", "path": "/notes", "auth": "bearer {{token}}", "expect_status": 200, "expect_contains": {"0.title": "First {{rand}}"}},
+    {"name": "delete note", "method": "DELETE", "path": "/notes/{{note_id}}", "auth": "bearer {{token}}", "expect_status": 204},
+    {"name": "delete again is not found", "method": "DELETE", "path": "/notes/{{note_id}}", "auth": "bearer {{token}}", "expect_status": 404}
+  ]
+}

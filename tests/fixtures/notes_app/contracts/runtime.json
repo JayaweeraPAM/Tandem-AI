@@ -1,0 +1,19 @@
+{
+  "services": {
+    "backend": {
+      "cwd": "backend",
+      "install": "",
+      "start": "python server.py",
+      "port_env": "PORT",
+      "health": "/health",
+      "test": "",
+      "notes": "Standard library only. Serves ../frontend at / so the UI and API share one origin."
+    },
+    "frontend": {
+      "served_by": "backend",
+      "dir": "frontend",
+      "build": "",
+      "notes": "Plain HTML/CSS/JS, no build step. Uses relative URLs for the API."
+    }
+  }
+}

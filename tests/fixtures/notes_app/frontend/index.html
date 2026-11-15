@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main class="wrap">
+    <header class="top">
+      <h1>Notes</h1>
+      <button id="logout" data-testid="logout" class="ghost" hidden>Log out</button>
+    </header>
+    <p id="message" data-testid="message" class="message" role="status" aria-live="polite"></p>
+
+    <section id="auth" class="grid">
+      <form id="signup-form" class="card">
+        <h2>Create an account</h2>
+        <label>Email <input type="email" data-testid="signup-email" required></label>
+        <label>Password <input type="password" data-testid="signup-password" required></label>
+        <button type="submit" data-testid="signup-submit">Sign up</button>
+      </form>
+      <form id="login-form" class="card">
+        <h2>Log in</h2>
+        <label>Email <input type="email" data-testid="login-email" required></label>
+        <label>Password <input type="password" data-testid="login-password" required></label>
+        <button type="submit" data-testid="login-submit">Log in</button>
+      </form>
+    </section>
+
+    <section id="app" hidden>
+      <form id="note-form" class="card">
+        <h2>New note</h2>
+        <label>Title <input type="text" data-testid="note-title" required></label>
+        <label>Body <textarea data-testid="note-body" rows="3"></textarea></label>
+        <button type="submit" data-testid="note-add">Add note</button>
+      </form>
+      <ul id="notes" data-testid="notes-list" class="notes"></ul>
+      <p id="empty" class="muted">No notes yet. Add your first one above.</p>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

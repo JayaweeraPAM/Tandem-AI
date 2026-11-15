@@ -1,0 +1,30 @@
+{
+  "start_path": "/",
+  "required_selectors": [
+    "[data-testid=signup-email]", "[data-testid=signup-password]", "[data-testid=signup-submit]",
+    "[data-testid=login-email]", "[data-testid=login-password]", "[data-testid=login-submit]"
+  ],
+  "viewports": [[1280, 800], [390, 844]],
+  "flows": [
+    {
+      "name": "sign up, log in, add and delete a note",
+      "steps": [
+        {"action": "goto", "path": "/"},
+        {"action": "fill", "selector": "[data-testid=signup-email]", "value": "ui{{rand}}@example.com"},
+        {"action": "fill", "selector": "[data-testid=signup-password]", "value": "pw-{{rand}}"},
+        {"action": "click", "selector": "[data-testid=signup-submit]"},
+        {"action": "expect_text", "selector": "[data-testid=message]", "text": "Account created"},
+        {"action": "fill", "selector": "[data-testid=login-email]", "value": "ui{{rand}}@example.com"},
+        {"action": "fill", "selector": "[data-testid=login-password]", "value": "pw-{{rand}}"},
+        {"action": "click", "selector": "[data-testid=login-submit]"},
+        {"action": "wait_for", "selector": "[data-testid=note-title]"},
+        {"action": "fill", "selector": "[data-testid=note-title]", "value": "Buy milk {{rand}}"},
+        {"action": "fill", "selector": "[data-testid=note-body]", "value": "two litres"},
+        {"action": "click", "selector": "[data-testid=note-add]"},
+        {"action": "expect_text", "selector": "[data-testid=note-item]", "text": "Buy milk {{rand}}"},
+        {"action": "click", "selector": "[data-testid=note-delete]"},
+        {"action": "expect_hidden", "selector": "[data-testid=note-item]"}
+      ]
+    }
+  ]
+}
