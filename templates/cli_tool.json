@@ -1,0 +1,24 @@
+{
+  "project_type": "cli_tool",
+  "description": "A command-line tool. The contract is the argument spec expressed as runnable cases with expected exit codes and output.",
+  "contracts": ["contracts/cli_checks.json", "contracts/runtime.json"],
+  "agents": [
+    {"id": "architect", "role": "architect",
+     "responsibilities": ["Write contracts/cli_checks.json: cases (cmd, expect_exit, expect_stdout_contains / expect_stdout_regex / expect_file) for every command and flag, including bad-input cases", "Write contracts/runtime.json (services.cli: cwd, install, build)"]},
+    {"id": "cli", "role": "cli",
+     "responsibilities": ["Implement the tool so every case in contracts/cli_checks.json passes", "Exit non-zero with a clear message on bad input", "Provide --help"]},
+    {"id": "qa", "role": "qa", "validators": ["cli_golden"],
+     "responsibilities": ["Run every CLI case on the merged result"]}
+  ],
+  "optional_agents": [
+    {"id": "docs", "role": "docs", "when": "always useful for a CLI", "responsibilities": ["Write README.md with install and usage examples"]}
+  ],
+  "edges": [{"from": "cli", "to": "qa", "kind": "hard"}],
+  "parallel_groups": [],
+  "quality_checklist": [
+    "Every command and flag has a passing case",
+    "Bad input exits non-zero with a helpful message",
+    "--help lists every command",
+    "Runs from a clean checkout with the documented commands"
+  ]
+}

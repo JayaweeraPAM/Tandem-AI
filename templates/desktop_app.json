@@ -1,0 +1,23 @@
+{
+  "project_type": "desktop_app",
+  "description": "A desktop application. Validation is build / packaging commands plus any scripted checks the architect can express as commands that exit 0.",
+  "contracts": ["contracts/runtime.json"],
+  "agents": [
+    {"id": "architect", "role": "architect", "validators": ["contracts"],
+     "responsibilities": ["Write contracts/runtime.json: services.desktop (cwd, install, build) and commands.qa: commands that must exit 0 (import check, unit tests, packaging dry run)"]},
+    {"id": "desktop", "role": "desktop",
+     "responsibilities": ["Implement the application under app/", "Keep logic testable without opening a window", "Make the build / packaging command succeed"]},
+    {"id": "qa", "role": "qa", "validators": ["command"],
+     "responsibilities": ["Run the packaging and check commands on the merged result"]}
+  ],
+  "optional_agents": [
+    {"id": "docs", "role": "docs", "when": "the app will be shared", "responsibilities": ["Write README.md with install and run instructions"]}
+  ],
+  "edges": [{"from": "desktop", "to": "qa", "kind": "hard"}],
+  "parallel_groups": [],
+  "quality_checklist": [
+    "The app starts without errors (import / smoke command exits 0)",
+    "Core logic has tests that run headless",
+    "The packaging command completes"
+  ]
+}

@@ -138,14 +138,14 @@ def _stream_call(prov, model, prompt, opts, role, call_id):
     return ChatResult(text=body, thinking=reasoning, usage=usage, model=model, latency_ms=total), ttft, estimated
 
 
-def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False):
+def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False, agent=""):
     """One provider/model with exponential backoff on 429/5xx/timeout/connection. Every attempt
     is reported to the Model Monitor."""
     retries = max(0, int(r.get("retries") or 0))
     prov = get_provider(pid)
     last = None
     for attempt in range(retries + 1):
-        cid = bus.start_call(role, pid, model, prompt, attempt + 1, fallback)
+        cid = bus.start_call(role, pid, model, prompt, attempt + 1, fallback, agent=agent)
         t0 = time.time()
         try:
             res, ttft, est = _stream_call(prov, model, prompt, role_options(r, prov.cfg.kind), role, cid)
@@ -170,7 +170,7 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
     raise last  # pragma: no cover
 
 
-def call_role(role: str, prompt: str, notify=None, stop=None) -> dict:
+def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "") -> dict:
     """Run one prompt on a role's provider/model, with retries and fallback.
 
     Returns the legacy dict shape the agent loop expects:
@@ -190,7 +190,7 @@ def call_role(role: str, prompt: str, notify=None, stop=None) -> dict:
             if not model:
                 raise ProviderError("bad_request", f"No model selected for the {role} role")
             res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label,
-                                             role=role, fallback=(kind == "fallback"))
+                                             role=role, fallback=(kind == "fallback"), agent=agent)
         except ProviderError as e:
             errors.append((pid, model, e))
             if kind == "primary" and len(targets) > 1:

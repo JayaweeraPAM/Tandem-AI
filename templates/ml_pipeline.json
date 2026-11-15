@@ -1,0 +1,24 @@
+{
+  "project_type": "ml_pipeline",
+  "description": "A data or ML pipeline. The contract is a set of runnable cases with metric thresholds and expected output files.",
+  "contracts": ["contracts/cli_checks.json", "contracts/runtime.json"],
+  "agents": [
+    {"id": "architect", "role": "architect",
+     "responsibilities": ["Write contracts/cli_checks.json: cases that run the pipeline on a small fixture and assert metric thresholds (metric: {regex, min/max}) and expected files (expect_file)", "Write contracts/runtime.json (services.ml: cwd, install)"]},
+    {"id": "ml", "role": "ml",
+     "responsibilities": ["Implement the pipeline under pipeline/ with a small deterministic fixture (fixed random seed)", "Print metrics in the exact format the checks expect", "Write the expected output files"]},
+    {"id": "qa", "role": "qa", "validators": ["cli_golden"],
+     "responsibilities": ["Run every pipeline case on the merged result and compare metrics against the thresholds"]}
+  ],
+  "optional_agents": [
+    {"id": "docs", "role": "docs", "when": "results will be shared", "responsibilities": ["Write README.md: data, method, how to reproduce, measured metrics"]}
+  ],
+  "edges": [{"from": "ml", "to": "qa", "kind": "hard"}],
+  "parallel_groups": [],
+  "quality_checklist": [
+    "The pipeline runs end to end on the fixture from a clean checkout",
+    "Results are reproducible (fixed seeds)",
+    "Metrics meet the thresholds in the contract",
+    "No data leakage between train and test"
+  ]
+}

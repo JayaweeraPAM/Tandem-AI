@@ -102,6 +102,13 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
 
         tool = data.get("tool")
 
+        # Multi-agent runs: an agent may only use the tools its role allows.
+        allowed = getattr(ui_delegate, "tools_allowed", None)
+        if allowed is not None and tool not in allowed:
+            msg = (f"Refused to run {tool}: this agent may only use: {', '.join(allowed)}.")
+            ui_delegate.log_terminal(msg, tag="error")
+            return msg
+
         # Normalize the aliases the model tends to invent.
         path = data.get("path") or data.get("filepath") or data.get("file")
         if path:
@@ -136,7 +143,9 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
         elif tool in ("step_done", "complete"):
             return _step_done(data, ui_delegate)
         elif tool == "add_component":
-            return _add_component(data, ui_delegate, workspace)
+            return _add_component(data, ui_delegate, getattr(ui_delegate, "component_root", None) or workspace)
+        elif tool == "contract_change" and hasattr(ui_delegate, "file_contract_change"):
+            return ui_delegate.file_contract_change(data)
         else:
             msg = (f"Unknown tool: {tool!r}. Valid tools: write_file, read_file, "
                    "run_command, browser_action, add_component, step_done")
@@ -159,6 +168,21 @@ def _write_file(data, ui_delegate, workspace) -> str:
     if not data.get("path"):
         return _missing(ui_delegate, "write_file", "path")
     body = data.get("content") or ""
+
+    # Multi-agent runs: an agent may only write inside the paths it owns.
+    owned = getattr(ui_delegate, "owned_paths", None)
+    if owned is not None:
+        from orchestrator.schemas import owns
+        try:
+            rel = os.path.relpath(os.path.abspath(data["path"]), os.path.abspath(workspace)).replace(os.sep, "/")
+        except ValueError:
+            rel = ".."
+        if rel.startswith("..") or not owns(owned, rel):
+            msg = (f"Refused to run write_file: '{rel}' is outside the paths you own ({', '.join(owned)}). "
+                   "Write only inside your own paths. If another agent's file or a contract must change, "
+                   'use {"tool":"contract_change",...} or say so in your step_done message.')
+            ui_delegate.log_terminal(msg, tag="error")
+            return msg
 
     ctx = getattr(ui_delegate, "design_ctx", None) or {}
     if ctx.get("use_rb") and "components/reactbits/" in str(data["path"]).replace("\\", "/"):

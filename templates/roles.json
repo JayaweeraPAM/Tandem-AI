@@ -1,0 +1,71 @@
+{
+  "_comment": "Role library. kind: structured = one JSON call that returns files; coder = tool loop; validator = runs validators only; review = one call over a diff summary. model_role: cloud = the Planner model, local = the Coder model. Edit freely; press Reload in Settings > Orchestration.",
+  "pm": {
+    "kind": "supervisor", "model_role": "cloud", "prompt": "pm.md",
+    "owned_paths": [], "tools_allowed": [], "validators": []
+  },
+  "architect": {
+    "kind": "structured", "model_role": "cloud", "prompt": "architect.md",
+    "owned_paths": ["contracts/"], "tools_allowed": [], "validators": ["contracts"],
+    "budget": {"max_steps": 6, "max_model_calls": 8, "max_fix_rounds": 3}
+  },
+  "backend": {
+    "kind": "coder", "model_role": "local", "prompt": "backend.md",
+    "owned_paths": ["backend/"],
+    "tools_allowed": ["write_file", "read_file", "run_command", "contract_change", "step_done"],
+    "validators": ["files", "build", "http_api", "unit_tests"]
+  },
+  "frontend": {
+    "kind": "coder", "model_role": "local", "prompt": "frontend.md",
+    "owned_paths": ["frontend/"],
+    "tools_allowed": ["write_file", "read_file", "run_command", "add_component", "contract_change", "step_done"],
+    "validators": ["files", "build", "ui_smoke"]
+  },
+  "database": {
+    "kind": "coder", "model_role": "local", "prompt": "backend.md",
+    "owned_paths": ["db/"],
+    "tools_allowed": ["write_file", "read_file", "run_command", "contract_change", "step_done"],
+    "validators": ["files", "command"]
+  },
+  "qa": {
+    "kind": "validator", "model_role": "cloud", "prompt": "qa.md",
+    "owned_paths": ["tests/"], "tools_allowed": [], "validators": ["http_api", "ui_smoke"],
+    "budget": {"max_steps": 4, "max_model_calls": 6, "max_fix_rounds": 6}
+  },
+  "devops": {
+    "kind": "coder", "model_role": "local", "prompt": "devops.md",
+    "owned_paths": ["scripts/"],
+    "tools_allowed": ["write_file", "read_file", "run_command", "step_done"],
+    "validators": ["files", "command"]
+  },
+  "reviewer": {
+    "kind": "review", "model_role": "cloud", "prompt": "reviewer.md",
+    "owned_paths": [], "tools_allowed": [], "validators": [],
+    "budget": {"max_steps": 2, "max_model_calls": 3, "max_fix_rounds": 1}
+  },
+  "docs": {
+    "kind": "coder", "model_role": "local", "prompt": "docs.md",
+    "owned_paths": ["README.md", "docs/"],
+    "tools_allowed": ["write_file", "read_file", "step_done"],
+    "validators": ["files"],
+    "budget": {"max_steps": 12, "max_model_calls": 16, "max_fix_rounds": 2}
+  },
+  "cli": {
+    "kind": "coder", "model_role": "local", "prompt": "backend.md",
+    "owned_paths": ["src/"],
+    "tools_allowed": ["write_file", "read_file", "run_command", "contract_change", "step_done"],
+    "validators": ["files", "build", "cli_golden"]
+  },
+  "desktop": {
+    "kind": "coder", "model_role": "local", "prompt": "frontend.md",
+    "owned_paths": ["app/"],
+    "tools_allowed": ["write_file", "read_file", "run_command", "contract_change", "step_done"],
+    "validators": ["files", "build", "command"]
+  },
+  "ml": {
+    "kind": "coder", "model_role": "local", "prompt": "backend.md",
+    "owned_paths": ["pipeline/"],
+    "tools_allowed": ["write_file", "read_file", "run_command", "contract_change", "step_done"],
+    "validators": ["files", "build", "cli_golden"]
+  }
+}

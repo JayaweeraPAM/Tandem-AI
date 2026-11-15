@@ -18,13 +18,15 @@ class GitError(Exception):
     pass
 
 
-def git(cwd, *args, check: bool = True) -> Tuple[int, str]:
+def git(cwd, *args, check: bool = True, raw: bool = False) -> Tuple[int, str]:
     try:
         r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
                            encoding="utf-8", errors="replace", timeout=120)
     except FileNotFoundError:
         raise GitError("git is not installed or not on PATH")
-    out = ((r.stdout or "") + (r.stderr or "")).strip()
+    out = (r.stdout or "") + (r.stderr or "")
+    if not raw:
+        out = out.strip()
     if check and r.returncode != 0:
         raise GitError(f"git {' '.join(args)} failed ({r.returncode}): {out[:400]}")
     return r.returncode, out
@@ -101,7 +103,8 @@ class Repo:
 
     # -- changes ----------------------------------------------------------------------------
     def uncommitted(self, wt) -> List[str]:
-        _, out = git(wt, "status", "--porcelain", "-uall")
+        # raw: the two status columns may start with a space, which strip() would eat
+        _, out = git(wt, "status", "--porcelain", "-uall", raw=True)
         paths = []
         for line in out.splitlines():
             if len(line) > 3:

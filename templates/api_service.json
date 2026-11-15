@@ -1,0 +1,25 @@
+{
+  "project_type": "api_service",
+  "description": "An HTTP API with no UI. The contract is OpenAPI plus ordered checks; the backend is proven on a live server.",
+  "contracts": ["contracts/openapi.json", "contracts/api_checks.json", "contracts/runtime.json"],
+  "agents": [
+    {"id": "architect", "role": "architect",
+     "responsibilities": ["Write contracts/openapi.json", "Write contracts/api_checks.json covering every operation with success and error cases", "Write contracts/runtime.json (services.backend: cwd, install, start, port_env, health, test)"]},
+    {"id": "backend", "role": "backend",
+     "responsibilities": ["Implement every operation in the contract exactly", "Listen on the configured port variable; answer the health endpoint", "Validate input and return the documented error shapes"]},
+    {"id": "qa", "role": "qa", "validators": ["http_api"],
+     "responsibilities": ["Run every API check on the merged result"]}
+  ],
+  "optional_agents": [
+    {"id": "docs", "role": "docs", "when": "the API will be used by other people", "responsibilities": ["Write README.md with run instructions and example requests"]},
+    {"id": "reviewer", "role": "reviewer", "when": "auth, payments or personal data are involved", "responsibilities": ["Review the merged diff for security problems"]}
+  ],
+  "edges": [{"from": "backend", "to": "qa", "kind": "hard"}],
+  "parallel_groups": [],
+  "quality_checklist": [
+    "Every operation has a success check and an error check",
+    "Secured routes reject requests without credentials",
+    "Responses match the documented schemas exactly",
+    "The server starts from a clean checkout with the documented commands"
+  ]
+}

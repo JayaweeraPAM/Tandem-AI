@@ -37,6 +37,15 @@ DEFAULT_SAFETY = {"max_steps": 60, "max_planner_calls": 25, "max_runtime_min": 4
                   "max_consecutive_failures": 4}
 
 
+DEFAULT_ORCHESTRATION = {
+    "engine": "solo",            # solo = Planner + Coder plan loop; team = multi-agent orchestration
+    "local_concurrency": 1,      # model calls at once across ALL local providers (8 GB VRAM: keep 1)
+    "cloud_concurrency": 3,      # model calls at once per cloud provider
+    "token_budget": 400000,      # whole-run token budget (pause and ask when reached)
+    "require_browser": True,     # a UI validator that cannot start a browser counts as failed
+}
+
+
 def default_settings() -> dict:
     return {
         "version": VERSION,
@@ -61,6 +70,8 @@ def default_settings() -> dict:
             "custom": {"label": "Custom", "planning_hint": "",
                        "reactbits": {"min": 0, "max": 10, "max_heavy": 2}},
         },
+        # Multi-agent orchestration (see docs/MULTI_AGENT_DESIGN.md)
+        "orchestration": dict(DEFAULT_ORCHESTRATION),
         "design": {"use_skill": True, "use_reactbits": True, "skill_path": "",
                    "disabled_components": [], "max_heavy": 2},
         "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
@@ -116,7 +127,7 @@ class Settings:
                 d["roles"][role].update(r)
         if isinstance(incoming.get("ollama"), dict):
             d["ollama"].update(incoming["ollama"])
-        for key in ("ui", "safety", "design"):
+        for key in ("ui", "safety", "design", "orchestration"):
             if isinstance(incoming.get(key), dict):
                 d[key].update(incoming[key])
         for name, t in (incoming.get("tiers") or {}).items():
@@ -253,6 +264,17 @@ class Settings:
         b["max_heavy"] = max(0, min(int(b.get("max_heavy", 0)), cap))
         b["min"] = min(int(b.get("min", 0)), int(b.get("max", 0)))
         return b
+
+    def orchestration(self) -> dict:
+        with self._lock:
+            out = dict(DEFAULT_ORCHESTRATION)
+            out.update(self.data.get("orchestration") or {})
+            return out
+
+    def set_orchestration(self, **fields) -> None:
+        with self._lock:
+            self.data.setdefault("orchestration", dict(DEFAULT_ORCHESTRATION)).update(fields)
+            self.save()
 
     def set_ui(self, **fields) -> None:
         with self._lock:

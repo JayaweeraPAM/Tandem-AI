@@ -293,7 +293,8 @@ class MonitorColumn(ctk.CTkFrame):
         body_tag = f"inb{cid}"
         self.collapsed.setdefault(body_tag, True)
         extra = (f"  ·  attempt {ev['attempt']}" if ev.get("attempt", 1) > 1 else "") + \
-                ("  ·  fallback" if ev.get("fallback") else "")
+                ("  ·  fallback" if ev.get("fallback") else "") + \
+                (f"  ·  agent {ev['agent']}" if ev.get("agent") else "")
         hdr_tag = f"inh{cid}"
         self._ins(f"\n ▸ Input  ·  {ev['chars']:,} chars  ·  ~{ev['tokens_est']:,} tok{extra}"
                   f"   {ev.get('provider', '')}/{ev.get('model', '')}\n", "hdr_in", "cat_input", hdr_tag)

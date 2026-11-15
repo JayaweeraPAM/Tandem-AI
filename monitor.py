@@ -119,6 +119,10 @@ class MonitorBus:
             self.emit("state", role, state=state)
 
     # -- steps and hand-offs ------------------------------------------------------------
+    def agent_step(self, role, agent, title):
+        """A step header for one agent in a multi-agent run (does not touch the global step)."""
+        self.emit("step", role, kind="agent", step_id=agent, step=title)
+
     def set_step(self, step_id, title, kind="step"):
         self.step = {"id": str(step_id), "title": str(title), "kind": kind}
         self.emit("step", "", kind=kind)
@@ -130,13 +134,13 @@ class MonitorBus:
         self.emit("escalation", "", frm=frm, to=to, reason=str(reason))
 
     # -- model calls -----------------------------------------------------------------------
-    def start_call(self, role, provider, model, prompt, attempt=1, fallback=False):
+    def start_call(self, role, provider, model, prompt, attempt=1, fallback=False, agent=""):
         with self._lock:
             self._calls += 1
             cid = self._calls
         self.emit("call_start", role, call_id=cid, provider=provider, model=model, prompt=prompt,
                   chars=len(prompt or ""), tokens_est=estimate_tokens(prompt), attempt=attempt,
-                  fallback=bool(fallback))
+                  fallback=bool(fallback), agent=agent)
         self._set_state(role, "thinking")
         return cid
 

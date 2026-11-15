@@ -1,0 +1,107 @@
+{
+  "project_type": "mobile_web",
+  "description": "A mobile-first web app (web UI + HTTP API). Same team as web_app; the phone viewport is the primary target.",
+  "contracts": [
+    "contracts/openapi.json",
+    "contracts/api_checks.json",
+    "contracts/ui_checks.json",
+    "contracts/runtime.json"
+  ],
+  "agents": [
+    {
+      "id": "architect",
+      "role": "architect",
+      "responsibilities": [
+        "Write contracts/openapi.json for every endpoint the features need",
+        "Write contracts/api_checks.json: an ordered happy path plus error cases covering every operation",
+        "Write contracts/ui_checks.json: required data-testid selectors and one end-to-end flow per must-have feature",
+        "Write contracts/runtime.json: how to install, start and health-check the backend; where the frontend lives and how it is served"
+      ]
+    },
+    {
+      "id": "backend",
+      "role": "backend",
+      "responsibilities": [
+        "Implement every operation in contracts/openapi.json exactly",
+        "Listen on the port in the configured environment variable and answer the health endpoint",
+        "Hash passwords; validate input; return the documented error shapes"
+      ]
+    },
+    {
+      "id": "frontend",
+      "role": "frontend",
+      "responsibilities": [
+        "Build the UI for every must-have feature",
+        "Expose every selector in contracts/ui_checks.json exactly as written",
+        "Call only endpoints in contracts/openapi.json, using relative URLs",
+        "Responsive at 390px and 1280px; no console errors"
+      ]
+    },
+    {
+      "id": "qa",
+      "role": "qa",
+      "responsibilities": [
+        "Run the API checks and the UI flows on the merged result",
+        "Report contract mismatches with evidence"
+      ]
+    }
+  ],
+  "optional_agents": [
+    {
+      "id": "reviewer",
+      "role": "reviewer",
+      "when": "the app handles accounts, payments or personal data",
+      "responsibilities": [
+        "Review the merged diff for security and correctness problems"
+      ]
+    },
+    {
+      "id": "docs",
+      "role": "docs",
+      "when": "the user asked for documentation or the project will be shared",
+      "responsibilities": [
+        "Write README.md: what it is, how to run it, how to test it"
+      ]
+    },
+    {
+      "id": "database",
+      "role": "database",
+      "when": "the data model needs migrations or a real database server",
+      "responsibilities": [
+        "Write the schema and seed data under db/"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "backend",
+      "to": "frontend",
+      "kind": "soft",
+      "handoff_artifact": "running API facts: start command, health path, base URL"
+    },
+    {
+      "from": "backend",
+      "to": "qa",
+      "kind": "hard"
+    },
+    {
+      "from": "frontend",
+      "to": "qa",
+      "kind": "hard"
+    }
+  ],
+  "parallel_groups": [
+    [
+      "backend",
+      "frontend"
+    ]
+  ],
+  "quality_checklist": [
+    "Designed for 390px first; nothing scrolls horizontally",
+    "Tap targets are at least 44px",
+    "Every must-have feature has a UI flow that runs against the real backend at the phone viewport",
+    "No console errors",
+    "The frontend calls only endpoints that exist in the contract",
+    "Secured routes reject requests without credentials"
+  ]
+}

@@ -261,6 +261,11 @@ assert not repo.dirty(root)
 (w2 / "stray.txt").write_text("x")
 repo.revert_paths(w2, ["backend/server.py", "stray.txt"])
 assert (w2 / "backend" / "server.py").read_text() == "print('api')\n" and not (w2 / "stray.txt").exists()
+# a modified tracked file (status " M path": leading space) is reported with its full path
+w3 = repo.add_worktree("three")
+(w3 / "backend" / "server.py").write_text("print('changed')\n")
+assert repo.uncommitted(w3) == ["backend/server.py"], repo.uncommitted(w3)
+assert repo.changed_vs_base(w3) == ["backend/server.py"]
 # rollback
 repo.rollback(t1)
 assert (root / "backend" / "server.py").exists() and not (root / "frontend").exists()
