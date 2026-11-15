@@ -43,6 +43,7 @@ import settings  # noqa: E402
 S = settings.get()
 S.set_provider("openai_compat", enabled=True, base_url=f"http://127.0.0.1:{srv.server_port}/v1")
 S.set_role("planner", provider="openai_compat", model="m", retries=3)
+S.set_ui(run_mode="auto")      # even in Auto-run a generic fallback plan is never auto-approved
 S.set_provider("ollama", base_url=f"http://127.0.0.1:{srv.server_port}")   # coder preflight passes
 
 import agent  # noqa: E402

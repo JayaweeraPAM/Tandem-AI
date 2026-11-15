@@ -90,3 +90,21 @@ for bad in ('{"ops":[]}', '{"ops":[{"op":"nope"}]}', "no json"):
     except PlanError:
         pass
 print("plan ops tests passed")
+
+# ── user edits (review mode) ──
+p = mk()
+assert p.move("s3", -1) and [s.id for s in p.steps] == ["s1", "s3", "s2"] and p.edited
+assert p.get("s3").depends_on == ["s2"]                        # now a forward reference
+p.finalize_user_edits()                                         # list order is authoritative
+assert p.get("s3").depends_on == [] and p.next_runnable().id == "s1"
+assert not p.move("s1", -1) and not p.move("s2", 1)            # at the edges: no-op
+assert p.delete("s2") and [s.id for s in p.steps] == ["s1", "s3"]
+assert all("s2" not in s.depends_on for s in p.steps)           # deleted ids are scrubbed
+st = p.add_blank(after="s1")
+st.title, st.instruction = "  Extra  ", ""
+p.steps.append(__import__("plan").Step("zz", "", ""))          # a blank step the user never filled in
+p.finalize_user_edits()
+assert [s.title for s in p.steps] == ["One", "Extra", "Three"]
+assert p.get(st.id).instruction == "Extra"                      # empty instruction defaults to title
+assert len({s.id for s in p.steps}) == 3
+print("plan edit tests passed")

@@ -70,7 +70,8 @@ def check():
         tx = [str(w.cget("text")) for w in walk(m[0]) if isinstance(w, ctk.CTkLabel)]
         res["headline"] = "Planner chose 14 steps · high complexity" in tx
         res["reasoning"] = any("Big refactor" in t for t in tx)
-        res["steps_shown"] = sum(1 for t in tx if t.startswith("Step ")) == 14
+        res["steps_shown"] = sum(1 for w in walk(m[0]) if isinstance(w, ctk.CTkEntry)
+                                 and w.get().startswith("Step ")) == 14
         res["no_up_to"] = not any("Up to" in t for t in tx)
     a.destroy()
 

@@ -73,6 +73,7 @@ class Plan:
         self.summary = ""             # set by the Planner's final `done`
         self.finished = False
         self.generic = False          # True for the built-in fallback plan
+        self.edited = False           # True once the user changed it in review
         self._n = 0
         used = {s.id for s in steps}
         for s in steps:
@@ -170,6 +171,47 @@ class Plan:
             fail = f"  [attempts: {s.attempts}]" if s.attempts and s.status != DONE else ""
             out.append(f"[{s.status}] {s.id} {s.title[:width]}{dep}{fail}")
         return "\n".join(out)
+
+    # -- user edits (review mode) ------------------------------------------
+    def move(self, sid: str, delta: int) -> bool:
+        i = self.index_of(sid)
+        j = i + delta
+        if i < 0 or not 0 <= j < len(self.steps):
+            return False
+        self.steps[i], self.steps[j] = self.steps[j], self.steps[i]
+        self.edited = True
+        return True
+
+    def delete(self, sid: str) -> bool:
+        i = self.index_of(sid)
+        if i < 0:
+            return False
+        del self.steps[i]
+        for s in self.steps:
+            s.depends_on = [d for d in s.depends_on if d != str(sid)]
+        self.edited = True
+        return True
+
+    def add_blank(self, after: Optional[str] = None) -> Step:
+        st = Step(self._new_id(), "New step", "")
+        at = self.index_of(after) + 1 if after and self.get(after) else len(self.steps)
+        self.steps.insert(at, st)
+        self.edited = True
+        return st
+
+    def finalize_user_edits(self) -> None:
+        """Tidy a hand-edited plan: drop blank steps, default empty instructions to the
+        title, and make the list order authoritative (a dependency on a step that is
+        now later in the list, or gone, is removed so the step can actually run)."""
+        self.steps = [s for s in self.steps if s.title.strip() or s.instruction.strip()]
+        for s in self.steps:
+            s.title = s.title.strip() or s.instruction.strip()[:60]
+            s.instruction = s.instruction.strip() or s.title
+            s.acceptance_check = s.acceptance_check.strip()
+        before = set()
+        for s in self.steps:
+            s.depends_on = [d for d in s.depends_on if d in before]
+            before.add(s.id)
 
     # -- operations -------------------------------------------------------
     def _new_id(self) -> str:

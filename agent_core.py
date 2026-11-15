@@ -616,7 +616,7 @@ def _planner_json(ui_delegate, prompt: str, parse):
 
 
 def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
-                  model: str = "", max_steps: int = 0):
+                  model: str = ""):
     """Planning phase. The Planner decides how many steps the goal needs.
 
     Returns (Plan, brief). Raises PlannerFailed; never substitutes a default plan.
@@ -1143,7 +1143,7 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
 #  THREAD ENTRY POINTS
 # ══════════════════════════════════════════════════════════════════════════════
 
-def start_planning_thread(ui_delegate, goal: str, max_steps: int, goal_type: str,
+def start_planning_thread(ui_delegate, goal: str, goal_type: str,
                           context_hints: str):
     """Brainstorm on a worker thread, then hand the plan back for approval."""
     # Tk access must happen on the main thread, so resolve the role here.
@@ -1153,25 +1153,24 @@ def start_planning_thread(ui_delegate, goal: str, max_steps: int, goal_type: str
         brief = {}
         try:
             plan, brief = generate_plan(ui_delegate, goal, goal_type, context_hints,
-                                        model, max_steps)
+                                        model)
         except PlannerFailed as e:
-            ui_delegate.show_planner_failure(e.data, e.reason, goal, max_steps,
+            ui_delegate.show_planner_failure(e.data, e.reason, goal,
                                              goal_type, context_hints)
             return
         except Exception as e:
             ui_delegate.show_planner_failure({}, f"Unexpected Planner error: {e}", goal,
-                                             max_steps, goal_type, context_hints)
+                                             goal_type, context_hints)
             return
         ui_delegate.plan_brief = brief
-        ui_delegate.show_plan(plan, goal, max_steps, goal_type, context_hints, brief)
+        ui_delegate.show_plan(plan, goal, goal_type, context_hints, brief)
 
     threading.Thread(target=task, daemon=True).start()
 
 
-def start_agent_thread(ui_delegate, goal: str, max_steps: int, goal_type: str,
+def start_agent_thread(ui_delegate, goal: str, goal_type: str,
                        plan=None, context_hints: str = ""):
-    """Run the approved Plan on a worker thread. (`max_steps` is unused; kept so the
-    UI call sites stay stable until they are cleaned up.)"""
+    """Run the approved Plan on a worker thread."""
     # Tk access must happen on the main thread, so resolve both roles here.
     coding_model = ui_delegate.get_coding_model()
     brainstorming_model = ui_delegate.get_brainstorming_model()

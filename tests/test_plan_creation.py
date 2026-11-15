@@ -68,7 +68,7 @@ class UI:
 replies[:] = ["<think>hmm</think>\n```json\n" + json.dumps(GOOD) + "\n```"]
 S.set_ui(tier="premium")
 ui = UI()
-plan, brief = agent_core.generate_plan(ui, "build a site", "Web Design", "plain HTML", "m", 0)
+plan, brief = agent_core.generate_plan(ui, "build a site", "Web Design", "plain HTML", "m")
 assert plan.live_count() == 3 and plan.complexity == "medium" and brief["analysis"]
 p = prompts[-1]
 assert "15-40 steps" in p and "NOT a limit" in p                    # tier hint, as a hint
@@ -81,21 +81,21 @@ assert ui.planner_calls == 1
 # custom tier: no hint line
 S.set_ui(tier="custom")
 replies[:] = [json.dumps(GOOD)]
-agent_core.generate_plan(UI(), "x", "Write code", "", "m", 0)
+agent_core.generate_plan(UI(), "x", "Write code", "", "m")
 assert "SIZE HINT" not in prompts[-1]
 
 # 2. malformed once -> exactly one retry that quotes the error, then success
 replies[:] = ["not json at all", json.dumps(GOOD)]
 n = len(prompts)
 ui = UI()
-plan, _ = agent_core.generate_plan(ui, "x", "Write code", "", "m", 0)
+plan, _ = agent_core.generate_plan(ui, "x", "Write code", "", "m")
 assert len(prompts) == n + 2 and ui.planner_calls == 2
 assert "previous reply was rejected" in prompts[-1] and "no JSON object" in prompts[-1]
 
 # 3. malformed twice -> PlannerFailed (no silent default plan)
 replies[:] = ["nope", '{"complexity":"huge","reasoning":"r","steps":[]}']
 try:
-    agent_core.generate_plan(UI(), "x", "Write code", "", "m", 0)
+    agent_core.generate_plan(UI(), "x", "Write code", "", "m")
     raise SystemExit("expected PlannerFailed")
 except agent_core.PlannerFailed as e:
     assert "not a valid plan" in e.reason, e.reason
