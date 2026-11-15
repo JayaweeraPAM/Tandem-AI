@@ -1269,8 +1269,56 @@ class AgentGUI(ctk.CTk):
             self.log_terminal(f"🛈 Context hints: {context_hints}")
         self.log_terminal(f"🧠 Brainstorming model : {self.get_brainstorming_model()}")
         self.log_terminal(f"⌨  Coding model       : {self.get_coding_model()}")
+        # Preflight: never start a run on a provider that is already known to fail.
+        self.log_terminal("Preflight: checking Planner and Coder providers...")
+        self._log_ai_status_impl("Preflight", "checking Planner and Coder providers")
+
+        def preflight():
+            results, seen = [], {}
+            for role in ("planner", "coder"):
+                r = llm.resolve_role(role)
+                key = (r["provider"], r["model"], r.get("fallback_provider"),
+                       r.get("fallback_model"))
+                res = dict(seen[key], role=role) if key in seen else llm.preflight(role)
+                seen[key] = res
+                results.append(res)
+            self._ui_call(self._after_preflight, results, goal, max_steps, goal_type,
+                          context_hints)
+        threading.Thread(target=preflight, daemon=True).start()
+
+    def _after_preflight(self, results, goal, max_steps, goal_type, context_hints):
+        bad = [r for r in results if not r["ok"]]
+        for r in results:
+            if r["ok"] and r["used_fallback"]:
+                self.log_terminal(f"Preflight: {r['role']} - {r['reason']}", tag="error")
+        if bad:
+            lines = []
+            for r in bad:
+                lines += [f"{r['role'].title()} : {r['provider']} / {r['model'] or '(none)'}",
+                          f"  {r['reason']}", ""]
+            lines.append("Fix it in Settings (gear icon): check the key, test the connection, "
+                         "pick another provider/model, or enable a fallback.")
+            self._timeline_phase_steps += 1
+            self.ai_feed.add_step(self._timeline_phase_steps, 0, "error",
+                                  target="Run blocked: provider check failed",
+                                  timestamp=self._clock(),
+                                  payload=_redact.redact("\n".join(lines)),
+                                  payload_label="Detail", prose=False, role="planner")
+            summary = "; ".join(f"{r['role'].title()}: {r['reason']}" for r in bad)
+            self.ai_feed.set_result(False, _redact.redact(f"Run blocked - {summary}"))
+            self._log_ai_status_impl("Blocked", _redact.redact(summary))
+            self.log_terminal(_redact.redact(f"Run blocked - {summary}"), tag="error")
+            self.role_panel.refresh()
+            self.set_running(False)
+            return
+        self.log_terminal("Preflight OK.")
+        self.role_panel.refresh()
+        self._begin_planning(goal, max_steps, goal_type, context_hints)
+
+    def _begin_planning(self, goal, max_steps, goal_type, context_hints):
         # Brainstorming phase: analyse and plan on a worker thread; show_plan()
         # marshals the result back to the UI for the existing approval step.
+        self._log_ai_status_impl("Planning", "brainstorming model analysing the task")
         self._log_ai_role_step_impl(
             "analyze", "Analyze task",
             f"Model · {self.get_brainstorming_model()}\n"

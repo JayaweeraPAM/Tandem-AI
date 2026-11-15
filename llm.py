@@ -187,3 +187,62 @@ def _hint(e: ProviderError) -> str:
             "connection": "Is the server running and the base URL correct? Test it in Settings.",
             "bad_request": "Check the model name for this provider (Fetch models in Settings)."
             }.get(e.kind, "See the message above.")
+
+
+# ── Preflight ─────────────────────────────────────────────────────────────
+import re as _re  # noqa: E402
+
+
+def _check_target(pid: str, model: str) -> tuple:
+    """(ok, reason). Local providers: reachable and (for Ollama) model installed.
+    Cloud providers: a real 1-token call, which also catches 402/401/bad model."""
+    cfg = configs().get(pid)
+    if cfg is None:
+        return False, f"unknown provider '{pid}'"
+    if not cfg.enabled:
+        return False, f"{cfg.name} is disabled in Settings"
+    if not model:
+        return False, "no model selected"
+    if cfg.needs_key and not secrets_store.has_key(pid):
+        return False, f"no API key saved for {cfg.name}"
+    prov = get_provider(pid)
+    try:
+        if cfg.local:
+            models = prov.list_models(timeout=6)
+            if cfg.kind == "ollama" and models:
+                names = set(models) | {m.removesuffix(":latest") for m in models}
+                if model not in names and model.removesuffix(":latest") not in names:
+                    return False, f"model '{model}' is not installed in Ollama (ollama pull {model})"
+        else:
+            prov.chat(model, [{"role": "user", "content": "hi"}],
+                      ChatOptions(max_tokens=1, timeout=20))
+    except ProviderError as e:
+        # Some models reject max_tokens=1 style limits; that is not a dead provider.
+        if e.kind == "bad_request" and _re.search(r"max_(completion_)?tokens", e.message or ""):
+            return True, ""
+        code = f"HTTP {e.status} " if e.status else ""
+        with _lock:
+            status[pid] = ("fail", 0, redact.redact(e.message))
+        return False, redact.redact(f"{code}{e.kind}: {e.message}")
+    with _lock:
+        status[pid] = ("ok", status.get(pid, ("", 0, ""))[1], "preflight ok")
+    return True, ""
+
+
+def preflight(role: str) -> dict:
+    """Quick go/no-go for one role. Blocking: call from a worker thread.
+    A role with a working fallback passes with `used_fallback` set."""
+    r = resolve_role(role)
+    pid, model = r["provider"], r["model"]
+    ok, reason = _check_target(pid, model)
+    out = {"role": role, "provider": pid, "model": model, "ok": ok, "reason": reason,
+           "used_fallback": False}
+    if not ok and r.get("fallback_provider") and r.get("fallback_model"):
+        fok, freason = _check_target(r["fallback_provider"], r["fallback_model"])
+        if fok:
+            out.update(ok=True, used_fallback=True,
+                       reason=f"primary failed ({reason}); fallback "
+                              f"{r['fallback_provider']}/{r['fallback_model']} is ready")
+        else:
+            out["reason"] = f"{reason}; fallback also failed ({freason})"
+    return out
