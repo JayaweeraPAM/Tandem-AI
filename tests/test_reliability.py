@@ -31,6 +31,8 @@ class H(BaseHTTPRequestHandler):
             code, body = 429, {"error": {"message": "slow down"}}
         elif model == "down":
             code, body = 503, {"error": {"message": "unavailable"}}
+        elif model == "nocredit":
+            code, body = 402, {"error": {"message": "Insufficient credits"}}
         elif model == "badkey":
             code, body = 401, {"error": {"message": "invalid key sk-abcdefghijkl"}}
         else:
@@ -79,6 +81,23 @@ try:
     r = llm.call_role("planner", "x")
     assert hits["badkey"] == 1 and r["error_card"]["kind"] == "auth"
     assert "sk-abcdefghijkl" not in json.dumps(r), r
+
+    # 6. HTTP 402 is never retried; with a fallback it switches immediately and logs which
+    S.set_role("planner", provider="openrouter", model="nocredit", retries=5,
+               fallback_provider="groq", fallback_model="ok")
+    hits["nocredit"] = 0
+    notes.clear()
+    r = llm.call_role("planner", "x", notify=notes.append)
+    assert hits["nocredit"] == 1, hits               # no backoff loop
+    assert r["response"] == "fine" and r["provider"] == "groq" and r.get("used_fallback"), r
+    assert any("HTTP 402" in n and "groq/ok" in n for n in notes), notes
+    # ... and without a fallback the card says payment/402
+    S.set_role("planner", fallback_provider="", fallback_model="")
+    hits["nocredit"] = 0
+    r = llm.call_role("planner", "x")
+    c = r["error_card"]
+    assert hits["nocredit"] == 1 and c["kind"] == "payment" and c["status"] == 402, (hits, c)
+    assert "billing required" in c["hint"], c
 
     # 5. VRAM heuristic
     import vram

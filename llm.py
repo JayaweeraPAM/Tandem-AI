@@ -150,7 +150,9 @@ def call_role(role: str, prompt: str, notify=None, stop=None) -> dict:
         except ProviderError as e:
             errors.append((pid, model, e))
             if notify and kind == "primary" and len(targets) > 1:
-                notify(f"{label} failed ({e.kind}) - switching to fallback provider")
+                code = f", HTTP {e.status}" if e.status else ""
+                notify(f"{label} failed ({e.kind}{code}) - switching to fallback "
+                       f"{targets[1][0]}/{targets[1][1]}")
             if stop and stop():
                 break
             continue
@@ -160,6 +162,8 @@ def call_role(role: str, prompt: str, notify=None, stop=None) -> dict:
                "provider": pid, "model": model, "latency_ms": res.latency_ms}
         if kind == "fallback":
             out["used_fallback"] = True
+            if notify:
+                notify(f"{role}: answered by fallback {pid}/{model}")
         return out
     pid, model, e = errors[-1]
     card = {"role": role, "provider": pid, "model": model, "kind": e.kind,
@@ -174,7 +178,9 @@ def _hint(e: ProviderError) -> str:
     if e.status == 402:
         return ("402 = usage limit or billing required; pick another provider in "
                 "Settings or enable a fallback.")
-    return {"auth": "Check the API key in Settings (gear icon) and test the connection.",
+    return {"payment": "Usage limit or billing required: pick another provider in Settings "
+                       "or enable a fallback.",
+            "auth": "Check the API key in Settings (gear icon) and test the connection.",
             "rate_limit": "Rate limited - wait a bit, lower the request rate, or set a fallback provider.",
             "server": "The provider is having problems - retry later or set a fallback provider.",
             "timeout": "Increase the role's timeout in Advanced, or use a smaller/faster model.",

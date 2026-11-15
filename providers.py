@@ -24,7 +24,9 @@ import requests
 
 
 class ProviderError(Exception):
-    """kind: auth | rate_limit | server | timeout | connection | bad_request | unknown"""
+    """kind: auth | payment | rate_limit | server | timeout | connection | bad_request | unknown
+
+    `payment` (HTTP 402: usage limit / billing required) is never retryable."""
 
     def __init__(self, kind: str, message: str, status: Optional[int] = None,
                  provider: str = ""):
@@ -165,7 +167,8 @@ class LLMProvider:
             detail = r.text
         detail = str(detail)[:300]
         s = r.status_code
-        kind = ("auth" if s in (401, 403) else "rate_limit" if s == 429
+        kind = ("auth" if s in (401, 403) else "payment" if s == 402
+                else "rate_limit" if s == 429
                 else "server" if s >= 500 else "bad_request" if s in (400, 404, 422)
                 else "unknown")
         err = self._err(kind, detail or f"HTTP {s}", s)
