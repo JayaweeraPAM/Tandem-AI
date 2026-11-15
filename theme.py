@@ -10,12 +10,13 @@ UI reads as deliberate rather than washed out.
 import tkinter.font as tkfont
 
 # ── Surfaces ──────────────────────────────────────────────────────────────
-BG_APP    = "#0B0B0F"   # window ground
-BG_ELEV   = "#141418"   # card
-BG_ELEV_2 = "#1B1B21"   # inset panel inside a card (code, output)
-BG_HOVER  = "#22222A"
-BORDER    = "#28282F"   # hairline
-BORDER_HI = "#35353E"
+BG_APP    = "#0C0D11"   # window ground (deep charcoal)
+BG_SIDE   = "#0F1014"   # sidebar and header
+BG_ELEV   = "#14161B"   # card
+BG_ELEV_2 = "#1B1D24"   # inset panel inside a card (code, output)
+BG_HOVER  = "#242730"
+BORDER    = "#262932"   # hairline
+BORDER_HI = "#363A46"
 BORDER_ERR = "#4A2C30"  # failed card edge: readable, not an alarm
 
 # ── Text ──────────────────────────────────────────────────────────────────
@@ -32,6 +33,13 @@ PURPLE = "#BF5AF2"
 TEAL   = "#40C8E0"
 YELLOW = "#FFD60A"
 PINK   = "#FF375F"
+
+# ── Agents: one colour each, used everywhere that agent appears ───────────
+PLANNER  = "#4C8DFF"    # blue
+CODER    = "#A78BFA"    # purple
+REVIEWER = "#34D399"    # green
+AGENT_COLOR = {"planner": PLANNER, "coder": CODER, "reviewer": REVIEWER}
+AGENT_LABEL = {"planner": "Planner", "coder": "Coder", "reviewer": "Reviewer"}
 
 # Per-tool accent + glyph, so a step's type is readable at a glance.
 TOOL_STYLE = {
@@ -55,9 +63,12 @@ ROLE_BRAINSTORMING = "brainstorming"
 ROLE_CODING = "coding"
 
 ROLE_STYLE = {
-    ROLE_BRAINSTORMING: (YELLOW, "BRAINSTORMING"),
-    ROLE_CODING:        (TEAL,   "CODING"),
-    "approval":         (GREEN,  "PLAN APPROVAL"),
+    ROLE_BRAINSTORMING: (PLANNER,  "PLANNER"),
+    ROLE_CODING:        (CODER,    "CODER"),
+    "planner":          (PLANNER,  "PLANNER"),
+    "coder":            (CODER,    "CODER"),
+    "reviewer":         (REVIEWER, "REVIEWER"),
+    "approval":         (GREEN,    "PLAN APPROVAL"),
 }
 
 # ── Geometry ──────────────────────────────────────────────────────────────

@@ -30,6 +30,7 @@ import llm
 import settings as _settings
 from role_panel import RolePanel
 from plan_panel import PlanSection
+from ui_kit import Badge
 from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
                         fallback_plan)
 from ai_output import StepFeed
@@ -59,6 +60,7 @@ def new_build_workspace() -> Path:
     path.mkdir(parents=True)
     return path
 
+SIDEBAR_W = 300                # left sidebar width
 RIGHT_PANEL_W = 340            # fixed width of the plan / run-settings column
 NARROW_BELOW = 1200            # below this window width the column becomes a drawer
 
@@ -128,40 +130,93 @@ class AgentGUI(ctk.CTk):
     #  LAYOUT
     # ══════════════════════════════════════════════════════════════════════
     def _build_layout(self):
-        self.grid_columnconfigure(0, weight=0, minsize=280)   # sidebar
-        self.grid_columnconfigure(1, weight=1)                # centre tabs
-        self.grid_rowconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=0)                   # footer
+        self.configure(fg_color=T.BG_APP)
+        self.grid_columnconfigure(0, weight=0, minsize=SIDEBAR_W)   # sidebar
+        self.grid_columnconfigure(1, weight=1)                      # centre tabs
+        self.grid_rowconfigure(0, weight=0)                         # header
+        self.grid_rowconfigure(1, weight=1)                         # work area
+        self.grid_rowconfigure(2, weight=0)                         # footer
 
+        self._build_header()
         self._build_sidebar()
         self._build_center_panel()
         self.center_tabs.set("AI Agent Mode")      # default page on launch
         self._build_footer()
 
+    # ── Header bar ─────────────────────────────────────────────────────────
+    def _build_header(self):
+        wrap = ctk.CTkFrame(self, fg_color=T.BG_SIDE, corner_radius=0)
+        wrap.grid(row=0, column=0, columnspan=2, sticky="ew")
+        wrap.grid_columnconfigure(0, weight=1)
+        hdr = ctk.CTkFrame(wrap, fg_color="transparent", height=52)
+        hdr.grid(row=0, column=0, sticky="ew", padx=16)
+        hdr.grid_propagate(False)
+        hdr.grid_columnconfigure(1, weight=1)
+        ctk.CTkFrame(wrap, height=1, fg_color=T.BORDER, corner_radius=0).grid(row=1, column=0, sticky="ew")
+
+        logo = ctk.CTkFrame(hdr, fg_color="transparent")
+        logo.grid(row=0, column=0, sticky="w", pady=10)
+        ctk.CTkLabel(logo, text="\u2b22", text_color=T.BLUE,
+                     font=ctk.CTkFont(size=22)).pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(logo, text="TANDEM AI", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=16, weight="bold")).pack(side="left")
+
+        right = ctk.CTkFrame(hdr, fg_color="transparent")
+        right.grid(row=0, column=2, sticky="e")
+        self.hdr_state = Badge(right, "Idle", T.TEXT_TERT, dot=True)
+        self.hdr_state.pack(side="left", padx=4)
+        self.hdr_agents = Badge(right, "3 Agents Online", T.GREEN, dot=True)
+        self.hdr_agents.pack(side="left", padx=4)
+        self.hdr_workspace = Badge(right, "Workspace", T.BLUE)
+        self.hdr_workspace.configure(cursor="hand2")
+        self.hdr_workspace.bind("<Button-1>", lambda e: self.browse_workspace_folder())
+        self.hdr_workspace.pack(side="left", padx=4)
+        ctk.CTkButton(right, text="\u2699", width=34, height=30, corner_radius=8,
+                      fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
+                      font=ctk.CTkFont(size=16), command=self.open_settings).pack(side="left", padx=(8, 0))
+        self._refresh_header()
+
+    def agents_online(self):
+        """Roles whose provider is enabled and not known to be failing."""
+        cfgs = llm.configs()
+        n = 0
+        for role in _settings.ROLES:
+            pid = llm.resolve_role(role)["provider"]
+            c = cfgs.get(pid)
+            if c and c.enabled and llm.status.get(pid, ("ok",))[0] != "fail":
+                n += 1
+        return n
+
+    def _refresh_header(self):
+        try:
+            n = self.agents_online()
+            self.hdr_agents.set(f"{n} Agent{'s' if n != 1 else ''} Online",
+                                T.GREEN if n == len(_settings.ROLES) else (T.ORANGE if n else T.RED))
+            self.hdr_workspace.set("Workspace \u00b7 " + os.path.basename(self.current_workspace_path), T.BLUE)
+        except Exception:
+            pass
+
+    _STATUS_TO_STATE = {"Running": "running", "Planning": "running", "Preflight": "running",
+                        "Awaiting approval": "awaiting", "Complete": "completed", "Failed": "failed",
+                        "Stopped": "cancelled", "Blocked": "failed", "Not started": "idle",
+                        "Idle": "idle"}
+
     # ── Sidebar ───────────────────────────────────────────────────────────
     def _build_sidebar(self):
         # Outer fixed-width container
-        sb_outer = ctk.CTkFrame(self, width=280, corner_radius=0, fg_color="#111116")
-        sb_outer.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        sb_outer = ctk.CTkFrame(self, width=SIDEBAR_W, corner_radius=0, fg_color=T.BG_SIDE)
+        sb_outer.grid(row=1, column=0, rowspan=2, sticky="nsew")
         sb_outer.grid_propagate(False)
         sb_outer.grid_rowconfigure(0, weight=1)
         sb_outer.grid_columnconfigure(0, weight=1)
 
         # Inner scrollable frame so nothing gets clipped
-        sb = ctk.CTkScrollableFrame(sb_outer, fg_color="#111116", scrollbar_button_color="#222230",
+        sb = ctk.CTkScrollableFrame(sb_outer, fg_color=T.BG_SIDE, scrollbar_button_color="#222230",
                                      scrollbar_button_hover_color="#333340")
         sb.grid(row=0, column=0, sticky="nsew")
         self.sidebar = sb
 
         # ── Branding ─────────────────────────────────────────────────────
-        brand = ctk.CTkFrame(sb, fg_color="transparent")
-        brand.pack(fill="x", padx=14, pady=(14, 2))
-        ctk.CTkLabel(brand, text="TANDEM AI",
-                     font=ctk.CTkFont(size=17, weight="bold"),
-                     text_color="#3498db").pack(side="left")
-        ctk.CTkButton(brand, text="⚙", width=30, height=28, fg_color="#1f2937",
-                      hover_color="#374151", font=ctk.CTkFont(size=16),
-                      command=self.open_settings).pack(side="right")
         
         # ── Model configuration ──────────────────────────────────────────
         # Two independent roles: one model does the thinking, one does the work.
@@ -358,14 +413,19 @@ class AgentGUI(ctk.CTk):
 
     # ── Centre tabbed panel ───────────────────────────────────────────────
     def _build_center_panel(self):
-        center = ctk.CTkTabview(self, fg_color="#0d1117",
-                                segmented_button_fg_color="#161b22",
-                                segmented_button_selected_color="#1f6feb",
-                                segmented_button_selected_hover_color="#388bfd",
-                                segmented_button_unselected_color="#21262d",
-                                segmented_button_unselected_hover_color="#30363d",
-                                corner_radius=12)
-        center.grid(row=0, column=1, sticky="nsew", padx=(8, 12), pady=(8, 4))
+        center = ctk.CTkTabview(self, fg_color=T.BG_APP,
+                                segmented_button_fg_color=T.BG_ELEV,
+                                segmented_button_selected_color=T.BLUE,
+                                segmented_button_selected_hover_color="#3B9BFF",
+                                segmented_button_unselected_color=T.BG_ELEV,
+                                segmented_button_unselected_hover_color=T.BG_HOVER,
+                                text_color=T.TEXT, corner_radius=12)
+        try:   # bigger, bolder tab buttons so navigation reads at a glance
+            center._segmented_button.configure(height=34, font=ctk.CTkFont(
+                family=T.ui_family(), size=12, weight="bold"))
+        except Exception:
+            pass
+        center.grid(row=1, column=1, sticky="nsew", padx=(8, 12), pady=(8, 4))
         center.add("AI Agent Mode")      # default page
         center.add("Terminal")
         center.add("Editor")
@@ -796,7 +856,7 @@ class AgentGUI(ctk.CTk):
     # ── Footer ────────────────────────────────────────────────────────────
     def _build_footer(self):
         footer = ctk.CTkFrame(self, fg_color="#161b22", height=30, corner_radius=0)
-        footer.grid(row=1, column=1, sticky="ew")
+        footer.grid(row=2, column=1, sticky="ew")
         footer.grid_columnconfigure(1, weight=1)
 
         self.session_timer_lbl = ctk.CTkLabel(footer, text="⏱ 00:00:00",
@@ -1005,6 +1065,7 @@ class AgentGUI(ctk.CTk):
             meta = " ".join(x for x in (progress, ("\u00b7 " + title) if title else "", extra) if x)
         self.ai_status_lbl.configure(text=status,
                                      text_color=colours.get(status, T.TEXT_SEC))
+        self.hdr_state.set_state(self._STATUS_TO_STATE.get(status, "idle"))
         self.ai_meta_lbl.configure(text=meta)
 
     def _log_tool_call_impl(self, tool: str, detail: str):
@@ -1168,6 +1229,7 @@ class AgentGUI(ctk.CTk):
             self._draw_power_sparkline()
         except Exception:
             pass
+        self._refresh_header()
         self.after(1500, self.update_hardware_telemetry)
 
     def _draw_power_sparkline(self):
