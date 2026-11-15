@@ -30,7 +30,7 @@ import llm
 import settings as _settings
 from role_panel import RolePanel
 from agent_core import (start_agent_thread, start_planning_thread, brief_summary,
-                        _fallback_plan)
+                        fallback_plan)
 from ai_output import StepFeed
 import design_intel
 from tools import parse_tool_call
@@ -1297,30 +1297,35 @@ class AgentGUI(ctk.CTk):
         else:
             self.goal_input.focus_set()
 
-    def show_plan(self, plan: List[str], goal: str, max_steps: int, goal_type: str,
+    def show_plan(self, plan, goal: str, max_steps: int, goal_type: str,
                   context_hints: str = "", brief: dict = None):
         self._ui_call(self._show_plan_modal, plan, goal, max_steps, goal_type,
                       context_hints, brief)
 
-    def _show_plan_modal(self, plan: List[str], goal: str, max_steps: int, goal_type: str,
+    @staticmethod
+    def plan_headline(plan) -> str:
+        n = plan.live_count()
+        return f"Planner chose {n} step{'s' if n != 1 else ''} \u00b7 {plan.complexity} complexity"
+
+    def _show_plan_modal(self, plan, goal: str, max_steps: int, goal_type: str,
                          context_hints: str = "", brief: dict = None, generic: bool = False):
-        brief = brief or {}
+        generic = generic or getattr(plan, "generic", False)
+        headline = self.plan_headline(plan)
         if generic:
-            self.ai_feed.set_result(False, f"GENERIC built-in plan · {len(plan)} steps "
-                                           "(Planner unavailable)")
+            self.ai_feed.set_result(False, f"GENERIC built-in plan \u00b7 {plan.live_count()} "
+                                           "steps (Planner unavailable)")
         else:
-            self.ai_feed.set_result(True, f"Plan ready · {len(plan)} steps")
+            self.ai_feed.set_result(True, headline)
+        titles = "\n".join(f"{i}. {s.title}" for i, s in enumerate(plan.steps, 1))
         self._log_ai_role_step_impl(
-            "plan", "Generate implementation plan",
-            brief_summary(brief) or "\n".join(plan),
-            role=T.ROLE_BRAINSTORMING)
+            "plan", headline, f"{plan.reasoning}\n\n{titles}", role=T.ROLE_BRAINSTORMING)
         self.ai_feed.set_result(True, "Awaiting approval")
         modal = ctk.CTkToplevel(self)
         modal.title("Execution Plan")
         modal.configure(fg_color=T.BG_APP)
         modal.transient(self)
         modal.resizable(False, False)
-        self._centre_on_parent(modal, 600, 560)
+        self._centre_on_parent(modal, 640, 660)
         modal.grid_columnconfigure(0, weight=1)
         modal.grid_rowconfigure(2, weight=1)
 
@@ -1338,18 +1343,28 @@ class AgentGUI(ctk.CTk):
                      fg_color=T.BG_ELEV_2, text_color=accent,
                      font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")
                      ).grid(row=0, column=1, sticky="e")
-
+        # What the Planner decided, before the steps themselves.
+        cx = {"low": T.GREEN, "medium": T.YELLOW, "high": T.ORANGE}.get(plan.complexity, T.TEXT_SEC)
+        ctk.CTkLabel(head, text=headline, anchor="w", text_color=cx,
+                     font=ctk.CTkFont(family=T.ui_family(), size=13, weight="bold")
+                     ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        if plan.reasoning:
+            ctk.CTkLabel(head, text=plan.reasoning, anchor="w", justify="left",
+                         wraplength=580, text_color=T.TEXT_SEC,
+                         font=ctk.CTkFont(family=T.ui_family(), size=12)
+                         ).grid(row=2, column=0, columnspan=2, sticky="ew", pady=(2, 0))
         if generic:
             ctk.CTkLabel(head, text="\u26a0 GENERIC plan - the Planner failed, so this is NOT "
-                                     "tailored to your goal. Review it carefully before approving.",
-                         anchor="w", justify="left", wraplength=540, text_color=T.ORANGE,
+                                    "tailored to your goal. Review it carefully before approving.",
+                         anchor="w", justify="left", wraplength=580, text_color=T.ORANGE,
                          font=ctk.CTkFont(size=12, weight="bold")
-                         ).grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        goal_text = goal if len(goal) <= 240 else goal[:240] + "…"
+                         ).grid(row=3, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+
+        goal_text = goal if len(goal) <= 240 else goal[:240] + "\u2026"
         ctk.CTkLabel(modal, text=goal_text, anchor="w", justify="left",
-                     wraplength=540, text_color=T.TEXT_SEC,
-                     font=ctk.CTkFont(family=T.ui_family(), size=12)
-                     ).grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 14))
+                     wraplength=580, text_color=T.TEXT_TERT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=11)
+                     ).grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 10))
 
         # ── the steps ─────────────────────────────────────────────────────
         body = ctk.CTkScrollableFrame(modal, fg_color=T.BG_ELEV, corner_radius=T.R_CARD,
@@ -1357,46 +1372,7 @@ class AgentGUI(ctk.CTk):
                                       scrollbar_button_hover_color=T.TEXT_TERT)
         body.grid(row=2, column=0, sticky="nsew", padx=24)
         body.grid_columnconfigure(1, weight=1)
-
-        for i, line in enumerate(plan):
-            # Steps arrive pre-numbered; split so the number can be styled.
-            text = line.strip()
-            num, sep, rest = text.partition(".")
-            if num.strip().isdigit() and sep:
-                label, text = num.strip(), rest.strip()
-            else:
-                label = str(i + 1)
-
-            ctk.CTkLabel(body, text=label.zfill(2), width=28, height=24,
-                         corner_radius=T.R_PILL, fg_color=T.BG_ELEV_2,
-                         text_color=T.TEXT_SEC,
-                         font=ctk.CTkFont(family=T.mono_family(), size=11, weight="bold")
-                         ).grid(row=i, column=0, sticky="nw", padx=(14, 12), pady=7)
-            ctk.CTkLabel(body, text=text, anchor="w", justify="left", wraplength=430,
-                         text_color=T.TEXT,
-                         font=ctk.CTkFont(family=T.ui_family(), size=12)
-                         ).grid(row=i, column=1, sticky="ew", padx=(0, 14), pady=7)
-
-        # ── the rest of the brainstorming brief ───────────────────────────
-        row = len(plan)
-        for key, heading in (("analysis", "Analysis"), ("files", "Files"),
-                             ("constraints", "Constraints"),
-                             ("acceptance", "Acceptance criteria")):
-            section = (brief.get(key) or "").strip()
-            if not section:
-                continue
-            ctk.CTkLabel(body, text=heading.upper(), anchor="w",
-                         text_color=T.TEXT_TERT,
-                         font=ctk.CTkFont(family=T.ui_family(), size=9, weight="bold")
-                         ).grid(row=row, column=0, columnspan=2, sticky="ew",
-                                padx=14, pady=(12, 2))
-            row += 1
-            ctk.CTkLabel(body, text=section, anchor="w", justify="left",
-                         wraplength=500, text_color=T.TEXT_SEC,
-                         font=ctk.CTkFont(family=T.ui_family(), size=12)
-                         ).grid(row=row, column=0, columnspan=2, sticky="ew",
-                                padx=14, pady=(0, 2))
-            row += 1
+        self._render_plan_rows(body, plan)
 
         # ── actions ───────────────────────────────────────────────────────
         foot = ctk.CTkFrame(modal, fg_color="transparent")
@@ -1435,6 +1411,35 @@ class AgentGUI(ctk.CTk):
         if not generic:
             modal.after(80, approve.focus_set)
 
+    def _render_plan_rows(self, body, plan):
+        for w in body.winfo_children():
+            w.destroy()
+        row = 0
+        for i, st in enumerate(plan.steps, 1):
+            ctk.CTkLabel(body, text=str(i).zfill(2), width=28, height=24,
+                         corner_radius=T.R_PILL, fg_color=T.BG_ELEV_2, text_color=T.TEXT_SEC,
+                         font=ctk.CTkFont(family=T.mono_family(), size=11, weight="bold")
+                         ).grid(row=row, column=0, rowspan=3, sticky="nw", padx=(14, 12), pady=8)
+            ctk.CTkLabel(body, text=st.title, anchor="w", justify="left", wraplength=500,
+                         text_color=T.TEXT,
+                         font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold")
+                         ).grid(row=row, column=1, sticky="ew", padx=(0, 14), pady=(8, 0))
+            ctk.CTkLabel(body, text=st.instruction, anchor="w", justify="left", wraplength=500,
+                         text_color=T.TEXT_SEC, font=ctk.CTkFont(family=T.ui_family(), size=11)
+                         ).grid(row=row + 1, column=1, sticky="ew", padx=(0, 14))
+            meta = []
+            if st.files:
+                meta.append("files: " + ", ".join(st.files[:4]) + ("\u2026" if len(st.files) > 4 else ""))
+            if st.acceptance_check:
+                meta.append("check: " + st.acceptance_check)
+            if st.depends_on:
+                meta.append("after: " + ", ".join(st.depends_on))
+            ctk.CTkLabel(body, text="  \u00b7  ".join(meta), anchor="w", justify="left",
+                         wraplength=500, text_color=T.TEXT_TERT,
+                         font=ctk.CTkFont(family=T.ui_family(), size=10)
+                         ).grid(row=row + 2, column=1, sticky="ew", padx=(0, 14), pady=(0, 6))
+            row += 3
+
     @staticmethod
     def _hide_scrollbar_if_fits(frame):
         """CTkScrollableFrame always shows its bar; drop it when nothing scrolls."""
@@ -1458,7 +1463,7 @@ class AgentGUI(ctk.CTk):
         window.geometry(f"{width}x{height}+{x}+{y}")
 
     def _approve_plan(self, modal, goal: str, max_steps: int, goal_type: str,
-                      plan: List[str] = None, context_hints: str = ""):
+                      plan=None, context_hints: str = ""):
         modal.destroy()
         # Approval hands the run over: from here on the coding model executes.
         self._log_ai_role_step_impl(
@@ -1467,7 +1472,8 @@ class AgentGUI(ctk.CTk):
         self.ai_feed.set_result(True, "Plan approved by the user")
         self.log_terminal(f"✅ Plan approved — coding model takes over "
                           f"({self.get_coding_model()}).")
-        start_agent_thread(self, goal, max_steps, goal_type, plan, context_hints)
+        self.plan = plan
+        start_agent_thread(self, goal, max_steps, goal_type, plan.to_lines(), context_hints)
 
     def _cancel_plan(self, modal):
         modal.destroy()
@@ -1496,7 +1502,7 @@ class AgentGUI(ctk.CTk):
         if not card:
             r = llm.resolve_role("planner")
             card = {"role": "planner", "provider": r["provider"], "model": r["model"],
-                    "kind": "no_plan" if "no usable plan" in reason else "error",
+                    "kind": "no_plan" if "valid plan" in reason else "error",
                     "status": None, "attempts": 0, "tried": [],
                     "message": reason or data.get("error", "unknown error"),
                     "hint": "Retry, switch the Planner provider, or use the generic built-in plan."}
@@ -1577,7 +1583,7 @@ class AgentGUI(ctk.CTk):
 
         def use_generic():
             close()
-            plan = _fallback_plan(goal, goal_type, context_hints)
+            plan = fallback_plan(goal, goal_type, context_hints)
             self.log_terminal("Using the built-in GENERIC plan (Planner unavailable). "
                               "It is not tailored to your goal.", tag="error")
             self._show_plan_modal(plan, goal, max_steps, goal_type, context_hints, {},

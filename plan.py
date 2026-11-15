@@ -1,0 +1,288 @@
+"""Plan data model for Tandem AI: steps decided by the Planner, plus the plan
+operations the Planner may return while a run is in progress.
+
+Pure data + validation, no UI and no network, so it is easy to test.
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+COMPLEXITIES = ("low", "medium", "high")
+PENDING, ACTIVE, DONE, DROPPED, FAILED = "pending", "active", "done", "dropped", "failed"
+OPEN_STATUSES = (PENDING, ACTIVE, FAILED)     # work still to do
+OP_NAMES = ("add_step", "split_step", "drop_step", "reorder", "mark_done", "continue", "done")
+
+
+class PlanError(ValueError):
+    """The Planner's JSON was malformed or did not match the schema."""
+
+
+@dataclass
+class Step:
+    id: str
+    title: str
+    instruction: str = ""
+    files: List[str] = field(default_factory=list)
+    acceptance_check: str = ""
+    depends_on: List[str] = field(default_factory=list)
+    status: str = PENDING
+    attempts: int = 0
+    note: str = ""
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "title": self.title, "files": self.files,
+                "instruction": self.instruction, "acceptance_check": self.acceptance_check,
+                "depends_on": self.depends_on}
+
+
+def extract_json(text: str) -> dict:
+    """Pull one JSON object out of a model reply (fences, <think> blocks, prose)."""
+    t = (text or "").strip()
+    if "</think>" in t:
+        t = t.split("</think>")[-1].strip()
+    t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t.strip(), flags=re.I)
+    a, b = t.find("{"), t.rfind("}")
+    if a == -1 or b <= a:
+        raise PlanError("reply contained no JSON object")
+    try:
+        data = json.loads(t[a:b + 1])
+    except ValueError as e:
+        raise PlanError(f"invalid JSON: {e}")
+    if not isinstance(data, dict):
+        raise PlanError("top-level JSON value must be an object")
+    return data
+
+
+def _str_list(v) -> List[str]:
+    if isinstance(v, str):
+        return [v] if v.strip() else []
+    if isinstance(v, (list, tuple)):
+        return [str(x).strip() for x in v if str(x).strip()]
+    return []
+
+
+class Plan:
+    def __init__(self, steps: List[Step], complexity: str = "medium", reasoning: str = ""):
+        self.steps: List[Step] = steps
+        self.complexity = complexity if complexity in COMPLEXITIES else "medium"
+        self.reasoning = reasoning
+        self.summary = ""             # set by the Planner's final `done`
+        self.finished = False
+        self.generic = False          # True for the built-in fallback plan
+        self._n = 0
+        used = {s.id for s in steps}
+        for s in steps:
+            self._n = max(self._n, _num(s.id))
+        self._used = used
+
+    # -- construction -----------------------------------------------------
+    @classmethod
+    def from_data(cls, data: dict) -> "Plan":
+        """Validate the Planner's creation reply. Raises PlanError with a message
+        precise enough to hand back to the model for its one retry."""
+        raw = data.get("steps")
+        if not isinstance(raw, list) or not raw:
+            raise PlanError('"steps" must be a non-empty array')
+        steps, seen = [], set()
+        for i, item in enumerate(raw, 1):
+            if not isinstance(item, dict):
+                raise PlanError(f"steps[{i - 1}] must be an object")
+            title = str(item.get("title") or "").strip()
+            instr = str(item.get("instruction") or "").strip()
+            if not title:
+                raise PlanError(f'steps[{i - 1}] is missing "title"')
+            if not instr:
+                raise PlanError(f'steps[{i - 1}] ("{title}") is missing "instruction"')
+            sid = str(item.get("id") or f"s{i}").strip()
+            if sid in seen:
+                raise PlanError(f'duplicate step id "{sid}"')
+            seen.add(sid)
+            steps.append(Step(sid, title, instr, _str_list(item.get("files")),
+                              str(item.get("acceptance_check") or "").strip(),
+                              _str_list(item.get("depends_on"))))
+        ids = {s.id for s in steps}
+        for s in steps:
+            bad = [d for d in s.depends_on if d not in ids or d == s.id]
+            if bad:
+                raise PlanError(f'step "{s.id}" depends_on unknown/self id(s): {bad}')
+        comp = str(data.get("complexity") or "").strip().lower()
+        if comp not in COMPLEXITIES:
+            raise PlanError('"complexity" must be one of low|medium|high')
+        reasoning = str(data.get("reasoning") or "").strip()
+        if not reasoning:
+            raise PlanError('"reasoning" is required (2-3 sentences)')
+        return cls(steps, comp, reasoning)
+
+    @classmethod
+    def from_lines(cls, lines: List[str], complexity="low", reasoning="",
+                   generic=False) -> "Plan":
+        steps = []
+        for i, line in enumerate(lines, 1):
+            text = re.sub(r"^\s*\d+[.)]\s*", "", line).strip()
+            steps.append(Step(f"s{i}", text.split(". ")[0][:80] or text[:80], text))
+        p = cls(steps, complexity, reasoning)
+        p.generic = generic
+        return p
+
+    # -- queries ----------------------------------------------------------
+    def get(self, sid: str) -> Optional[Step]:
+        return next((s for s in self.steps if s.id == str(sid)), None)
+
+    def index_of(self, sid: str) -> int:
+        return next((i for i, s in enumerate(self.steps) if s.id == str(sid)), -1)
+
+    def open_steps(self) -> List[Step]:
+        return [s for s in self.steps if s.status in OPEN_STATUSES]
+
+    def counts(self) -> Dict[str, int]:
+        c = {k: 0 for k in (PENDING, ACTIVE, DONE, DROPPED, FAILED)}
+        for s in self.steps:
+            c[s.status] += 1
+        return c
+
+    def live_count(self) -> int:
+        """Steps that count toward 'the Planner chose N steps' (dropped ones don't)."""
+        return sum(1 for s in self.steps if s.status != DROPPED)
+
+    def next_runnable(self) -> Optional[Step]:
+        """First open step whose dependencies are all done or dropped."""
+        finished = {s.id for s in self.steps if s.status in (DONE, DROPPED)}
+        for s in self.steps:
+            if s.status in (PENDING, FAILED) and all(d in finished for d in s.depends_on):
+                return s
+        return None
+
+    def all_done(self) -> bool:
+        return not self.open_steps()
+
+    def to_lines(self) -> List[str]:
+        return [f"{i}. {s.title}: {s.instruction}" for i, s in enumerate(
+            [s for s in self.steps if s.status != DROPPED], 1)]
+
+    def state_text(self, width: int = 110) -> str:
+        out = [f"PLAN STATE (complexity: {self.complexity}; {self.live_count()} steps)"]
+        for s in self.steps:
+            dep = f"  (after {', '.join(s.depends_on)})" if s.depends_on else ""
+            fail = f"  [attempts: {s.attempts}]" if s.attempts and s.status != DONE else ""
+            out.append(f"[{s.status}] {s.id} {s.title[:width]}{dep}{fail}")
+        return "\n".join(out)
+
+    # -- operations -------------------------------------------------------
+    def _new_id(self) -> str:
+        while True:
+            self._n += 1
+            sid = f"s{self._n}"
+            if sid not in self._used:
+                self._used.add(sid)
+                return sid
+
+    def _make_step(self, item: dict) -> Step:
+        if not isinstance(item, dict) or not str(item.get("title") or "").strip():
+            raise PlanError("new step needs a title")
+        title = str(item["title"]).strip()
+        instr = str(item.get("instruction") or "").strip() or title
+        return Step(self._new_id(), title, instr, _str_list(item.get("files")),
+                    str(item.get("acceptance_check") or "").strip(),
+                    [d for d in _str_list(item.get("depends_on")) if self.get(d)])
+
+    def apply_ops(self, ops) -> List[Tuple[str, str]]:
+        """Apply Planner operations in order. Returns (kind, message) log entries.
+        Invalid operations are skipped and reported as ('rejected', why), never raised."""
+        log: List[Tuple[str, str]] = []
+        if isinstance(ops, dict):
+            ops = [ops]
+        for op in ops or []:
+            try:
+                log.extend(self._apply_one(op))
+            except PlanError as e:
+                log.append(("rejected", f"{(op or {}).get('op', '?')}: {e}"))
+        return log
+
+    def _apply_one(self, op) -> List[Tuple[str, str]]:
+        if not isinstance(op, dict) or op.get("op") not in OP_NAMES:
+            raise PlanError("unknown operation")
+        kind = op["op"]
+        if kind == "continue":
+            return [("continue", "Planner: continue")]
+        if kind == "add_step":
+            st = self._make_step(op.get("step") or op)
+            after = op.get("after")
+            at = self.index_of(after) + 1 if after and self.get(after) else len(self.steps)
+            self.steps.insert(at, st)
+            return [("add_step", f"Planner added step: {st.title}")]
+        if kind == "split_step":
+            tgt = self.get(op.get("id"))
+            if tgt is None:
+                raise PlanError(f'no step "{op.get("id")}"')
+            if tgt.status == DONE:
+                raise PlanError("cannot split a finished step")
+            parts = [self._make_step(p) for p in (op.get("into") or [])]
+            if len(parts) < 2:
+                raise PlanError('"into" needs at least 2 steps')
+            parts[0].depends_on = list(dict.fromkeys(tgt.depends_on + parts[0].depends_on))
+            for prev, cur in zip(parts, parts[1:]):
+                if prev.id not in cur.depends_on:
+                    cur.depends_on.append(prev.id)
+            i = self.index_of(tgt.id)
+            self.steps[i:i + 1] = parts
+            for s in self.steps:                         # dependants now wait for the last part
+                if s not in parts and tgt.id in s.depends_on:
+                    s.depends_on = [parts[-1].id if d == tgt.id else d for d in s.depends_on]
+            return [("split_step", f"Planner split step: {tgt.title} -> "
+                                   + " | ".join(p.title for p in parts))]
+        if kind == "drop_step":
+            tgt = self.get(op.get("id"))
+            if tgt is None:
+                raise PlanError(f'no step "{op.get("id")}"')
+            if tgt.status == DONE:
+                raise PlanError("cannot drop a finished step")
+            tgt.status, tgt.note = DROPPED, str(op.get("reason") or "").strip()
+            why = f" ({tgt.note})" if tgt.note else ""
+            return [("drop_step", f"Planner dropped step: {tgt.title}{why}")]
+        if kind == "mark_done":
+            tgt = self.get(op.get("id"))
+            if tgt is None:
+                raise PlanError(f'no step "{op.get("id")}"')
+            tgt.status, tgt.note = DONE, str(op.get("note") or "").strip()
+            return [("mark_done", f"Planner marked step done: {tgt.title}")]
+        if kind == "reorder":
+            order = [str(x) for x in (op.get("order") or [])]
+            locked = [s for s in self.steps if s.status not in (PENDING, FAILED)]
+            movable = {s.id: s for s in self.steps if s.status in (PENDING, FAILED)}
+            if not any(o in movable for o in order):
+                raise PlanError("reorder lists no movable step ids")
+            first = [movable.pop(o) for o in order if o in movable]
+            self.steps = locked + first + list(movable.values())
+            return [("reorder", f"Planner reordered {len(first)} pending steps")]
+        if kind == "done":
+            open_ = self.open_steps()
+            if open_:
+                raise PlanError(f"{len(open_)} step(s) are still open: "
+                                + ", ".join(s.id for s in open_[:5]))
+            self.finished = True
+            self.summary = str(op.get("summary") or "").strip()
+            return [("done", self.summary or "Planner: done")]
+        raise PlanError("unknown operation")  # pragma: no cover
+
+
+def parse_ops_reply(text: str) -> Tuple[list, str]:
+    """Replan reply -> (ops, note). Accepts {"ops":[...]} or a bare op object."""
+    data = extract_json(text)
+    ops = data.get("ops")
+    if ops is None and "op" in data:
+        ops = [data]
+    if not isinstance(ops, list) or not ops:
+        raise PlanError('"ops" must be a non-empty array')
+    for o in ops:
+        if not isinstance(o, dict) or o.get("op") not in OP_NAMES:
+            raise PlanError(f"unknown op {o.get('op') if isinstance(o, dict) else o!r}; "
+                            f"allowed: {', '.join(OP_NAMES)}")
+    return ops, str(data.get("note") or "").strip()
+
+
+def _num(sid: str) -> int:
+    m = re.search(r"(\d+)$", str(sid))
+    return int(m.group(1)) if m else 0

@@ -8,6 +8,7 @@ from llm import call_role
 from tools import execute_tool, parse_tool_call
 import design_intel
 import settings as _settings
+from plan import Plan, PlanError, extract_json
 
 # Keeps the prompt from growing without bound over a long session.
 MAX_HISTORY_TURNS = 24
@@ -506,6 +507,14 @@ def detect_stack(goal: str, context_hints: str = "") -> str:
     return "unspecified"
 
 
+def fallback_plan(goal: str, goal_type: str, context_hints: str = "") -> "Plan":
+    """The generic built-in plan as a Plan object, clearly flagged generic."""
+    p = Plan.from_lines(_fallback_plan(goal, goal_type, context_hints), "low",
+                        "Generic built-in plan: the Planner was unavailable, so this is not "
+                        "tailored to your goal.", generic=True)
+    return p
+
+
 def _fallback_plan(goal: str, goal_type: str, context_hints: str = "") -> List[str]:
     """The generic built-in plan, chosen from the goal and hints. Never mentions
     Vite/React/npm unless the user asked for a framework or left the stack open
@@ -520,24 +529,95 @@ def _fallback_plan(goal: str, goal_type: str, context_hints: str = "") -> List[s
     return list(GENERIC_PLAN)
 
 
-def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
-                  model: str, max_steps: int):
-    """Brainstorming phase: analyse the request and produce the plan to approve.
+PLAN_SCHEMA = """{
+  "complexity": "low|medium|high",
+  "reasoning": "<2-3 sentences: what the goal needs and why you sized the plan this way>",
+  "steps": [
+    {
+      "id": "s1",
+      "title": "<short imperative title>",
+      "files": ["<files this step creates or edits>"],
+      "instruction": "<what the coding model must do, concretely>",
+      "acceptance_check": "<how to tell this step worked: a command, a page check, a file that must exist>",
+      "depends_on": ["<ids of steps that must finish first; [] if none>"]
+    }
+  ]
+}"""
 
-    The brainstorming model never touches the tools here -- its only output is
-    the structured brief, which the coding model then executes. Returns
-    (steps, brief); the brief is the analysis/files/constraints/acceptance that
-    accompany the numbered plan.
-    """
+PLANNING_RULES = (
+    "Decide how many steps THIS goal needs. There is no fixed count.\n"
+    "- Group trivial work into one step (for example several small files that belong together).\n"
+    "- Split anything risky or large (a build, a big page, a refactor across many files) so each "
+    "part can be checked on its own.\n"
+    "- No padding: every step must change something or verify something.\n"
+    "- Order steps so each can be verified; use depends_on only for real dependencies.\n"
+    "- Include dependency install, build and browser verification only when they apply.\n"
+)
+
+
+def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str,
+                      design_block: str = "") -> str:
     playbook = PLAYBOOKS.get(goal_type, "")
     hints = f"\nExtra context from the user: {context_hints}" if context_hints else ""
     size_hint = _settings.get().planning_hint()
-    hint_txt = (f" (size hint: {size_hint}; a hint, not a limit)" if size_hint else "")
+    hint_line = (f"SIZE HINT for this plan (a hint for how big this kind of job usually is, "
+                 f"NOT a limit): {size_hint}\n\n" if size_hint else "")
+    return (
+        "You are the PLANNER of a two-model engineering agent. You decide what has to "
+        "happen and in what order; a separate CODING model carries each step out with "
+        "write_file, read_file, run_command and a real browser. You do not write code here.\n\n"
+        f"{PLANNING_RULES}\n"
+        f"{hint_line}"
+        f"TASK ({goal_type}): {goal}{hints}\n\n"
+        f"QUALITY CHECKLIST for this kind of task (turn the relevant items into "
+        f"acceptance_check values):\n{playbook}\n"
+        f"{design_block}"
+        f"Working directory: {ui_delegate.current_workspace_path}\n"
+        f"Working directory contents:\n"
+        f"{workspace_tree(ui_delegate.current_workspace_path)}\n\n"
+        "Reply with ONE raw JSON object and nothing else (no prose, no code fences), "
+        "exactly this shape:\n" + PLAN_SCHEMA
+    )
 
-    # Resolve the design system once, here, and hand it to both models. Doing it
-    # in the brainstorming phase means the plan is made against the real palette
-    # and font pairing rather than inventing a look the coding model then has to
-    # guess at.
+
+def call_planner(ui_delegate, prompt: str) -> dict:
+    """One Planner call, counted against the run's Planner-call budget."""
+    ui_delegate.planner_calls = getattr(ui_delegate, "planner_calls", 0) + 1
+    data = call_role("planner", prompt, notify=ui_delegate.log_terminal,
+                     stop=lambda: ui_delegate._stop_requested)
+    if "error" not in data:
+        ui_delegate._increment_tokens(data.get("eval_count", 0) or 0)
+    return data
+
+
+def _planner_json(ui_delegate, prompt: str, parse):
+    """Call the Planner and parse its JSON with `parse`. A malformed reply gets exactly
+    one retry that quotes the validation error back. Raises PlannerFailed."""
+    last_err = ""
+    for attempt in (1, 2):
+        ask = prompt if attempt == 1 else (
+            prompt + f"\n\nYour previous reply was rejected: {last_err}\n"
+                     "Reply again with ONLY the corrected JSON object.")
+        data = call_planner(ui_delegate, ask)
+        if "error" in data:
+            raise PlannerFailed(data)
+        try:
+            return parse(data.get("response") or "")
+        except PlanError as e:
+            last_err = str(e)
+            ui_delegate.log_terminal(f"Planner reply invalid ({last_err})"
+                                     + (" - retrying once." if attempt == 1 else "."),
+                                     tag="error")
+    raise PlannerFailed({}, f"The Planner's reply was not a valid plan: {last_err}")
+
+
+def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
+                  model: str = "", max_steps: int = 0):
+    """Planning phase. The Planner decides how many steps the goal needs.
+
+    Returns (Plan, brief). Raises PlannerFailed; never substitutes a default plan.
+    """
+    # Resolve the design system once, here, and hand it to both models.
     design = ""
     if _is_visual(goal_type, goal):
         if design_intel.is_available():
@@ -547,62 +627,19 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
             if design:
                 ui_delegate.log_terminal(
                     f"Design system resolved: {_design_headline(design)}", tag="tool")
-            # No match: quietly use the built-in quality bar.
-        # Optional skill: when absent, fall back to the built-in quality bar silently.
+        # Optional skill: when absent, the built-in quality bar is used silently.
     ui_delegate.design_system = design
-    design_block = design_intel.format_for_prompt(design)
-    prompt = (
-        "You are the BRAINSTORMING model of a two-model engineering agent. You do "
-        "the thinking: requirements analysis, architecture decisions, task "
-        "decomposition and implementation planning.\n"
-        "A separate CODING model will carry out your plan using write_file, "
-        "read_file, run_command and a real browser. You do not write code here.\n\n"
-        f"TASK ({goal_type}): {goal}{hints}\n\n"
-        f"{playbook}\n"
-        f"{design_block}"
-        f"Working directory: {ui_delegate.current_workspace_path}\n"
-        f"Working directory contents:\n"
-        f"{workspace_tree(ui_delegate.current_workspace_path)}\n\n"
-        "Reply using exactly these section headings, each on its own line:\n\n"
-        "ANALYSIS:\n"
-        "  2-5 sentences on what exists already, what the request needs, and the "
-        "implementation strategy you chose and why.\n"
-        "PLAN:\n"
-        f"  A numbered, ordered list; decide how many steps the goal needs{hint_txt}. Each step is ONE "
-        "concrete action (a file to write, a command to run, a check to perform). "
-        "Include the dependency install, the build and the browser verification "
-        "when they apply.\n"
-        "FILES:\n"
-        "  The files to create or modify, one per line.\n"
-        "CONSTRAINTS:\n"
-        "  What must not change or be broken, one per line.\n"
-        "ACCEPTANCE CRITERIA:\n"
-        "  How to tell the task is done, one checkable item per line.\n\n"
-        "No code, no commentary outside those sections."
-    )
+    prompt = build_plan_prompt(ui_delegate, goal, goal_type, context_hints,
+                               design_intel.format_for_prompt(design))
 
-    ui_delegate.log_terminal("Brainstorming model: analysing the task...", tag="info")
-    ui_delegate.log_ai_status("Planning", "brainstorming model analysing the task")
-    data = call_role("planner", prompt, notify=ui_delegate.log_terminal,
-                     stop=lambda: ui_delegate._stop_requested)
-    if "error" in data:
-        raise PlannerFailed(data)
-
-    ui_delegate._increment_tokens(data.get("eval_count", 0) or 0)
-    text = (data.get("response") or "").strip()
-    if "</think>" in text:
-        text = text.split("</think>")[-1].strip()
-
-    sections = _split_sections(text)
-    # Models that ignore the headings still usually emit a numbered list, so
-    # fall back to scanning the whole reply rather than losing the plan.
-    steps = _parse_steps(sections.get("plan", "") or text)
-    brief = {k: v for k, v in sections.items() if k in BRIEF_SECTIONS and v}
-
-    if len(steps) < 2:
-        raise PlannerFailed({}, "The Planner returned no usable plan "
-                                "(fewer than 2 steps could be read from its reply).")
-    return steps, brief
+    ui_delegate.log_terminal("Planner: deciding what this goal needs...", tag="info")
+    ui_delegate.log_ai_status("Planning", "the Planner is deciding what the goal needs")
+    plan = _planner_json(ui_delegate, prompt, lambda t: Plan.from_data(extract_json(t)))
+    files = list(dict.fromkeys(f for st in plan.steps for f in st.files))
+    brief = {"analysis": plan.reasoning}
+    if files:
+        brief["files"] = "\n".join(files)
+    return plan, brief
 
 
 # ══════════════════════════════════════════════════════════════════════════════
