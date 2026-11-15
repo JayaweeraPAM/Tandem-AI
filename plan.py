@@ -73,6 +73,7 @@ class Plan:
         self.summary = ""             # set by the Planner's final `done`
         self.finished = False
         self.generic = False          # True for the built-in fallback plan
+        self.sections: List[dict] = []   # [{"name", "components": [React Bits ids]}]
         self.edited = False           # True once the user changed it in review
         self._n = 0
         used = {s.id for s in steps}
@@ -310,6 +311,23 @@ class Plan:
             self.summary = str(op.get("summary") or "").strip()
             return [("done", self.summary or "Planner: done")]
         raise PlanError("unknown operation")  # pragma: no cover
+
+
+def read_sections(data: dict) -> List[dict]:
+    """The Planner's per-section component choices. Raises PlanError if malformed."""
+    raw = data.get("sections")
+    if not isinstance(raw, list):
+        raise PlanError('"sections" must be an array of {"name", "components"} objects')
+    out = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise PlanError(f"sections[{i}] must be an object")
+        comps = item.get("components", [])
+        if not isinstance(comps, list) or not all(isinstance(c, str) for c in comps):
+            raise PlanError(f'sections[{i}].components must be an array of component id strings')
+        out.append({"name": str(item.get("name") or f"section {i + 1}").strip(),
+                    "components": [c.strip() for c in comps if c.strip()]})
+    return out
 
 
 def parse_ops_reply(text: str) -> Tuple[list, str]:

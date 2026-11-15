@@ -1249,6 +1249,8 @@ class AgentGUI(ctk.CTk):
         self.current_turns = []
         self.plan_brief = {}
         self.plan = None
+        self.design_ctx = {}
+        self.reactbits_installed = set()
         self.planner_calls = 0
         self.checklist.clear()
         self._timeline_phase_steps = 0
@@ -1686,6 +1688,7 @@ class AgentGUI(ctk.CTk):
         def use_generic():
             close()
             plan = fallback_plan(goal, goal_type, context_hints)
+            self.design_ctx = dict(self.design_ctx or {}, use_rb=False)   # a generic plan names no components
             self.log_terminal("Using the built-in GENERIC plan (Planner unavailable). "
                               "It is not tailored to your goal.", tag="error")
             self._show_plan_modal(plan, goal, goal_type, context_hints, {},

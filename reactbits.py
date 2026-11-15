@@ -215,3 +215,185 @@ def coder_reference(cid: str) -> str:
 
 def package_name_ok(name: str) -> bool:
     return bool(re.match(r"^(@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9-._~]*$", name))
+
+
+# ── project scaffold (only files that do not exist yet are created) ─────────────────────────
+SCAFFOLD: Dict[str, str] = {
+    "package.json": json.dumps({
+        "name": "site", "private": True, "version": "0.0.0", "type": "module",
+        "scripts": {"dev": "vite", "build": "vite build", "preview": "vite preview"},
+        "dependencies": {"react": "^19.0.0", "react-dom": "^19.0.0"},
+        "devDependencies": {
+            "@tailwindcss/vite": "^4.0.0", "@types/react": "^19.0.0",
+            "@types/react-dom": "^19.0.0", "@vitejs/plugin-react": "^4.3.4",
+            "tailwindcss": "^4.0.0", "typescript": "^5.6.0", "vite": "^6.0.0"}}, indent=2) + "\n",
+    "vite.config.ts": (
+        "import { defineConfig } from 'vite'\n"
+        "import react from '@vitejs/plugin-react'\n"
+        "import tailwindcss from '@tailwindcss/vite'\n\n"
+        "// base './' so dist/index.html also opens straight from the filesystem\n"
+        "export default defineConfig({ base: './', plugins: [react(), tailwindcss()] })\n"),
+    "tsconfig.json": json.dumps({"compilerOptions": {
+        "target": "ES2020", "lib": ["ES2020", "DOM", "DOM.Iterable"], "module": "ESNext",
+        "moduleResolution": "bundler", "jsx": "react-jsx", "strict": False, "skipLibCheck": True,
+        "noEmit": True, "isolatedModules": True, "esModuleInterop": True,
+        "resolveJsonModule": True}, "include": ["src"]}, indent=2) + "\n",
+    "index.html": (
+        '<!doctype html>\n<html lang="en">\n  <head>\n    <meta charset="UTF-8" />\n'
+        '    <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n'
+        "    <title>Site</title>\n  </head>\n  <body>\n    <div id=\"root\"></div>\n"
+        '    <script type="module" src="/src/main.tsx"></script>\n  </body>\n</html>\n'),
+    "src/main.tsx": (
+        "import { StrictMode } from 'react'\n"
+        "import { createRoot } from 'react-dom/client'\n"
+        "import './index.css'\nimport App from './App'\n\n"
+        "createRoot(document.getElementById('root')!).render(\n"
+        "  <StrictMode>\n    <App />\n  </StrictMode>,\n)\n"),
+    "src/index.css": (
+        '@import "tailwindcss";\n\n'
+        "html { scroll-behavior: smooth; }\n"
+        "@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }\n"),
+    "src/App.tsx": (
+        "// Replace this placeholder with the real page.\n"
+        "export default function App() {\n"
+        "  return <main className=\"min-h-screen p-8\">Building...</main>\n}\n"),
+    "src/lib/useMotionOk.ts": (
+        "import { useEffect, useState } from 'react'\n\n"
+        "function useQuery(query: string) {\n"
+        "  const [matches, setMatches] = useState(() =>\n"
+        "    typeof window === 'undefined' ? false : window.matchMedia(query).matches)\n"
+        "  useEffect(() => {\n"
+        "    const mq = window.matchMedia(query)\n"
+        "    const on = () => setMatches(mq.matches)\n"
+        "    on()\n    mq.addEventListener('change', on)\n"
+        "    return () => mq.removeEventListener('change', on)\n"
+        "  }, [query])\n  return matches\n}\n\n"
+        "export const useReducedMotion = () => useQuery('(prefers-reduced-motion: reduce)')\n"
+        "export const useIsMobile = () => useQuery('(max-width: 767px), (pointer: coarse)')\n"),
+    "src/components/MotionGate.tsx": (
+        "import type { ReactNode } from 'react'\n"
+        "import { useIsMobile, useReducedMotion } from '../lib/useMotionOk'\n\n"
+        "/** Renders `children` only when motion is welcome (no prefers-reduced-motion, not a phone or\n"
+        " *  touch device unless allowMobile). Otherwise renders the static `fallback`. */\n"
+        "export default function MotionGate({ children, fallback = null, allowMobile = false }: {\n"
+        "  children: ReactNode\n  fallback?: ReactNode\n  allowMobile?: boolean\n}) {\n"
+        "  const reduced = useReducedMotion()\n  const mobile = useIsMobile()\n"
+        "  return <>{reduced || (mobile && !allowMobile) ? fallback : children}</>\n}\n"),
+}
+
+
+def ensure_scaffold(project_dir) -> List[str]:
+    """Create the Vite + React + TypeScript + Tailwind scaffold files that are missing.
+    Never overwrites. Returns the relative paths created. If the project already has a Vite
+    config of its own (.js/.mjs/.ts) the config and package.json are left to the coder."""
+    root = Path(project_dir)
+    has_vite_cfg = any((root / n).exists() for n in ("vite.config.ts", "vite.config.js", "vite.config.mjs"))
+    created = []
+    for rel, text in SCAFFOLD.items():
+        if has_vite_cfg and rel == "vite.config.ts":
+            continue
+        p = root / rel
+        if p.exists():
+            continue
+        if rel == "src/App.tsx" and any((root / "src" / n).exists() for n in ("App.jsx", "App.js")):
+            continue
+        if rel == "src/main.tsx" and any((root / "src" / n).exists() for n in ("main.jsx", "main.js")):
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+        created.append(rel)
+    return created
+
+
+def tooling_problems(project_dir) -> List[str]:
+    """Things in an existing (coder-written) project that stop React Bits components building."""
+    root = Path(project_dir)
+    probs = []
+    cfg = next((root / n for n in ("vite.config.ts", "vite.config.js", "vite.config.mjs")
+                if (root / n).is_file()), None)
+    if cfg is None:
+        probs.append("no vite.config found")
+    elif "tailwindcss" not in cfg.read_text(encoding="utf-8", errors="replace"):
+        probs.append(f"{cfg.name} has no tailwindcss() plugin: add "
+                     "`import tailwindcss from '@tailwindcss/vite'` and put tailwindcss() in plugins")
+    css = root / "src" / "index.css"
+    if css.is_file() and "tailwindcss" not in css.read_text(encoding="utf-8", errors="replace"):
+        probs.append('src/index.css must start with @import "tailwindcss";')
+    return probs
+
+
+NEEDED_DEV_DEPS = ["tailwindcss@^4.0.0", "@tailwindcss/vite@^4.0.0", "typescript@^5.6.0",
+                   "@types/react@^19.0.0", "@types/react-dom@^19.0.0"]
+
+
+def ensure_dev_deps(project_dir) -> List[str]:
+    """Add the build-time packages React Bits needs to an existing package.json."""
+    pj = Path(project_dir) / "package.json"
+    data = json.loads(pj.read_text(encoding="utf-8"))
+    dev = data.setdefault("devDependencies", {})
+    have = set(dev) | set(data.get("dependencies", {}))
+    added = []
+    for d in NEEDED_DEV_DEPS:
+        name, spec = split_dep(d)
+        if name not in have:
+            dev[name] = spec
+            added.append(name)
+    if added:
+        pj.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return added
+
+
+# ── prompt blocks ──────────────────────────────────────────────────────────────
+
+CODER_RULES = """REACT BITS RULES (automatic; not optional):
+1. NEVER hand-write or edit React Bits components. Install them with ONE call listing every id you need,
+   e.g. {"tool":"add_component","ids":["Aurora","SplitText"]}. It creates the Vite + React + TypeScript +
+   Tailwind scaffold if package.json does not exist yet, copies the files into src/components/reactbits/,
+   merges their npm dependencies and runs npm install. Do this FIRST, before writing any page code.
+2. Write src/App.tsx and your own section components as .tsx. Do not use the .jsx / JS template.
+3. Import each component with the exact import line add_component returns (path relative to the importing
+   file) and use the props from its usage example.
+4. Lazy-load every HEAVY component: const Aurora = lazy(() => import('./components/reactbits/Aurora'))
+   and render it inside <Suspense fallback={...}>.
+5. Wrap every heavy component, cursor effect and animated background in
+   <MotionGate fallback={<a static CSS equivalent>}> (src/components/MotionGate.tsx, created by the
+   scaffold). It shows the fallback for prefers-reduced-motion and on phones/touch. No animated component
+   may appear without a fallback. Text animations must render the plain text when motion is off.
+6. Backgrounds sit in an absolutely positioned container behind the content:
+   <div className="absolute inset-0 -z-10">...</div> inside a relative section. Text on top keeps 4.5:1 contrast.
+7. Use components only where the plan puts them. At most one WebGL background per screen.
+8. Done means: `npm run build` passes, then browser_action navigate dist/index.html reports NO console errors.
+"""
+
+
+def planner_block(budget: dict, tier_label: str, enabled: Optional[List[str]] = None) -> str:
+    return (
+        "REACT BITS COMPONENT LIBRARY (ready-made animated components; the Coder installs them with a "
+        "tool and never hand-writes them). id [weight]: when to use\n"
+        f"{planner_summary(enabled)}\n\n"
+        f"COMPONENT BUDGET ({tier_label} tier): use between {budget['min']} and {budget['max']} DISTINCT "
+        f"components in total, at most {budget['max_heavy']} of them [heavy] (heavy = WebGL). Use ONLY ids "
+        "from the list above; never invent one. Prefer light/medium; spend a heavy one only on a hero or "
+        "background where it earns its cost, and never two backgrounds in the same section.\n"
+        "Add a top-level \"sections\" array to the JSON listing, per page section, the component ids it "
+        "uses, e.g. \"sections\": [{\"name\": \"hero\", \"components\": [\"Aurora\", \"SplitText\"]}, "
+        "{\"name\": \"features\", \"components\": [\"SpotlightCard\"]}]. Use [] for sections with none.\n"
+        "The FIRST step must install every planned component (the Coder's add_component tool also creates "
+        "the Vite + React + TypeScript + Tailwind project). The LAST steps must be: run `npm run build` "
+        "until it passes, then open dist/index.html in the browser and fix every console error.\n\n")
+
+
+def coder_components_block(sections: List[dict]) -> str:
+    seen, lines = [], []
+    for s in sections or []:
+        ids = [i for i in s.get("components", []) if i]
+        if ids:
+            lines.append(f"  {s.get('name', 'section')}: {', '.join(ids)}")
+        for i in ids:
+            if i not in seen:
+                seen.append(i)
+    if not seen:
+        return ""
+    refs = "\n".join(coder_reference(i) for i in seen)
+    return ("COMPONENTS FOR THIS BUILD (planned per section):\n" + "\n".join(lines)
+            + "\n\nREFERENCE (do not write these yourself; add_component installs them):\n" + refs + "\n\n")

@@ -8,9 +8,11 @@ from memory import build_memory_context, append_session
 from llm import call_role
 from tools import execute_tool, parse_tool_call
 import design_intel
+import design_skill
+import reactbits as rb
 import settings as _settings
 from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
-                  parse_ops_reply)
+                  parse_ops_reply, read_sections)
 
 # Keeps the prompt from growing without bound over a long session.
 MAX_HISTORY_TURNS = 24
@@ -234,6 +236,25 @@ Rules:
 """
 
 
+ADD_COMPONENT_TOOL = ('6. {"tool":"add_component","ids":["Aurora","SplitText"]}   '
+                      '(installs real React Bits components; never hand-write them)\n')
+ADD_COMPONENT_REMINDER = '  {"tool":"add_component","ids":["..."]}\n'
+
+
+def tools_block(ui_delegate) -> str:
+    ctx = getattr(ui_delegate, "design_ctx", None) or {}
+    if not ctx.get("use_rb"):
+        return TOOLS_BLOCK
+    return TOOLS_BLOCK.replace("\nRules:", "\n" + ADD_COMPONENT_TOOL + "\nRules:", 1)
+
+
+def tool_reminder(ui_delegate) -> str:
+    ctx = getattr(ui_delegate, "design_ctx", None) or {}
+    if not ctx.get("use_rb"):
+        return TOOL_REMINDER
+    return TOOL_REMINDER.rstrip("\n") + "\n" + ADD_COMPONENT_REMINDER
+
+
 #: Repeated immediately before "Agent Choice:" so a long tool result can never
 #: push the protocol out of the model's immediate attention. A prompt dominated
 #: by echoed file content was the cause of the off-protocol and reasoning-only
@@ -303,6 +324,16 @@ def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
                     + "Work ONLY on this step. When its acceptance check is met, reply with "
                       '{"tool":"step_done","message":"what you did and how you checked it"}.\n')
 
+    # Design skill + React Bits (only for visual goals, and only when switched on)
+    ctx = getattr(ui_delegate, "design_ctx", None) or {}
+    design_extra = ""
+    if ctx.get("use_skill"):
+        design_extra += "DESIGN PLAYBOOK (follow it):\n" + design_skill.skill_text() + "\n\n"
+    if ctx.get("use_rb") and plan is not None and getattr(plan, "sections", None):
+        design_extra += ("REACT BITS (these rules override STEP 0 and OPTION B above for this build):\n"
+                         + rb.CODER_RULES + "\n"
+                         + rb.coder_components_block(plan.sections))
+
     state = getattr(ui_delegate, "verify_state", {}) or {}
     if requires_verification(goal_type):
         if state.get("ok"):
@@ -335,7 +366,8 @@ def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
         f"Working directory: {workspace}\n"
         f"Files currently in the workspace:\n{tree}\n\n"
         f"{mem_ctx}\n\n"
-        f"{TOOLS_BLOCK}"
+        f"{design_extra}"
+        f"{tools_block(ui_delegate)}"
     )
 
 
@@ -559,8 +591,55 @@ PLANNING_RULES = (
 )
 
 
+def design_context(goal_type: str, goal: str, context_hints: str = "") -> dict:
+    """Which design aids apply to THIS build. Read once per run so the planner and the coder
+    agree. Everything is off for non-visual goals and when the toggles are off."""
+    S = _settings.get()
+    visual = _is_visual(goal_type, goal)
+    stack = detect_stack(goal, context_hints)
+    budget = S.reactbits_budget()
+    disabled = S.disabled_components()
+    allowed = [i for i in rb.ids() if i not in disabled]
+    use_rb = bool(visual and stack != "static" and allowed and budget["max"] > 0)
+    use_skill = bool(visual and design_skill.skill_text())
+    return {"visual": visual, "use_skill": use_skill, "use_rb": use_rb, "budget": budget,
+            "allowed": allowed, "tier": S.tier, "tier_label": S.tier_labels().get(S.tier, S.tier)}
+
+
+def validate_components(plan: Plan, ctx: dict) -> None:
+    """Enforce the tier's React Bits budget on the Planner's `sections`. Raises PlanError."""
+    b, allowed = ctx["budget"], set(ctx["allowed"])
+    used = list(dict.fromkeys(c for s in plan.sections for c in s["components"]))
+    bad = [c for c in used if c not in allowed]
+    if bad:
+        raise PlanError(f"unknown or disabled component id(s) {bad}; use ONLY ids from the list")
+    if len(used) > b["max"]:
+        raise PlanError(f"the plan uses {len(used)} distinct components but this tier allows at most {b['max']}")
+    if len(used) < b["min"]:
+        raise PlanError(f"the plan uses {len(used)} distinct components but this tier needs at least {b['min']}")
+    heavy = [c for c in used if rb.is_heavy(c)]
+    if len(heavy) > b["max_heavy"]:
+        raise PlanError(f"the plan uses {len(heavy)} heavy components {heavy} but at most "
+                        f"{b['max_heavy']} are allowed")
+
+
+def parse_plan_reply(text: str, ctx: dict) -> Plan:
+    data = extract_json(text)
+    plan = Plan.from_data(data)
+    if ctx.get("use_rb"):
+        plan.sections = read_sections(data)
+        validate_components(plan, ctx)
+    return plan
+
+
 def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str,
-                      design_block: str = "") -> str:
+                      design_block: str = "", ctx: dict = None) -> str:
+    ctx = ctx or {}
+    design_text = ""
+    if ctx.get("use_skill"):
+        design_text += "DESIGN PLAYBOOK (follow it):\n" + design_skill.skill_text() + "\n\n"
+    if ctx.get("use_rb"):
+        design_text += rb.planner_block(ctx["budget"], ctx["tier_label"], ctx["allowed"])
     playbook = PLAYBOOKS.get(goal_type, "")
     hints = f"\nExtra context from the user: {context_hints}" if context_hints else ""
     size_hint = _settings.get().planning_hint()
@@ -576,6 +655,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         f"QUALITY CHECKLIST for this kind of task (turn the relevant items into "
         f"acceptance_check values):\n{playbook}\n"
         f"{design_block}"
+        f"{design_text}"
         f"Working directory: {ui_delegate.current_workspace_path}\n"
         f"Working directory contents:\n"
         f"{workspace_tree(ui_delegate.current_workspace_path)}\n\n"
@@ -633,12 +713,14 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
                     f"Design system resolved: {_design_headline(design)}", tag="tool")
         # Optional skill: when absent, the built-in quality bar is used silently.
     ui_delegate.design_system = design
+    ctx = design_context(goal_type, goal, context_hints)
+    ui_delegate.design_ctx = ctx
     prompt = build_plan_prompt(ui_delegate, goal, goal_type, context_hints,
-                               design_intel.format_for_prompt(design))
+                               design_intel.format_for_prompt(design), ctx)
 
     ui_delegate.log_terminal("Planner: deciding what this goal needs...", tag="info")
     ui_delegate.log_ai_status("Planning", "the Planner is deciding what the goal needs")
-    plan = _planner_json(ui_delegate, prompt, lambda t: Plan.from_data(extract_json(t)))
+    plan = _planner_json(ui_delegate, prompt, lambda t: parse_plan_reply(t, ctx))
     files = list(dict.fromkeys(f for st in plan.steps for f in st.files))
     brief = {"analysis": plan.reasoning}
     if files:
@@ -918,7 +1000,7 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
         for turn in ui.session_history[-MAX_HISTORY_TURNS:]:
             full_prompt += _shrink(turn) + "\n"
         full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
-                        f"{TOOL_REMINDER}\nAgent Choice:")
+                        f"{tool_reminder(ui)}\nAgent Choice:")
 
         data = call_role("coder", full_prompt, notify=ui.log_terminal,
                          stop=lambda: ui._stop_requested)
@@ -1034,6 +1116,10 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
     ui.verify_state = {"ok": False, "rejections": 0, "errors": [], "built": False}
     ui.require_verification = requires_verification(goal_type)
     ui.written_files = {}
+    ui.reactbits_installed = set()
+    ctx = getattr(ui, "design_ctx", None) or {}
+    if ctx.get("use_rb") and not getattr(plan, "sections", None):
+        ui.design_ctx = dict(ctx, use_rb=False)       # nothing planned: no tool, no rules
     ui.plan = plan
     st = RunState()
     every_n = _settings.get().replan_every_n
@@ -1054,16 +1140,28 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
                 if plan.all_done():
                     if not replan(ui, st, goal, goal_type, plan, "final", last):
                         break                                  # replanning skipped: finish
-                    if plan.finished and ui.require_verification \
-                            and not (_verify_state(ui) or {}).get("ok"):
-                        plan.finished, plan.summary = False, ""
-                        for kind, text in plan.apply_ops([{"op": "add_step", "step": {
-                                "title": "Verify the result in the browser",
-                                "instruction": "Open the page with browser_action and fix anything "
-                                               "reported until the check passes.",
-                                "acceptance_check": "browser check passes with no errors"}}]):
-                            ui.log_plan_change(kind, text + " (completion needs a browser check)")
-                        ui.update_checklist(plan)
+                    if plan.finished:
+                        # The Planner may not finish a build that has not been built and checked.
+                        vs = _verify_state(ui) or {}
+                        ctx_now = getattr(ui, "design_ctx", None) or {}
+                        gates = []
+                        if ctx_now.get("use_rb") and not vs.get("built"):
+                            gates.append(("Build the project", "Run `npm run build` and fix every "
+                                          "error until it passes.", "npm run build succeeds"))
+                        if ui.require_verification and not vs.get("ok"):
+                            gates.append(("Verify the result in the browser",
+                                          "Open the page with browser_action and fix anything "
+                                          "reported until the check passes.",
+                                          "browser check passes with no console errors"))
+                        if gates:
+                            plan.finished, plan.summary = False, ""
+                            for title, instr, check in gates:
+                                for kind, text in plan.apply_ops([{"op": "add_step", "step": {
+                                        "title": title, "instruction": instr,
+                                        "acceptance_check": check}}]):
+                                    ui.log_plan_change(
+                                        kind, text + " (completion needs a passing build/browser check)")
+                            ui.update_checklist(plan)
                     if plan.finished:
                         break
                     if plan.all_done():

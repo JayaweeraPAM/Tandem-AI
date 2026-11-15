@@ -135,9 +135,11 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
             return _browser(data, ui_delegate, workspace)
         elif tool in ("step_done", "complete"):
             return _step_done(data, ui_delegate)
+        elif tool == "add_component":
+            return _add_component(data, ui_delegate, workspace)
         else:
             msg = (f"Unknown tool: {tool!r}. Valid tools: write_file, read_file, "
-                   "run_command, browser_action, step_done")
+                   "run_command, browser_action, add_component, step_done")
             ui_delegate.log_terminal(msg, tag="error")
             return msg
 
@@ -157,6 +159,14 @@ def _write_file(data, ui_delegate, workspace) -> str:
     if not data.get("path"):
         return _missing(ui_delegate, "write_file", "path")
     body = data.get("content") or ""
+
+    ctx = getattr(ui_delegate, "design_ctx", None) or {}
+    if ctx.get("use_rb") and "components/reactbits/" in str(data["path"]).replace("\\", "/"):
+        msg = ("Refused to run write_file: React Bits components must never be hand-written. "
+               'Install them with {"tool":"add_component","ids":["<id>"]} (it copies the real source '
+               "into src/components/reactbits/) and import them.")
+        ui_delegate.log_terminal(msg, tag="error")
+        return msg
 
     # Truncated code is the most common way these runs produce a broken site.
     placeholder = re.search(r"(rest of (the )?code|your code here|\.\.\. ?omitted|TODO: fill)",
@@ -255,6 +265,73 @@ def _browser(data, ui_delegate, workspace) -> str:
     state["ok"] = bool(result.get("ok"))
     state["errors"] = result.get("errors", [])
     return result.get("text", "")
+
+
+def _add_component(data, ui_delegate, workspace) -> str:
+    """Install React Bits components: scaffold if needed, copy the real source, merge deps,
+    run npm install only when something changed. The Coder never writes these itself."""
+    import reactbits as rb
+    import settings
+    ctx = getattr(ui_delegate, "design_ctx", None) or {}
+    if not ctx.get("use_rb"):
+        return "Refused to run add_component: React Bits is not enabled for this build."
+    ids = data.get("ids") or ([data.get("id")] if data.get("id") else [])
+    ids = [str(i).strip() for i in (ids if isinstance(ids, list) else [ids]) if str(i).strip()]
+    if not ids:
+        return _missing(ui_delegate, "add_component", "ids")
+
+    disabled = settings.get().disabled_components()
+    budget = ctx.get("budget") or {"max": 0, "max_heavy": 0}
+    have = set(getattr(ui_delegate, "reactbits_installed", set()) or set())
+    unknown = [i for i in ids if rb.get(i) is None or i in disabled]
+    if unknown:
+        return (f"Refused to run add_component: {unknown} not available. Valid ids: "
+                + ", ".join(i for i in rb.ids() if i not in disabled))
+    total = have | set(ids)
+    if len(total) > budget["max"]:
+        return (f"Refused to run add_component: this build may use at most {budget['max']} React Bits "
+                f"components and {len(have)} are already installed.")
+    if sum(1 for i in total if rb.is_heavy(i)) > budget["max_heavy"]:
+        return (f"Refused to run add_component: at most {budget['max_heavy']} heavy (WebGL) "
+                "components are allowed for this build.")
+
+    created = rb.ensure_scaffold(workspace)
+    notes, installed, failed = [], [], []
+    for cid in ids:
+        try:
+            r = rb.install(cid, workspace)
+            installed.append(r)
+        except rb.ReactBitsError as e:
+            failed.append(f"{cid}: {e}")
+    if not installed:
+        return "FAILED: add_component installed nothing.\n" + "\n".join(failed) + (
+            "\nBuild that section with plain Tailwind instead; do not hand-write the component.")
+    ui_delegate.reactbits_installed = have | {r["id"] for r in installed}
+
+    added = rb.ensure_dev_deps(workspace)
+    probs = rb.tooling_problems(workspace)
+    needs_install = bool(created or added or any(r["deps_added"] for r in installed)
+                         or not os.path.isdir(os.path.join(workspace, "node_modules")))
+    npm = ""
+    if needs_install:
+        npm = _run_command({"command": "npm install"}, ui_delegate, workspace)
+        npm = npm.splitlines()[0] if npm else ""
+    lines = [f"Added {', '.join(r['id'] for r in installed)} to src/components/reactbits/."]
+    if created:
+        lines.append("Created project scaffold: " + ", ".join(created))
+    if needs_install:
+        lines.append(f"npm install: {npm}")
+    if failed:
+        lines.append("NOT installed: " + "; ".join(failed))
+    if probs:
+        lines.append("FIX BEFORE BUILDING: " + "; ".join(probs))
+    lines.append("Import and use them exactly like this (paths are relative to src/App.tsx):")
+    for r in installed:
+        lines.append(f"- {r['id']} [{r['weight']}]: {r['import']}\n  {r['usage_snippet']}")
+    ui_delegate.log_terminal("add_component: " + ", ".join(r["id"] for r in installed), tag="tool")
+    ui_delegate.refresh_file_tree()
+    _verify_state(ui_delegate)["ok"] = False
+    return "\n".join(lines)
 
 
 def _step_done(data, ui_delegate) -> str:
