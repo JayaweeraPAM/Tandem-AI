@@ -89,8 +89,7 @@ def tops():
 
 
 def plan_modal():
-    m = [t for t in tops() if t.title() == "Execution Plan"]
-    return m[0] if m else None
+    return a.plan_section if a.plan_section.reviewing else None
 
 
 def keyup(widget):
@@ -111,6 +110,8 @@ def edit_and_approve():
     res["modal_in_review"] = m is not None
     if m is None:
         return
+    buttons(m, "Edit")[0].invoke()            # review is read-only until Edit is pressed
+    m.update()
     entries = lambda: [w for w in walk(m) if isinstance(w, ctk.CTkEntry) and w.get().startswith("Write ")]
     # edit step 1's title + instruction
     e = entries()[0]
@@ -128,8 +129,7 @@ def edit_and_approve():
     ents[0].delete(0, "end"); ents[0].insert(0, "Extra"); keyup(ents[0])
     tbs = [w for w in walk(m) if isinstance(w, ctk.CTkTextbox)]
     tbs[-1].insert("1.0", "do extra"); keyup(tbs[-1])
-    labels = [str(w.cget("text")) for w in walk(m) if isinstance(w, ctk.CTkLabel)]
-    res["edited_headline"] = any("edited by you" in t for t in labels)
+    res["edited_headline"] = "edited by you" in m.sub_lbl.cget("text")
     buttons(m, "Approve & run")[0].invoke()
 
 

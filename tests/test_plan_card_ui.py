@@ -63,16 +63,16 @@ def walk(w):
 
 
 def check():
-    tops = [w for w in a.winfo_children() if isinstance(w, ctk.CTkToplevel)]
-    m = [t for t in tops if t.title() == "Execution Plan"]
-    res["modal"] = bool(m)
-    if m:
-        tx = [str(w.cget("text")) for w in walk(m[0]) if isinstance(w, ctk.CTkLabel)]
-        res["headline"] = "Planner chose 14 steps · high complexity" in tx
-        res["reasoning"] = any("Big refactor" in t for t in tx)
-        res["steps_shown"] = sum(1 for w in walk(m[0]) if isinstance(w, ctk.CTkEntry)
-                                 and w.get().startswith("Step ")) == 14
-        res["no_up_to"] = not any("Up to" in t for t in tx)
+    ps = a.plan_section
+    res["modal"] = ps.reviewing                                   # plan waits in the right panel
+    labels = [str(w.cget("text")) for w in walk(ps) if isinstance(w, ctk.CTkLabel)]
+    res["headline"] = ps.count_lbl.cget("text") == "14 steps" and "high" in ps.sub_lbl.cget("text")
+    res["reasoning"] = "Big refactor" in ps.reason_lbl.cget("text")
+    res["steps_shown"] = sum(1 for t in labels if t.startswith("Step ")) == 14
+    res["no_up_to"] = not any("Up to" in t for t in labels)
+    feed = [str(w.cget("text")) for w in walk(a.ai_feed) if isinstance(w, ctk.CTkLabel)]
+    res["feed_card"] = any("Planner chose 14 steps" in t for t in feed)
+    res["no_modal"] = not [w for w in a.winfo_children() if isinstance(w, ctk.CTkToplevel)]
     a.destroy()
 
 
@@ -81,5 +81,5 @@ a.after(300, a.start_agent_pipeline)
 a.after(6000, check)
 a.mainloop()
 print(res)
-assert all(res.get(k) for k in ("modal", "headline", "reasoning", "steps_shown", "no_up_to")), res
+assert all(res.get(k) for k in ("modal", "headline", "reasoning", "steps_shown", "no_up_to", "feed_card", "no_modal")), res
 print("plan card UI test passed")

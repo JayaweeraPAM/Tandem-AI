@@ -90,11 +90,9 @@ def tops():
 
 
 def approve():
-    m = [t for t in tops() if t.title() == "Execution Plan"]
-    res["plan_modal"] = bool(m)
-    if m:
-        btn = [w for w in walk(m[0]) if isinstance(w, ctk.CTkButton) and "Approve" in w.cget("text")][0]
-        btn.invoke()
+    res["plan_modal"] = a.plan_section.reviewing
+    if a.plan_section.reviewing:
+        a.plan_section.approve_btn.invoke()
 
 
 def finish():

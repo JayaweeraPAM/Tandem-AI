@@ -69,7 +69,7 @@ def tops():
 def check_failure():
     t = [x for x in tops() if x.title() == "Planner failed"]
     res["dialog"] = bool(t)
-    res["plan_modal_open"] = any(x.title() == "Execution Plan" for x in tops())
+    res["plan_modal_open"] = a.plan_section.reviewing
     if t:
         tx = " | ".join(texts(t[0]))
         res["has_402"] = "HTTP 402" in tx and "billing required" in tx
@@ -85,10 +85,10 @@ def click_generic():
 
 
 def check_generic():
-    m = [x for x in tops() if x.title() == "Execution Plan"]
+    ps = a.plan_section
     res["titles"] = [x.title() for x in tops()]
-    res["generic_modal"] = bool(m) and any("GENERIC plan" in x for x in texts(m[0]))
-    res["not_bound_enter"] = bool(m) and not m[0].bind("<Return>")
+    res["generic_modal"] = ps.reviewing and "GENERIC" in ps.reason_lbl.cget("text")
+    res["not_bound_enter"] = ps.reviewing and str(ps.approve_btn.cget("state")) == "normal"         and a._agent_running                                   # waiting for a click, never auto-approved
     a.destroy()
 
 

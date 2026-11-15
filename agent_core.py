@@ -906,6 +906,18 @@ def _tail(text: str, n: int = VERIFY_TAIL_CHARS) -> str:
     return text if len(text) <= n else "..." + text[-n:]
 
 
+def live_hints(ui, fallback: str = "") -> str:
+    """The context hints as they are right now. The user can edit them mid-run; the latest text
+    reaches the Planner at its next review and the Coder on its next call."""
+    h = getattr(ui, "live_hints", None)
+    return fallback if h is None else h
+
+
+def _hints_line(ui) -> str:
+    h = live_hints(ui, "").strip()
+    return f"USER CONTEXT HINTS (latest, follow them): {h}\n\n" if h else ""
+
+
 def build_replan_prompt(ui, goal: str, goal_type: str, plan: Plan, trigger: str,
                         last: dict) -> str:
     """Only what the Planner needs: the plan state, the verify output tail and a
@@ -924,6 +936,7 @@ def build_replan_prompt(ui, goal: str, goal_type: str, plan: Plan, trigger: str,
         "adjust the plan only if needed. Prefer {\"op\":\"continue\"} when the plan is "
         "still right; do not pad the plan.\n\n"
         f"GOAL ({goal_type}): {goal[:300]}\n\n"
+        f"{_hints_line(ui)}"
         f"{plan.state_text()}\n\n"
         f"WHY YOU ARE BEING CALLED: {trigger}\n"
         f"LAST STEP: {last.get('step', '-')} -> {last.get('status', '-')}\n"
@@ -996,7 +1009,8 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
 
         ui.log_terminal(f"\n--- {step.id}: {step.title}"
                         + (f"  (retry {attempt_no})" if attempt_no > 1 else "") + " ---")
-        full_prompt = build_system_prompt(ui, goal_type, goal, plan, context_hints, step) + "\n\n"
+        full_prompt = build_system_prompt(ui, goal_type, goal, plan,
+                                          live_hints(ui, context_hints), step) + "\n\n"
         for turn in ui.session_history[-MAX_HISTORY_TURNS:]:
             full_prompt += _shrink(turn) + "\n"
         full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
