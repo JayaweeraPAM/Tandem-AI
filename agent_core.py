@@ -489,14 +489,8 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
             if design:
                 ui_delegate.log_terminal(
                     f"Design system resolved: {_design_headline(design)}", tag="tool")
-            else:
-                ui_delegate.log_terminal(
-                    "Design catalogue returned no match - using the built-in quality bar.",
-                    tag="error")
-        else:
-            ui_delegate.log_terminal(
-                "ui-ux-pro-max skill not found - using the built-in quality bar.",
-                tag="error")
+            # No match: quietly use the built-in quality bar.
+        # Optional skill: when absent, fall back to the built-in quality bar silently.
     ui_delegate.design_system = design
     design_block = design_intel.format_for_prompt(design)
     prompt = (

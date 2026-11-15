@@ -110,10 +110,7 @@ class AgentGUI(ctk.CTk):
         if design_intel.is_available():
             self.log_terminal("Design    : ui-ux-pro-max catalogue loaded "
                               "(palette, type pairing and motion per build)")
-        else:
-            self.log_terminal(
-                f"Design    : ui-ux-pro-max not found at {UIUX_SKILL_DIR} — "
-                "falling back to the built-in quality bar", tag="error")
+        # Optional skill: when absent the built-in design prompt is used, silently.
         self.log_terminal("Ready.\n")
 
         # ── Shortcuts ──────────────────────────────────────────────────────
