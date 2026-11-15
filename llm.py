@@ -61,3 +61,47 @@ def status_color(pid: str) -> str:
         return "#6B6B75"
     s = status.get(pid)
     return "#6B6B75" if not s else ("#30D158" if s[0] == "ok" else "#FF453A")
+
+
+# ── Role calls ────────────────────────────────────────────────────────────
+from providers import ChatOptions  # noqa: E402
+
+
+def resolve_role(role: str) -> dict:
+    """Role settings with the Reviewer -> Planner default applied."""
+    S = settings.get()
+    r = S.role(role)
+    if role == "reviewer" and (r.get("use_planner") or not r.get("model")):
+        r = S.role("planner")
+    return r
+
+
+def role_options(r: dict, provider_kind: str) -> ChatOptions:
+    return ChatOptions(
+        temperature=r.get("temperature"), max_tokens=r.get("max_tokens"),
+        num_ctx=r.get("num_ctx") if provider_kind == "ollama" else None,
+        keep_alive=settings.get().keep_alive if provider_kind == "ollama" else None,
+        timeout=float(r.get("timeout") or 120))
+
+
+def call_role(role: str, prompt: str) -> dict:
+    """Run one prompt on a role's provider/model.
+
+    Returns the legacy dict shape the agent loop expects:
+    {"response", "thinking", "eval_count", "prompt_eval_count", "provider", "model"}
+    or {"error": "..."} on failure. Blocking: call from a worker thread.
+    """
+    r = resolve_role(role)
+    pid, model = r["provider"], r["model"]
+    try:
+        if not model:
+            raise ProviderError("bad_request", f"No model selected for the {role} role")
+        prov = get_provider(pid)
+        res = prov.chat(model, [{"role": "user", "content": prompt}],
+                        role_options(r, prov.cfg.kind))
+    except ProviderError as e:
+        return {"error": redact.redact(str(e)), "kind": e.kind}
+    return {"response": res.text, "thinking": res.thinking,
+            "eval_count": res.usage.completion_tokens,
+            "prompt_eval_count": res.usage.prompt_tokens,
+            "provider": pid, "model": model, "latency_ms": res.latency_ms}

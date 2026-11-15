@@ -4,7 +4,7 @@ import json
 import threading
 from typing import List
 from memory import build_memory_context, append_session
-from api_client import call_ollama
+from llm import call_role
 from tools import execute_tool, parse_tool_call
 import design_intel
 
@@ -531,7 +531,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
 
     ui_delegate.log_terminal("Brainstorming model: analysing the task...", tag="info")
     ui_delegate.log_ai_status("Planning", "brainstorming model analysing the task")
-    data = call_ollama(model, prompt, timeout=240)
+    data = call_role("planner", prompt)
     if "error" in data:
         ui_delegate.log_terminal(
             f"Brainstorming failed ({data['error']}) - using the default plan.", tag="error")
@@ -588,7 +588,7 @@ def consult_brainstorming(ui_delegate, model: str, goal: str, goal_type: str,
                              tag="info")
     ui_delegate.log_ai_role_step("analyze", "Diagnose blocked implementation",
                                  role="brainstorming")
-    data = call_ollama(model, prompt, timeout=240)
+    data = call_role("reviewer", prompt)
     if "error" in data:
         ui_delegate.log_ai_result(False, f"Brainstorming consult failed: {data['error']}")
         return ""
@@ -741,7 +741,7 @@ def agent_loop(ui_delegate, goal: str, max_steps: int, goal_type: str,
             full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
                             f"{TOOL_REMINDER}\nAgent Choice:")
 
-            response_data = call_ollama(coding_model, full_prompt)
+            response_data = call_role("coder", full_prompt)
 
             if "error" in response_data:
                 # json.dumps so quotes/newlines in the error text can't produce invalid JSON.

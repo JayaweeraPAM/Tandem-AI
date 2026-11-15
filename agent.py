@@ -26,7 +26,9 @@ from config import (MEMORY_ROOT, BRAINSTORMING_MODEL_NAME,
 from utils import strip_ansi
 from memory import load_memory, save_memory, memory_file
 from telemetry import cpu_power_estimate, gpu_stats
-from api_client import fetch_ollama_models_sync
+import llm
+import settings as _settings
+from role_panel import RolePanel
 from agent_core import start_agent_thread, start_planning_thread, brief_summary
 from ai_output import StepFeed
 import design_intel
@@ -97,7 +99,7 @@ class AgentGUI(ctk.CTk):
         self.update_hardware_telemetry()
         self.refresh_memory_panel()
         self.refresh_file_tree()          # auto-populate on launch
-        self.fetch_ollama_models()        # fetch available Ollama models
+        self.role_panel.probe_async()     # status dots + model lists, off the UI thread
 
         self.log_terminal("=== Tandem AI — Console Initialized ===")
         for note in paths.migration_notes:
@@ -158,20 +160,12 @@ class AgentGUI(ctk.CTk):
         
         # ── Model configuration ──────────────────────────────────────────
         # Two independent roles: one model does the thinking, one does the work.
-        ctk.CTkLabel(sb, text="MODEL CONFIGURATION",
+        ctk.CTkLabel(sb, text="MODEL ROLES",
                      font=ctk.CTkFont(size=10, weight="bold"),
                      text_color="#6e7681").pack(anchor="w", padx=14, pady=(8, 2))
 
-        self.brainstorming_model_var = ctk.StringVar(value=BRAINSTORMING_MODEL_NAME)
-        self.brainstorming_model_menu = self._build_role_selector(
-            sb, "Brainstorming Model", self.brainstorming_model_var)
-
-        self.coding_model_var = ctk.StringVar(value=CODING_MODEL_NAME)
-        self.coding_model_menu = self._build_role_selector(
-            sb, "Coding Model", self.coding_model_var)
-
-        ctk.CTkLabel(sb, text="Endpoint: Local Ollama",
-                     font=ctk.CTkFont(size=11), text_color="#6e7681").pack(anchor="w", padx=14, pady=1)
+        self.role_panel = RolePanel(sb, on_warn=self._check_vram)
+        self.role_panel.pack(fill="x")
 
         self.workspace_lbl = ctk.CTkLabel(sb,
                      text=f"📁 {os.path.basename(self.current_workspace_path)}",
@@ -349,8 +343,8 @@ class AgentGUI(ctk.CTk):
         self._settings_win = SettingsWindow(self, on_change=self._providers_changed)
 
     def _providers_changed(self):
-        """Hook: provider/model data changed in Settings."""
-        pass
+        """Provider/model data changed in Settings: redraw the role panel."""
+        self.role_panel.refresh()
 
     def _sep(self, parent):
         """Draw a thin horizontal separator."""
@@ -364,11 +358,11 @@ class AgentGUI(ctk.CTk):
 
     def get_brainstorming_model(self) -> str:
         """The model that analyses, brainstorms and plans."""
-        return self.brainstorming_model_var.get() or BRAINSTORMING_MODEL_NAME
+        return llm.resolve_role("planner")["model"] or BRAINSTORMING_MODEL_NAME
 
     def get_coding_model(self) -> str:
         """The model that writes files, runs commands and drives the browser."""
-        return self.coding_model_var.get() or CODING_MODEL_NAME
+        return llm.resolve_role("coder")["model"] or CODING_MODEL_NAME
 
     # ── Centre tabbed panel ───────────────────────────────────────────────
     def _build_center_panel(self):
@@ -1468,44 +1462,9 @@ class AgentGUI(ctk.CTk):
             self.log_terminal(f"⚠️  Diff error: {e}", tag="error")
 
     # Browser actions moved to browser.py
-    def fetch_ollama_models(self):
-        def task():
-            models = fetch_ollama_models_sync(timeout=2)
-            if not models:
-                models = [
-                    BRAINSTORMING_MODEL_NAME,
-                    CODING_MODEL_NAME,
-                    "qwen3:8b",
-                    "deepseek-coder:6.7b",
-                    "qwen2.5vl:7b",
-                    "llama3.1:8b-instruct-q5_K_M",
-                    "qwen3.5:latest",
-                    "qwen3.5:9b",
-                    "deepseek-coder-v2:16b-lite-base-q3_K_S",
-                    "deepseek-r1:8b-0528-qwen3-q4_K_M"
-                ]
-                models = list(dict.fromkeys(models))   # role defaults may repeat
-            self.after(0, lambda: self._update_model_menu(models))
-
-        threading.Thread(target=task, daemon=True).start()
-
-    def _update_model_menu(self, models: List[str]):
-        """Both role selectors draw from the same provider list, independently."""
-        if not models:
-            return
-        for menu, var, default in (
-                (self.brainstorming_model_menu, self.brainstorming_model_var,
-                 BRAINSTORMING_MODEL_NAME),
-                (self.coding_model_menu, self.coding_model_var, CODING_MODEL_NAME)):
-            current = var.get()
-            menu.configure(values=models)
-            # Keep the role's own choice; only fall back when it isn't installed.
-            if current in models:
-                var.set(current)
-            elif default in models:
-                var.set(default)
-            else:
-                var.set(models[0])
+    def _check_vram(self):
+        """Hook for the non-blocking VRAM warning (Step 6)."""
+        pass
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
