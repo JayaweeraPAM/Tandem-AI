@@ -107,6 +107,7 @@ def _walk(w):
 
 
 a.after(800, go)
+a.update()
 a.mainloop()
 print(res)
 assert res["new"] == (True, 2, 0, "pending", True), res

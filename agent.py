@@ -12,6 +12,7 @@ Fixes applied:
 
 import os
 import threading
+import tkinter as tk
 import datetime
 from pathlib import Path
 from typing import List
@@ -41,6 +42,8 @@ import design_intel
 from tools import parse_tool_call
 import theme as T
 from app_shell import AppShell
+import branding
+import glass
 
 # ── GUI Appearance ────────────────────────────────────────────────────────────
 ctk.set_appearance_mode("Dark")
@@ -66,20 +69,45 @@ def new_build_workspace() -> Path:
 
 SIDEBAR_W = 300                # left sidebar width
 RIGHT_PANEL_W = 340            # fixed width of the plan / run-settings column
-NARROW_BELOW = 1200            # below this window width the column becomes a drawer
+NARROW_BELOW = 1300            # below this window width the column becomes a drawer
 
 
 # ╔══════════════════════════════════════════════════════════════════════════════
 # ║  MAIN GUI
 # ╚══════════════════════════════════════════════════════════════════════════════
 
+class _ChipAdapter:
+    """Keeps the CTkLabel-style goal_chip API (configure/grid/grid_remove/cget/winfo_ismapped)."""
+
+    def __init__(self, composer):
+        self.c = composer
+
+    def configure(self, **kw):
+        if "text" in kw:
+            self.c.chip.configure(text=kw["text"])
+
+    def grid(self, *a, **k):
+        self.c.set_chip(self.c.chip.cget("text"))
+
+    def grid_remove(self):
+        self.c.set_chip("")
+
+    def cget(self, key):
+        return self.c.chip.cget(key)
+
+    def winfo_ismapped(self):
+        return bool(self.c.chip.cget("text")) and self.c.chip.winfo_ismapped()
+
+
 class AgentGUI(AppShell, ctk.CTk):
     def __init__(self):
         super().__init__()
         _redact.refresh()
         _redact.install_logging_filter()
+        branding.set_app_id()
         self.title("Tandem AI — Workspace")
         self.geometry("1500x900")
+        branding.apply_window_icon(self)
         self.resizable(True, True)
 
         # ── State ──────────────────────────────────────────────────────────
@@ -142,6 +170,7 @@ class AgentGUI(AppShell, ctk.CTk):
         self.configure(fg_color=T.BG_APP)
         self.grid_columnconfigure(0, weight=0, minsize=SIDEBAR_W)   # sidebar
         self.grid_columnconfigure(1, weight=1)                      # centre tabs
+        self.grid_columnconfigure(2, weight=0)                      # right sidebar (files + plan)
         self.grid_rowconfigure(0, weight=0)                         # header
         self.grid_rowconfigure(1, weight=1)                         # work area
         self.grid_rowconfigure(2, weight=0)                         # footer
@@ -190,7 +219,7 @@ class AgentGUI(AppShell, ctk.CTk):
     def _build_sidebar(self):
         # Outer fixed-width container
         sb_outer = ctk.CTkFrame(self, width=SIDEBAR_W, corner_radius=0, fg_color=T.BG_SIDE)
-        sb_outer.grid(row=1, column=0, rowspan=2, sticky="nsew")
+        sb_outer.grid(row=1, column=0, sticky="nsew")
         sb_outer.grid_propagate(False)
         self.sb_outer = sb_outer
         sb_outer.grid_rowconfigure(0, weight=1)
@@ -214,6 +243,12 @@ class AgentGUI(AppShell, ctk.CTk):
         self.vram_warn_lbl = ctk.CTkLabel(sb, text="", justify="left", wraplength=240,
                                           font=ctk.CTkFont(size=10), text_color="#FF9F0A")
         self.vram_warn_lbl.pack(anchor="w", padx=14, pady=(2, 0))
+
+        # Run configuration lives here (moved from the right panel)
+        rc_wrap = ctk.CTkFrame(sb, fg_color="transparent")
+        rc_wrap.pack(fill="x")
+        rc_wrap.grid_columnconfigure(0, weight=1)
+        self._build_run_settings(rc_wrap)
 
         # Run control, always one click away
         self.stop_btn = ctk.CTkButton(sb, text="\u25a0  Stop agent", height=32,
@@ -268,26 +303,6 @@ class AgentGUI(AppShell, ctk.CTk):
                      ).pack(fill="x", padx=8)
         self.power_spark = Sparkline(pw, colour=T.ORANGE, height=26)
         self.power_spark.pack(fill="x", padx=8, pady=(2, 7))
-
-        # ── Workspace files ───────────────────────────────────────────────
-        def files_tools(parent):
-            f = ctk.CTkFrame(parent, fg_color="transparent")
-            for text, cmd in (("\u21bb", self.refresh_file_tree), ("\U0001F4C1", self.browse_workspace_folder)):
-                ctk.CTkButton(f, text=text, width=26, height=22, corner_radius=6, fg_color="transparent",
-                              hover_color=T.BG_HOVER, text_color=T.TEXT_SEC, font=ctk.CTkFont(size=12),
-                              command=cmd).pack(side="left", padx=1)
-            return f
-        files = Collapsible(sb, "Workspace files", key="files", right=files_tools)
-        files.pack(fill="x", padx=12, pady=(10, 2))
-        self.workspace_lbl = ctk.CTkLabel(files.body, text=f"\u25a3 {os.path.basename(self.current_workspace_path)}",
-                                          anchor="w", text_color=T.BLUE,
-                                          font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"))
-        self.workspace_lbl.pack(fill="x", padx=4, pady=(4, 2))
-        self.file_tree = ctk.CTkScrollableFrame(files.body, height=240, fg_color=T.BG_ELEV, corner_radius=10,
-                                                border_width=1, border_color=T.BORDER,
-                                                scrollbar_button_color="#222230",
-                                                scrollbar_button_hover_color="#333340")
-        self.file_tree.pack(fill="x", padx=2, pady=2)
 
         # ── Folder memory ─────────────────────────────────────────────────
         memory = Collapsible(sb, "Folder memory", key="memory", open_default=False)
@@ -519,7 +534,7 @@ class AgentGUI(AppShell, ctk.CTk):
         self.tl_time.pack(side="left", padx=3)
 
         self.drawer_btn = ctk.CTkButton(
-            ai_bar, text="Plan \u25b8", width=72, height=26, fg_color=T.BG_ELEV,
+            ai_bar, text="Files & Plan \u25b8", width=110, height=26, fg_color=T.BG_ELEV,
             hover_color=T.BG_HOVER, text_color=T.TEXT_SEC, border_width=1, border_color=T.BORDER,
             font=ctk.CTkFont(family=T.ui_family(), size=11), corner_radius=8,
             command=self.toggle_drawer)
@@ -533,27 +548,14 @@ class AgentGUI(AppShell, ctk.CTk):
                       command=self.clear_ai_output,
                       corner_radius=8).grid(row=0, column=6, sticky="e", padx=4)
 
-        # A small requested height lets grid shrink the feed; weight=1 still
-        # expands it to fill the tab. Without this, its content size pushes
-        # the composer off the bottom of the window.
         self.ai_feed = StepFeed(mid, height=180)
         self.ai_feed.token_source = lambda: self._token_counter     # per-card token spend
         self.ai_feed.grid(row=1, column=0, sticky="nsew")
+        # room under the last card for the floating composer (kept in sync by _composer_geometry)
+        self._feed_spacer = ctk.CTkFrame(self.ai_feed, height=170, fg_color="transparent")
+        self._feed_spacer.grid(row=4000, column=0, sticky="ew")
         self._build_composer(mid)
-
-        # Right panel: fixed width, plan (about 60%) over run settings (about 40%).
-        self.right_panel = ctk.CTkFrame(ai_frame, width=RIGHT_PANEL_W, fg_color="transparent")
-        self.right_panel.grid(row=0, column=1, sticky="ns", padx=(8, 2))
-        self.right_panel.grid_propagate(False)
-        self.right_panel.grid_columnconfigure(0, weight=1)
-        self.right_panel.grid_rowconfigure(0, weight=3)
-        self.right_panel.grid_rowconfigure(1, weight=2, minsize=250)
-        self.plan_section = PlanSection(self.right_panel, on_approve=self._on_plan_approve,
-                                        on_cancel=self._on_plan_cancel,
-                                        on_toggle=self._on_plan_toggle)
-        self.plan_section.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
-        self.checklist = self.plan_section                  # older name, still used by callers/tests
-        self._build_run_settings(self.right_panel)
+        self._build_right_sidebar()
         self._wide, self._drawer_open, self._layout_job = True, False, None
         self.bind("<Configure>", self._on_resize, add="+")
 
@@ -577,54 +579,27 @@ class AgentGUI(AppShell, ctk.CTk):
     COMPOSER_PLACEHOLDER = "Enter instructions for your agents...  e.g. a premium landing page for a coffee shop"
 
     def _build_composer(self, parent):
-        shell = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=18,
-                             border_width=1, border_color=T.BORDER_HI)
-        shell.grid(row=2, column=0, sticky="ew", pady=(10, 2))
-        self.composer_shell = shell
-        shell.grid_columnconfigure(0, weight=1)
-
-        # The goal being worked on, read-only, while a run is active.
-        self.goal_chip = ctk.CTkLabel(
-            shell, text="", anchor="w", justify="left", wraplength=620, height=24,
-            fg_color=T.BG_ELEV_2, corner_radius=T.R_PILL, text_color=T.TEXT_SEC,
-            font=ctk.CTkFont(family=T.ui_family(), size=11))
-        self.goal_chip.grid(row=0, column=0, sticky="ew", padx=14, pady=(10, 0))
-        self.goal_chip.grid_remove()
-
-        # ── the prompt itself ─────────────────────────────────────────────
-        self.agent_goal_box = ctk.CTkTextbox(
-            shell, height=96, fg_color="transparent", border_width=0,
-            wrap="word", text_color=T.TEXT,
-            font=ctk.CTkFont(family=T.ui_family(), size=14),
-            activate_scrollbars=True)
-        self.agent_goal_box.grid(row=1, column=0, sticky="ew",
-                                 padx=(16, 12), pady=(10, 4))
+        """Floating glass composer (glass.py). Mode / Tier / Run / Context live in Run configuration."""
+        self.composer = glass.GlassComposer(parent, self, on_submit=self._send_or_stop,
+                                            on_geometry=self._composer_geometry)
+        self.agent_goal_box = self.composer.text
+        self.agent_send_btn = self.composer.button
+        self.agent_hint_lbl = self.composer.hint
+        self.composer_shell = self.composer.band
+        self.goal_chip = _ChipAdapter(self.composer)
         self._composer_placeholder_on()
         self.agent_goal_box.bind("<FocusIn>", self._composer_placeholder_off)
         self.agent_goal_box.bind("<FocusOut>", lambda e: self._composer_placeholder_on())
-        # the electric-blue ring tells you where you are typing
-        self.agent_goal_box._textbox.bind(
-            "<FocusIn>", lambda e: shell.configure(border_color=T.BLUE), add="+")
-        self.agent_goal_box._textbox.bind(
-            "<FocusOut>", lambda e: shell.configure(border_color=T.BORDER_HI), add="+")
-        # Enter sends, Shift+Enter makes a new line.
         self.agent_goal_box.bind("<Return>", self._composer_return)
         self.agent_goal_box.bind("<Shift-Return>", lambda e: None)
+        parent.bind("<Configure>", lambda e: self.composer.layout(), add="+")
+        self.after(250, self.composer.layout)
 
-        row = ctk.CTkFrame(shell, fg_color="transparent")
-        row.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 10))
-        row.grid_columnconfigure(0, weight=1)
-        self.agent_hint_lbl = ctk.CTkLabel(
-            row, text="Enter to run · Shift+Enter for a new line",
-            text_color=T.TEXT_TERT, anchor="w",
-            font=ctk.CTkFont(family=T.ui_family(), size=10))
-        self.agent_hint_lbl.grid(row=0, column=0, sticky="w", padx=(6, 0))
-        self.agent_send_btn = ctk.CTkButton(
-            row, text="Run  \u25b6", width=92, height=32,
-            font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"),
-            fg_color=T.BLUE, hover_color="#3B9BFF", text_color="#FFFFFF",
-            corner_radius=10, command=self._send_or_stop)
-        self.agent_send_btn.grid(row=0, column=1, sticky="e", padx=(0, 4))
+    def _composer_geometry(self, band_h: int):
+        try:
+            self._feed_spacer.configure(height=band_h + 8)
+        except Exception:
+            pass
 
     def _send_or_stop(self):
         if self._agent_running:
@@ -637,12 +612,12 @@ class AgentGUI(AppShell, ctk.CTk):
     def _build_run_settings(self, parent):
         card = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=T.R_CARD,
                             border_width=1, border_color=T.BORDER)
-        card.grid(row=1, column=0, sticky="nsew")
+        card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
         card.grid_columnconfigure(0, weight=1)
         self.run_settings_card = card
         self._cfg_open = True
         cfg = Collapsible(card, "Run configuration", key="runcfg", on_toggle=self._on_cfg_toggle)
-        cfg.grid(row=0, column=0, sticky="nsew", padx=12, pady=(10, 8))
+        cfg.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
         self._cfg = cfg
         self._cfg_open = cfg.open
         body = cfg.body
@@ -713,21 +688,14 @@ class AgentGUI(AppShell, ctk.CTk):
         except Exception:
             pass
 
-    # the plan and the run configuration trade space when one is collapsed
     def _on_plan_toggle(self, _open):
-        self._balance_right_panel()
+        pass                                        # the splitter, not collapsing, shares the height now
 
     def _on_cfg_toggle(self, open_):
         self._cfg_open = open_
-        self._balance_right_panel()
 
     def _balance_right_panel(self):
-        rp = self.right_panel
-        p, c = self.plan_section.open, self._cfg_open
-        rp.grid_rowconfigure(0, weight=3 if p else 0, minsize=0 if p else 48)
-        rp.grid_rowconfigure(1, weight=(2 if c else 0) if p else (1 if c else 0),
-                             minsize=250 if c else 48)
-        self.run_settings_card.grid_configure(sticky="nsew" if c else "new")
+        pass
 
     def _on_hints_edit(self):
         """Hints stay editable during a run; the Planner sees the latest text at its next review."""
@@ -735,7 +703,71 @@ class AgentGUI(AppShell, ctk.CTk):
         if self._agent_running:
             self.agent_hint_note.configure(text="Applies from the next plan review.")
 
-    # ── responsive: below 1200 px the right panel becomes a drawer ──────────────
+    # ── right sidebar: files on top, execution plan below, draggable splitter ──────────────
+    def _build_right_sidebar(self):
+        rs = ctk.CTkFrame(self, width=RIGHT_PANEL_W, fg_color=T.BG_SIDE, corner_radius=0)
+        rs.grid(row=1, column=2, sticky="nsew")
+        rs.grid_propagate(False)
+        rs.grid_columnconfigure(0, weight=1)
+        rs.grid_rowconfigure(0, weight=1)
+        self.right_panel = rs
+        ctk.CTkFrame(rs, width=1, fg_color=T.BORDER, corner_radius=0).place(x=0, y=0, relheight=1.0)
+        pw = tk.PanedWindow(rs, orient="vertical", sashwidth=7, bg=T.BORDER, bd=0, sashrelief="flat",
+                            opaqueresize=True)
+        pw.grid(row=0, column=0, sticky="nsew", padx=(1, 0))
+        self.right_split = pw
+        files_pane = ctk.CTkFrame(pw, fg_color=T.BG_SIDE, corner_radius=0)
+        plan_pane = ctk.CTkFrame(pw, fg_color=T.BG_SIDE, corner_radius=0)
+        pw.add(files_pane, minsize=150, stretch="always")
+        pw.add(plan_pane, minsize=240, stretch="always")
+
+        head = ctk.CTkFrame(files_pane, fg_color="transparent")
+        head.pack(fill="x", padx=12, pady=(10, 0))
+        ctk.CTkLabel(head, text="WORKSPACE FILES", text_color=T.TEXT_TERT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold")).pack(side="left")
+        for text, cmd in (("\U0001F4C1", self.browse_workspace_folder), ("\u21bb", self.refresh_file_tree)):
+            ctk.CTkButton(head, text=text, width=26, height=22, corner_radius=6, fg_color="transparent",
+                          hover_color=T.BG_HOVER, text_color=T.TEXT_SEC, font=ctk.CTkFont(size=12),
+                          command=cmd).pack(side="right", padx=1)
+        self.workspace_lbl = ctk.CTkLabel(files_pane, text=f"\u25a3 {os.path.basename(self.current_workspace_path)}",
+                                          anchor="w", text_color=T.BLUE,
+                                          font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"))
+        self.workspace_lbl.pack(fill="x", padx=14, pady=(4, 2))
+        self.file_tree = ctk.CTkScrollableFrame(files_pane, fg_color=T.BG_ELEV, corner_radius=10,
+                                                border_width=1, border_color=T.BORDER,
+                                                scrollbar_button_color="#222230",
+                                                scrollbar_button_hover_color="#333340")
+        self.file_tree.pack(fill="both", expand=True, padx=10, pady=(2, 8))
+
+        self.plan_section = PlanSection(plan_pane, on_approve=self._on_plan_approve,
+                                        on_cancel=self._on_plan_cancel, on_toggle=self._on_plan_toggle)
+        self.plan_section.pack(fill="both", expand=True, padx=10, pady=(8, 10))
+        self.checklist = self.plan_section                  # older name, still used by callers/tests
+        pw.bind("<ButtonRelease-1>", lambda e: self._save_split())
+        self._split_tries = 0
+        self.after(200, self._restore_split)
+
+    def _restore_split(self):
+        pw = self.right_split
+        h = pw.winfo_height()
+        if h < 250 and self._split_tries < 25:
+            self._split_tries += 1
+            self.after(150, self._restore_split)
+            return
+        frac = float(_settings.get().data["ui"].get("files_plan_split", 0.36) or 0.36)
+        try:
+            pw.sash_place(0, 0, int(h * max(0.15, min(0.7, frac))))
+        except tk.TclError:
+            pass
+
+    def _save_split(self):
+        try:
+            h = max(1, self.right_split.winfo_height())
+            _settings.get().set_ui(files_plan_split=round(self.right_split.sash_coord(0)[1] / h, 3))
+        except Exception:
+            pass
+
+    # ── responsive: below 1300 px the right sidebar becomes a drawer ──────────────
 
     def _on_resize(self, event):
         if event.widget is not self:
@@ -746,19 +778,20 @@ class AgentGUI(AppShell, ctk.CTk):
 
     def _apply_layout(self):
         self._layout_job = None
-        wide = self.winfo_width() >= NARROW_BELOW
+        scale = ctk.ScalingTracker.get_window_scaling(self) or 1.0
+        wide = self.winfo_width() / scale >= NARROW_BELOW      # logical px, so 125% displays match the spec
         if wide == self._wide:
             return
         self._wide = wide
         if wide:
             self.drawer_btn.grid_remove()
             self.right_panel.place_forget()
-            self.right_panel.grid(row=0, column=1, sticky="ns", padx=(8, 2))
+            self.right_panel.grid(row=1, column=2, sticky="nsew")
             self._drawer_open = False
         else:
             self.right_panel.grid_remove()
             self.drawer_btn.grid()
-            self.drawer_btn.configure(text="Plan \u25b8")
+            self.drawer_btn.configure(text="Files & Plan \u25b8")
             self._drawer_open = False
 
     def toggle_drawer(self):
@@ -766,11 +799,11 @@ class AgentGUI(AppShell, ctk.CTk):
             return
         if self._drawer_open:
             self.right_panel.place_forget()
-            self.drawer_btn.configure(text="Plan \u25b8")
+            self.drawer_btn.configure(text="Files & Plan \u25b8")
         else:
-            self.right_panel.place(relx=1.0, rely=0.0, anchor="ne", x=-2, relheight=1.0)
+            self.right_panel.place(in_=self.center_tabs, relx=1.0, rely=0.0, anchor="ne", relheight=1.0)
             self.right_panel.lift()
-            self.drawer_btn.configure(text="Plan \u25c2")
+            self.drawer_btn.configure(text="Files & Plan \u25c2")
         self._drawer_open = not self._drawer_open
 
     def _reveal_right_panel(self):
@@ -833,13 +866,13 @@ class AgentGUI(AppShell, ctk.CTk):
         self._composer_empty = True
         self.agent_goal_box.delete("1.0", "end")
         self.agent_goal_box.insert("1.0", self.COMPOSER_PLACEHOLDER)
-        self.agent_goal_box.configure(text_color=T.TEXT_TERT)
+        self.agent_goal_box.configure(fg=T.TEXT_TERT)
 
     def _composer_placeholder_off(self, _event=None):
         if self._composer_is_placeholder():
             self._composer_empty = False
             self.agent_goal_box.delete("1.0", "end")
-            self.agent_goal_box.configure(text_color=T.TEXT)
+            self.agent_goal_box.configure(fg=T.TEXT)
 
     def _composer_text(self) -> str:
         if self._composer_is_placeholder():
@@ -850,38 +883,46 @@ class AgentGUI(AppShell, ctk.CTk):
         self.start_agent_pipeline(source="agent_mode")
         return "break"          # swallow the newline Tk would insert
 
-    # ── Footer ────────────────────────────────────────────────────────────
+    # ── Footer: one status bar across the whole window ───────────────────────
     def _build_footer(self):
-        footer = ctk.CTkFrame(self, fg_color="#161b22", height=30, corner_radius=0)
-        footer.grid(row=2, column=1, sticky="ew")
+        from titlebar import Tooltip
+        footer = ctk.CTkFrame(self, fg_color=T.BG_SIDE, height=26, corner_radius=0)
+        footer.grid(row=2, column=0, columnspan=3, sticky="ew")
+        footer.grid_propagate(False)
         footer.grid_columnconfigure(5, weight=1)
         self.footer = footer
+        ctk.CTkFrame(footer, height=1, fg_color=T.BORDER, corner_radius=0).place(x=0, y=0, relwidth=1.0)
 
-        # status pills (moved here from the top bar)
         self.hdr_state = Badge(footer, "Idle", T.TEXT_SEC, dot=True, size=10)
-        self.hdr_state.grid(row=0, column=0, padx=(10, 3), pady=3)
+        self.hdr_state.grid(row=0, column=0, padx=(10, 3), pady=(3, 1))
         self.hdr_agents = Badge(footer, "3 Agents Online", T.GREEN, dot=True, size=10)
         self.hdr_agents.configure(cursor="hand2")
         self.hdr_agents.bind("<Button-1>", lambda e: self.open_agent_map())
-        self.hdr_agents.grid(row=0, column=1, padx=3, pady=3)
+        self.hdr_agents.grid(row=0, column=1, padx=3, pady=(3, 1))
         self.hdr_workspace = Badge(footer, "Workspace", T.BLUE, size=10)
         self.hdr_workspace.configure(cursor="hand2")
         self.hdr_workspace.bind("<Button-1>", lambda e: self.browse_workspace_folder())
-        self.hdr_workspace.grid(row=0, column=2, padx=3, pady=3)
+        self.hdr_workspace.grid(row=0, column=2, padx=3, pady=(3, 1))
 
-        self.session_timer_lbl = ctk.CTkLabel(footer, text="⏱ 00:00:00",
-                     font=ctk.CTkFont(size=11), text_color=T.TEXT_SEC)
-        self.session_timer_lbl.grid(row=0, column=3, padx=(10, 8), pady=4)
-
-        self.token_counter_lbl = ctk.CTkLabel(footer, text="Tokens: 0",
-                     font=ctk.CTkFont(size=11), text_color=T.TEXT_SEC)
-        self.token_counter_lbl.grid(row=0, column=4, padx=8, pady=4, sticky="w")
+        self.session_timer_lbl = ctk.CTkLabel(footer, text="⏱ 00:00:00", font=ctk.CTkFont(size=11),
+                                              text_color=T.TEXT_SEC)
+        self.session_timer_lbl.grid(row=0, column=3, padx=(10, 8), pady=(2, 0))
+        self.token_counter_lbl = ctk.CTkLabel(footer, text="Tokens: 0", font=ctk.CTkFont(size=11),
+                                              text_color=T.TEXT_SEC, cursor="hand2")
+        self.token_counter_lbl.grid(row=0, column=4, padx=8, pady=(2, 0), sticky="w")
+        self.token_counter_lbl.bind("<Button-1>", lambda e: self.show_view("Model Monitor"))
+        Tooltip(self.token_counter_lbl, self._token_split_text)
 
         self.credit_lbl = ctk.CTkLabel(footer, text="Created by ",
-                     font=ctk.CTkFont(size=12, weight="normal"), text_color="#FFFFFF")
-        self.credit_lbl.grid(row=0, column=6, sticky="e", padx=12, pady=4)
+                                       font=ctk.CTkFont(size=12, weight="normal"), text_color="#FFFFFF")
+        self.credit_lbl.grid(row=0, column=6, sticky="e", padx=12, pady=(2, 0))
         footer.bind("<Configure>", lambda e: self._refresh_header(), add="+")
         self._refresh_header()
+
+    def _token_split_text(self) -> str:
+        t = monitor_bus.tokens_by_role
+        return (f"Brain (planner): {t.get('planner', 0):,} tok\nHands (coder): {t.get('coder', 0):,} tok"
+                + (f"\nReviewer: {t['reviewer']:,} tok" if t.get("reviewer") else ""))
 
     # ══════════════════════════════════════════════════════════════════════
     #  UI HELPERS

@@ -38,6 +38,7 @@ def check():
 
 
 a.after(1200, check)
+a.update()
 a.mainloop()
 print(res)
 assert res["tab"] == "AI Agent Mode" and res["no_slider"] and res["no_steps_text"], res

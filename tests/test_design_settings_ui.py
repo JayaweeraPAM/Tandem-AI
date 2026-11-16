@@ -74,6 +74,7 @@ def go():
 
 
 a.after(800, go)
+a.update()
 a.mainloop()
 print(res)
 assert res["n_boxes"] == len(reactbits.components()) == 28

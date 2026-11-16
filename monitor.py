@@ -37,6 +37,7 @@ class MonitorBus:
         self.log_path = None
         self._fh = None
         self._calls = 0
+        self.tokens_by_role = {}
 
     # -- session log ----------------------------------------------------------------
     def open_session(self):
@@ -152,6 +153,7 @@ class MonitorBus:
 
     def end_call(self, call_id, role, ok, text="", thinking="", tokens_in=0, tokens_out=0,
                  ttft_ms=None, total_ms=0, error="", estimated=False):
+        self.tokens_by_role[role] = self.tokens_by_role.get(role, 0) + int(tokens_in or 0) + int(tokens_out or 0)
         self.emit("call_end", role, call_id=call_id, ok=bool(ok), text=text, thinking=thinking,
                   tokens_in=int(tokens_in or 0), tokens_out=int(tokens_out or 0), ttft_ms=ttft_ms,
                   total_ms=int(total_ms or 0), error=error, estimated=bool(estimated))

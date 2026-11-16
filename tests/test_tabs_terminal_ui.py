@@ -55,6 +55,7 @@ def go():
 
 
 a.after(800, go)
+a.update()
 a.mainloop()
 print(res)
 assert res["order"] == ["AI Agent Mode", "Diff View", "Model Monitor", "Editor", "Terminal"], res

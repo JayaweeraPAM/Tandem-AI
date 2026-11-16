@@ -162,8 +162,10 @@ ed.agent_wrote("src/app.js", "const b = 2;\n", "const b = 2;\nconst c = 3;\n")
 assert not ed.doc.locked_by
 # binary files are refused with a clear message
 app.open_file_in_editor(ws / "blob.bin")
-for _ in range(30):
+for _ in range(150):
     pump(2)
+    if "binary" in ed.banner_lbl.cget("text"):
+        break
 assert "binary" in ed.banner_lbl.cget("text"), (ed.banner_lbl.cget("text"), errors[:1], ed.docs.keys())
 assert str(ws / "blob.bin") not in ed.docs
 # find / replace

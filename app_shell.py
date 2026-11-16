@@ -15,6 +15,7 @@ from typing import List, Optional
 
 import customtkinter as ctk
 
+import branding
 import editor_model as em
 import llm
 import paths
@@ -38,8 +39,8 @@ class AppShell:
         self.chrome.enable()
         self.titlebar = TitleBar(self, self.registry, self.chrome, on_view=self.show_view,
                                  on_settings=self.open_settings)
-        self.titlebar.grid(row=0, column=0, columnspan=2, sticky="ew")
-        ctk.CTkFrame(self, height=1, fg_color=T.BORDER, corner_radius=0).grid(row=0, column=0, columnspan=2,
+        self.titlebar.grid(row=0, column=0, columnspan=3, sticky="ew")
+        ctk.CTkFrame(self, height=1, fg_color=T.BORDER, corner_radius=0).grid(row=0, column=0, columnspan=3,
                                                                               sticky="sew")
         self.minsize(MIN_W, MIN_H)
         return self.titlebar
@@ -464,8 +465,22 @@ class AppShell:
             self.log_terminal(f"Could not open {p}: {e}", tag="error")
 
     def show_about(self):
-        self.ask_user("About Tandem AI", f"Tandem AI {APP_VERSION}\nLocal + cloud multi-model coding agent.\n"
-                                         f"Python {sys.version.split()[0]}", ["OK"])
+        win = ctk.CTkToplevel(self)
+        win.title("About Tandem AI")
+        win.geometry("380x330")
+        win.configure(fg_color=T.BG_APP)
+        win.resizable(False, False)
+        win.transient(self)
+        img = branding.logo(96)
+        if img:
+            ctk.CTkLabel(win, text="", image=img).pack(pady=(26, 8))
+        ctk.CTkLabel(win, text="TANDEM AI", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=T.ui_family(), size=20, weight="bold")).pack()
+        ctk.CTkLabel(win, text=f"Version {APP_VERSION}", text_color=T.TEXT_SEC).pack(pady=(2, 10))
+        ctk.CTkLabel(win, text="Local + cloud multi-model coding agent.\nCreated by ",
+                     text_color=T.TEXT_SEC, justify="center").pack()
+        ctk.CTkButton(win, text="OK", width=90, command=win.destroy).pack(pady=18)
+        branding.apply_window_icon(win)
 
     def export_settings(self):
         self.open_settings()

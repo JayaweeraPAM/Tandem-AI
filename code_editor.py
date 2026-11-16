@@ -16,6 +16,7 @@ from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
 
+import branding
 import editor_model as em
 import theme as T
 
@@ -227,7 +228,9 @@ class CodeEditor(ctk.CTkFrame):
             w.destroy()
         box = ctk.CTkFrame(self.empty, fg_color="transparent")
         box.place(relx=0.5, rely=0.42, anchor="center")
-        ctk.CTkLabel(box, text="⬢", text_color=T.BLUE, font=ctk.CTkFont(size=40)).pack()
+        img = branding.logo(72)
+        ctk.CTkLabel(box, text="" if img else "⬢", image=img, text_color=T.BLUE,
+                     font=ctk.CTkFont(size=40)).pack()
         ctk.CTkLabel(box, text="No file open", text_color=T.TEXT,
                      font=ctk.CTkFont(family=T.ui_family(), size=18, weight="bold")).pack(pady=(4, 10))
         ctk.CTkButton(box, text="Open Folder…", width=160, fg_color=T.BLUE, hover_color="#3B9BFF",

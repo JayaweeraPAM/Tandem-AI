@@ -9,6 +9,7 @@ from typing import Callable, Dict, List, Optional
 
 import customtkinter as ctk
 
+import branding
 import theme as T
 from actions import Registry, SEP
 
@@ -28,10 +29,13 @@ class Tooltip:
     def _show(self, _e=None):
         if self.tip or not self.text:
             return
+        text = self.text() if callable(self.text) else self.text
+        if not text:
+            return
         self.tip = tk.Toplevel(self.w)
         self.tip.wm_overrideredirect(True)
         self.tip.wm_geometry(f"+{self.w.winfo_rootx()}+{self.w.winfo_rooty() + self.w.winfo_height() + 4}")
-        tk.Label(self.tip, text=self.text, bg=T.BG_ELEV_2, fg=T.TEXT, padx=8, pady=3, bd=1, relief="solid",
+        tk.Label(self.tip, text=text, bg=T.BG_ELEV_2, fg=T.TEXT, padx=8, pady=3, bd=1, relief="solid",
                  font=(T.ui_family(), 9)).pack()
 
     def _hide(self, _e=None):
@@ -161,14 +165,17 @@ class TitleBar(ctk.CTkFrame):
         # centred by place(): independent of how wide the left and right clusters are
         self.logo = ctk.CTkFrame(self, fg_color="transparent")
         self.logo.place(relx=0.5, rely=0.5, anchor="center")
-        self.logo_icon = ctk.CTkLabel(self.logo, text="⬢", text_color=T.BLUE, font=ctk.CTkFont(size=18))
+        img = branding.logo(22)
+        self.logo_icon = ctk.CTkLabel(self.logo, text="" if img else "⬢", image=img, text_color=T.BLUE,
+                                      font=ctk.CTkFont(size=18))
         self.logo_icon.pack(side="left", padx=(0, 6))
         self.logo_text = ctk.CTkLabel(self.logo, text="TANDEM AI", text_color=T.TEXT,
                                       font=ctk.CTkFont(family=T.ui_family(), size=13, weight="bold"))
         self.logo_text.pack(side="left")
 
-        self.app_icon = ctk.CTkLabel(self.left, text="⬢", text_color=T.BLUE, width=40,
-                                     font=ctk.CTkFont(size=18))
+        img20 = branding.logo(20)
+        self.app_icon = ctk.CTkLabel(self.left, text="" if img20 else "⬢", image=img20, text_color=T.BLUE,
+                                     width=40, font=ctk.CTkFont(size=18))
         self.app_icon.pack(side="left")
         self.menubar = ctk.CTkFrame(self.left, fg_color="transparent")
         self.menubar.pack(side="left")

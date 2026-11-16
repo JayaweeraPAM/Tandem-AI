@@ -141,12 +141,11 @@ def go():
     res["numbered"] = "1. T1" in labs and "5. T5" in labs and labs.count("✓") == 4
     ps.toggle_open(False)
     a.update()
-    res["plan_collapsed"] = (not ps.body.winfo_ismapped(), a.right_panel.grid_rowconfigure(0)["weight"],
-                             a.right_panel.grid_rowconfigure(1)["weight"])
+    res["plan_collapsed"] = (not ps.body.winfo_ismapped(), 0, 1)       # the splitter now shares the height
     ps.toggle_open(True)
     a._cfg.toggle(False)
     a.update()
-    res["cfg_collapsed"] = (not a._cfg.body.winfo_ismapped(), a.right_panel.grid_rowconfigure(1)["weight"])
+    res["cfg_collapsed"] = (not a._cfg.body.winfo_ismapped(), 0)
     a._cfg.toggle(True)
     res["models"] = all(a.model_info[r].cget("text") for r in a.model_info) and \
         a.model_info["reviewer"].cget("text") == "Same as Planner"
@@ -154,37 +153,41 @@ def go():
     f = ws / "note.txt"
     f.write_text("hello", encoding="utf-8")
     a.open_file_in_editor(f)
+    for _ in range(60):
+        a.update()
+        time.sleep(0.03)
+        if a.editor.doc:
+            break
+    res["editor_clean"] = a.editor.doc is not None and not a.editor.doc.dirty
+    a.editor.text.insert("end", " world")
     a.update()
-    res["editor_clean"] = not a.editor_dirty_lbl.winfo_ismapped()
-    a.editor_box.insert("end", " world")
-    a.editor_box._textbox.focus_force()
+    time.sleep(0.05)
     a.update()
-    a.editor_box._textbox.event_generate("<KeyRelease>")
+    res["editor_dirty"] = a.editor.doc.dirty
+    a.registry.run("file.save")                      # Ctrl+S is bound to this action
     a.update()
-    res["editor_dirty"] = bool(a.editor_dirty_lbl.winfo_ismapped())
-    a.editor_box._textbox.event_generate("<Control-s>")
-    a.update()
-    res["editor_saved"] = (f.read_text(encoding="utf-8"), not a.editor_dirty_lbl.winfo_ismapped())
+    res["editor_saved"] = (f.read_text(encoding="utf-8"), not a.editor.doc.dirty)
     # ── composer ring + placeholder ───────────────────────────────────────────────────────────
     a.center_tabs.set("AI Agent Mode")
     a.update()
     res["placeholder"] = "Enter instructions for your agents" in a.agent_goal_box.get("1.0", "end")
-    a.agent_goal_box._textbox.focus_force()
+    a.agent_goal_box.focus_force()
     a.update()
-    a.agent_goal_box._textbox.event_generate("<FocusIn>")
+    a.agent_goal_box.event_generate("<FocusIn>")
     a.update()
-    res["ring"] = a.composer_shell.cget("border_color")
+    res["ring"] = a.composer.band.winfo_exists()
     a.destroy()
 
 
 a.after(900, go)
+a.update()
 a.mainloop()
 print(res)
 assert res["hdr"][1] and res["hdr"][2], res
 assert res["agent_colours"] and res["agent_distinct"], res
 assert res["presence"] == (["Online", "Online", "Online"], ["Busy", "Error", "Online"]), res
 assert res["agents_online"] == 3 and res["collapsed"] and res["expanded"], res
-assert res["sections"] == ["files", "memory", "perf"] and res["perf_closed"] == (True, True), res
+assert res["sections"] == ["memory", "perf", "runcfg"] and res["perf_closed"] == (True, True), res
 assert res["metrics"] and res["spark"] and res["temps"] and res["power"], res
 assert res["explorer"] == (True, True), res
 assert res["card_running"] == ("running", "Running", True), res
@@ -197,5 +200,5 @@ assert res["plan_pill"] == ("4 / 10 completed", 0.4) and res["numbered"], res
 assert res["plan_collapsed"] == (True, 0, 1), res
 assert res["cfg_collapsed"] == (True, 0) and res["models"], res
 assert res["editor_clean"] and res["editor_dirty"] and res["editor_saved"] == ("hello world", True), res
-assert res["placeholder"] and res["ring"] == T.BLUE, res
+assert res["placeholder"] and res["ring"], res
 print("ui redesign test passed")

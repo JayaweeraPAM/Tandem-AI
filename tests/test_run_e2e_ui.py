@@ -112,6 +112,7 @@ a.agent_goal_box.insert("1.0", "write two files")
 a.after(300, a.start_agent_pipeline)
 a.after(5000, approve)
 a.after(14000, finish)
+a.update()
 a.mainloop()
 print(res)
 assert res["plan_modal"] and res["headline"], res

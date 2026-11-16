@@ -80,6 +80,7 @@ a._composer_placeholder_off()
 a.agent_goal_box.insert("1.0", "refactor the whole thing")
 a.after(300, a.start_agent_pipeline)
 a.after(6000, check)
+a.update()
 a.mainloop()
 print(res)
 assert all(res.get(k) for k in ("modal", "headline", "reasoning", "steps_shown", "no_up_to", "feed_card", "no_modal")), res

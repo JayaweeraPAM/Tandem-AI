@@ -36,12 +36,22 @@ def mk_plan(n=12):
 def go():
     a.update()
     # ── structure ────────────────────────────────────────────────────────────
-    composer = a.agent_goal_box.master
+    composer = a.composer.band
     res["composer_menus"] = [w for w in walk(composer) if isinstance(w, (ctk.CTkOptionMenu, ctk.CTkEntry))]
-    res["composer_hint"] = "Enter to run · Shift+Enter for a new line" in texts(composer)
+    res["composer_hint"] = "Enter to run · Shift+Enter for a new line" in a.agent_hint_lbl.cget("text")
     res["panel_w"] = a.right_panel.winfo_width()
-    res["settings_in_right"] = all(m.winfo_toplevel() is a and a.right_panel in _parents(m)
-                                   for m in a._run_setting_menus)
+    res["settings_in_right"] = all(m.winfo_toplevel() is a and a.sb_outer in _parents(m)
+                                   for m in a._run_setting_menus)        # Run configuration is in the LEFT sidebar now
+    # right sidebar: files on top, plan below; composer centred, 420-760 px, inside the timeline pane
+    res["files_over_plan"] = a.file_tree.winfo_rooty() < a.plan_section.winfo_rooty()
+    pane = a.composer.host
+    pill_x, pill_w = a.composer.pill[0], a.composer.pill[2]
+    res["composer_geom"] = (420 <= pill_w <= 760, abs((pill_x + pill_w / 2) - pane.winfo_width() / 2) <= 2)
+    res["footer_full"] = (a.footer.winfo_rootx() == a.winfo_rootx() and a.footer.winfo_width() == a.winfo_width()
+                          and a.sb_outer.winfo_rooty() + a.sb_outer.winfo_height() <= a.footer.winfo_rooty()
+                          and a.right_panel.winfo_rooty() + a.right_panel.winfo_height() <= a.footer.winfo_rooty())
+    res["credit"] = (str(a.credit_lbl.cget("text_color")), a.credit_lbl.winfo_rootx() + a.credit_lbl.winfo_width()
+                     <= a.winfo_rootx() + a.winfo_width())
     res["sidebar_ok"] = hasattr(a, "role_panel") and a.role_panel.winfo_exists()
     # ── idle: settings enabled, no goal chip ──────────────────────────────────────
     res["idle_enabled"] = all(str(m.cget("state")) == "normal" for m in a._run_setting_menus)
@@ -123,10 +133,13 @@ def _parents(w):
 
 
 a.after(800, go)
+a.update()
 a.mainloop()
 print(res)
 assert res["composer_menus"] == [] and res["composer_hint"], res                 # chat box + Run/Stop only
 assert res["panel_w"] == 340 and res["settings_in_right"] and res["sidebar_ok"], res
+assert res["files_over_plan"] and res["composer_geom"] == (True, True) and res["footer_full"], res
+assert res["credit"] == ("#FFFFFF", True), res
 assert res["idle_enabled"] and res["chip_hidden_idle"], res
 assert res["locked"] and res["hints_editable"] and res["chip_shown"], res
 assert "Build a coffee shop landing page" in res["chip_text"] and res["stop_btn"].startswith("Stop"), res

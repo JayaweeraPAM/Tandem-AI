@@ -287,6 +287,7 @@ a.after(900, start)
 a.after(5200, approve)
 a.after(7600, mid_run)
 a.after(21000, checks)
+a.update()
 a.mainloop()
 print(res)
 assert res["review"] and res["run_done"], res

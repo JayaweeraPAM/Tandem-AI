@@ -154,6 +154,7 @@ if MODE == "review":
 else:
     a.after(5000, lambda: res.__setitem__("modal_in_auto", plan_modal() is not None))
 a.after(15000, finish)
+a.update()
 a.mainloop()
 print(res)
 if MODE == "review":

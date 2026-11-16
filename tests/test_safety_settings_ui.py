@@ -32,6 +32,7 @@ def go():
 
 
 a.after(800, go)
+a.update()
 a.mainloop()
 print(res["defaults"], res["after"], res["reset"])
 assert res["defaults"] == {"max_steps": "60", "max_planner_calls": "25", "max_runtime_min": "45",

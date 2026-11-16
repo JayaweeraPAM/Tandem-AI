@@ -92,6 +92,7 @@ def go():
 
 
 a.after(800, go)
+a.update()
 a.mainloop()
 print(res)
 assert "bundled" in res["status0"] and "904 words" in res["status0"]
