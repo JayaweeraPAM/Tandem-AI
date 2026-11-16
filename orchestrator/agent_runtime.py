@@ -41,10 +41,34 @@ TOOL_FORMATS = {
     "run_command": '{"tool":"run_command","command":"<a command that finishes; never start a server>"}',
     "add_component": '{"tool":"add_component","ids":["SplitText"]}',
     "contract_change": '{"tool":"contract_change","contract":"openapi.json","reason":"<why>","proposal":"<exact change>"}',
+    "remember": '{"tool":"remember","note":"<a fact worth keeping for yourself, one line>"}',
+    "spawn_subtask": '{"tool":"spawn_subtask","title":"<short name>","task":"<self-contained task>","paths":["<folder inside your paths>/"]}',
     "step_done": '{"tool":"step_done","message":"<what you built and how you checked it, 1-3 sentences>"}',
 }
 _FAIL_PREFIXES = ("Tool error", "JSON parse error", "Unknown tool", "FAILED", "File not found",
                   "Refused to run", "Command timed out", "Empty response", "Command stopped")
+
+
+class AgentStopped(Exception):
+    """The user stopped this one agent."""
+
+
+def _gate(rt, gs, agent: dict) -> None:
+    """Pause / stop gate. While paused the agent waits in code: zero model tokens."""
+    aid = agent["id"]
+    announced = False
+    while agent.get("paused") and not agent.get("stop_req"):
+        if rt.stop():
+            raise RunStopped("stopped by user")
+        if not announced:
+            gs.update(aid, detail="paused")
+            events.emit("paused", aid)
+            announced = True
+        time.sleep(0.3)
+    if announced:
+        events.emit("resumed", aid)
+    if agent.get("stop_req"):
+        raise AgentStopped()
 
 
 class AgentContext:
@@ -52,6 +76,7 @@ class AgentContext:
 
     def __init__(self, rt, gs, agent: dict, worktree: Path):
         self.rt, self.gs, self.agent = rt, gs, agent
+        self.agent_id = agent["id"]
         self.current_workspace_path = str(worktree)
         self.owned_paths = list(agent["owned_paths"])
         self.tools_allowed = list(agent["tools_allowed"])
@@ -67,6 +92,35 @@ class AgentContext:
         self.reactbits_installed = set()
         if not use_rb and "add_component" in self.tools_allowed:
             self.tools_allowed.remove("add_component")
+
+    @property
+    def excluded_paths(self):
+        from orchestrator import spawn
+        return spawn.excluded_paths(self.gs, self.agent["id"])
+
+    def guard_read(self, path: str):
+        from orchestrator import trace
+        tr = trace.current()
+        return tr.guard_read(self.agent["id"], path) if tr else None
+
+    def remember(self, note: str) -> str:
+        from orchestrator import trace
+        tr = trace.current()
+        if not note.strip() or tr is None:
+            return "Nothing to remember."
+        tr.remember(self.agent["id"], note)
+        return "Noted in your private memory."
+
+    def spawn_subtask(self, data) -> str:
+        from orchestrator import spawn
+        try:
+            child = spawn.spawn_child(self.rt, self.gs, self.agent["id"], str(data.get("title") or "sub-task"),
+                                      str(data.get("task") or ""), list(data.get("paths") or []))
+        except spawn.SpawnRefused as e:
+            return f"Refused to run spawn_subtask: {e}"
+        events.emit("spawned", self.agent["id"], child=child["id"], task=child["task"][:200])
+        return (f"Spawned sub-agent '{child['id']}' owning {', '.join(child['owned_paths'])}. It runs independently; "
+                "do not write in those paths. Continue with your own files.")
 
     @property
     def _stop_requested(self) -> bool:
@@ -144,18 +198,15 @@ def tool_reminder(actx: AgentContext) -> str:
 def context_pack(rt, gs, agent: dict, actx: AgentContext, mode: str, evidence: str) -> str:
     """Everything this agent needs for its next action and nothing else (never other agents' history)."""
     wt = Path(actx.current_workspace_path)
+    from orchestrator import spawn, trace
     parts = [library.role_prompt(agent["role"])]
-    parts.append("=== YOUR ASSIGNMENT ===\n"
-                 f"You are agent \"{agent['id']}\" (role: {agent['role']}).\n"
-                 f"You may write ONLY inside: {', '.join(agent['owned_paths']) or '(nothing)'}\n"
-                 f"Task: {agent['task']}\nResponsibilities:\n" + "\n".join(f"- {r}" for r in agent["responsibilities"]))
-    spec = getattr(rt, "spec", None)
-    if spec:
-        must = "; ".join(spec["features"]["must"][:10])
-        parts.append(f"=== PROJECT ===\nGoal: {spec['goal']}\nMust-have features: {must}\n"
-                     f"Stack: {json.dumps(spec['stack'])}")
-    if (wt / "contracts").is_dir():
-        parts.append("=== CONTRACTS (the source of truth; read-only for you) ===\n" + contracts.digest(wt / "contracts"))
+    tr = trace.current()
+    sp = tr.spawn_path(agent["id"]) if tr else None
+    parts.append("=== SPAWN PROMPT (your starting context) ===\n" + (
+        sp.read_text(encoding="utf-8") if sp and sp.is_file() else spawn.build_spawn_prompt(rt, gs, agent, wt)))
+    mem = tr.memory(agent["id"])[-900:] if tr else ""
+    if mem.strip():
+        parts.append("=== YOUR MEMORY ===\n" + mem)
     hands = [gs.agent(d)["handoff"] for d in gs.deps(agent["id"]) if gs.agent(d).get("handoff")]
     hands = [h for h in hands if h["from"] != "architect"]
     if hands:
@@ -197,6 +248,10 @@ def _model_role(agent: dict) -> str:
     return "cloud" if (agent["model_role"] == "cloud" or agent.get("escalated")) else "local"
 
 
+def trace_side(model_role: str) -> str:
+    return "brain" if model_role in ("cloud", "review") else "hands"
+
+
 def run_coder(rt, gs, agent: dict, actx: AgentContext, mode: str, evidence: str) -> dict:
     """The tool loop for one generation pass. Returns {"ok", "message", "reason"}."""
     aid = agent["id"]
@@ -207,6 +262,7 @@ def run_coder(rt, gs, agent: dict, actx: AgentContext, mode: str, evidence: str)
     while True:
         if rt.stop():
             raise RunStopped("stopped by user")
+        _gate(rt, gs, agent)
         if calls >= ATTEMPT_TOOL_CAP:
             return {"ok": False, "message": "", "reason": f"{ATTEMPT_TOOL_CAP} tool calls without calling step_done"}
         prompt = (context_pack(rt, gs, agent, actx, mode, evidence) + "\n\n"
@@ -219,6 +275,10 @@ def run_coder(rt, gs, agent: dict, actx: AgentContext, mode: str, evidence: str)
         gs.update(aid, tokens=agent["tokens"] + int(data.get("eval_count") or 0)
                   + int(data.get("prompt_eval_count") or 0))
         response = (data.get("response") or "").strip()
+        side = trace_side(_model_role(agent))
+        pre = response.split("{", 1)[0].replace("```json", "").replace("```", "").strip()
+        if len(pre) > 3 and "{" in response:
+            events.emit("narration", aid, text=pre[:600], side=side)
         clean = response.replace("```json", "").replace("```", "").strip()
         if "</think>" in clean:
             clean = clean.split("</think>")[-1].strip()
@@ -241,8 +301,14 @@ def run_coder(rt, gs, agent: dict, actx: AgentContext, mode: str, evidence: str)
         ok = not result.startswith(_FAIL_PREFIXES)
         targs = {k: (v if len(str(v)) <= 120 else str(v)[:120] + "...") for k, v in tdata.items() if k != "tool"}
         bus.tool_call(role, name, dict(targs, agent=aid), result, (time.time() - t0) * 1000, ok, raw=clean)
+        extra = {}
+        if name == "write_file":
+            body = str(tdata.get("content") or tdata.get("code") or tdata.get("text") or "")
+            extra = {"lines": (body.count("\n") + 1) if body else 0, "preview": body[:1800]}
+        elif name == "run_command":
+            extra = {"command": str(tdata.get("command") or tdata.get("cmd") or "")[:400], "output": result[:1800]}
         events.emit("tool", aid, name=name, ok=ok, target=str(targs.get("path") or targs.get("command") or "")[:120],
-                    result=result[:160])
+                    result=result[:160], side="hands" if side == "hands" else "brain", **extra)
         gs.update(aid, steps=agent["steps"] + 1, progress=min(0.85, 0.1 + 0.05 * calls),
                   detail=f"{name} {str(targs.get('path') or targs.get('command') or '')[:60]}")
         history += [f"You: {_cap(clean, MAX_TURN_CHARS)}", f"Result: {_cap(result, MAX_TURN_CHARS)}"]
@@ -257,6 +323,7 @@ def run_coder(rt, gs, agent: dict, actx: AgentContext, mode: str, evidence: str)
 def run_structured(rt, gs, agent: dict, wt: Path, evidence: str) -> dict:
     """One JSON call that returns whole files (the Architect). Small, cloud, no tool loop."""
     aid = agent["id"]
+    _gate(rt, gs, agent)
     spec = rt.spec
     tpl = library.template(spec["project_type"])
     need = [c for c in gs.graph["contracts"]]
@@ -424,6 +491,8 @@ def integrate(rt, gs, agent: dict, wt: Path, reports: list, message: str) -> boo
 def run_agent(rt, gs, aid: str) -> None:
     try:
         _run(rt, gs, aid)
+    except AgentStopped:
+        gs.set_state(aid, "dropped", "stopped by the user")
     except (RunStopped, Cancelled):
         gs.set_state(aid, "ready", "stopped")                # resumable
     except ModelFailed as e:
@@ -453,6 +522,17 @@ def _run(rt, gs, aid: str) -> None:
                  fresh_wt=False)
     evidence = agent.get("evidence") or ""
     kind = agent["kind"]
+    try:
+        import llm as _llm
+        r = _llm.resolve_role(ROLE_FOR[_model_role(agent)])
+        gs.update(aid, model_label=f"{r['provider']}/{r['model']}")
+    except Exception:
+        pass
+    if phase == "work":
+        from orchestrator import spawn
+        text = spawn.write_spawn_prompt(rt, gs, agent, wt)
+        events.emit("spawn", aid, workspace=str(wt), prompt=text[:6000],
+                    spawned_by=agent.get("parent") or "main")
 
     if kind == "review":
         out = run_review(rt, gs, agent)

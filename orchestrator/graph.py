@@ -21,14 +21,15 @@ from orchestrator import events, schemas
 FINISHED = ("done", "dropped")
 DYNAMIC = ("state", "detail", "phase", "mode", "evidence", "handoff", "inbox", "summary", "fix_rounds",
            "escalated", "tokens", "steps", "progress", "started", "finished", "failure", "merged",
-           "fresh_wt", "branch", "findings", "last_reports", "queued")
+           "fresh_wt", "branch", "findings", "last_reports", "queued", "paused", "stop_req", "model_label")
 
 
 def _fresh() -> dict:
     return {"state": "pending", "detail": "", "phase": "work", "mode": "real", "evidence": "", "handoff": None,
             "inbox": [], "summary": "", "fix_rounds": 0, "escalated": False, "tokens": 0, "steps": 0,
             "progress": 0.0, "started": None, "finished": None, "failure": None, "merged": False,
-            "fresh_wt": True, "branch": "", "findings": [], "last_reports": [], "queued": ""}
+            "fresh_wt": True, "branch": "", "findings": [], "last_reports": [], "queued": "",
+            "paused": False, "stop_req": False, "model_label": ""}
 
 
 class GraphState:
@@ -164,6 +165,10 @@ class GraphState:
                                                       "escalated", "mode", "phase", "queued", "owned_paths",
                                                       "validators")}
                               | {"deps": self.deps(a["id"]), "task": a.get("task", "")[:160],
+                                 "parent": a.get("parent", ""), "started": a.get("started"),
+                                 "finished": a.get("finished"), "paused": a.get("paused", False),
+                                 "waiting_on": [d for d in self.deps(a["id"]) if self.agents[d]["state"] not in FINISHED]
+                                 if a["state"] in ("pending", "blocked") else [],
                                  "reports": [{"validator": r["validator"], "passed": r["passed"], "mode": r.get("mode")}
                                              for r in a.get("last_reports") or []]})
             return {"agents": agents, "edges": list(self.graph["edges"]),

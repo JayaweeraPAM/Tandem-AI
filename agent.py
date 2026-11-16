@@ -671,8 +671,23 @@ class AgentGUI(AppShell, ctk.CTk):
             body, text="", anchor="w", justify="left", wraplength=290, text_color=T.TEXT_TERT,
             font=ctk.CTkFont(family=T.ui_family(), size=10))
         self.agent_hint_note.grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 6))
-        self._run_setting_menus = [self.agent_type_menu, self.agent_tier_menu, self.agent_mode_menu]
+        ctk.CTkLabel(body, text="Engine", **lab).grid(row=7, column=0, sticky="w", padx=(2, 8), pady=4)
+        eng = _settings.get().orchestration().get("engine", "solo")
+        self.engine_var = ctk.StringVar(value="Team (spawned agents)" if eng == "team" else "Solo (Planner + Coder)")
+        self.agent_engine_menu = ctk.CTkOptionMenu(
+            body, values=["Solo (Planner + Coder)", "Team (spawned agents)"], variable=self.engine_var, width=190,
+            height=30, command=self._on_engine, font=ctk.CTkFont(family=T.ui_family(), size=12),
+            dropdown_font=ctk.CTkFont(family=T.ui_family(), size=12), fg_color=T.BG_ELEV_2,
+            button_color=T.BG_ELEV_2, button_hover_color=T.BG_HOVER, text_color=T.TEXT,
+            dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT, dropdown_hover_color=T.BG_HOVER,
+            corner_radius=10)
+        self.agent_engine_menu.grid(row=7, column=1, sticky="ew", pady=4)
+        self._run_setting_menus = [self.agent_type_menu, self.agent_tier_menu, self.agent_mode_menu,
+                                   self.agent_engine_menu]
         self._refresh_run_models()
+
+    def _on_engine(self, value):
+        _settings.get().set_orchestration(engine="team" if value.startswith("Team") else "solo")
 
     def _refresh_run_models(self):
         try:
@@ -1467,6 +1482,9 @@ class AgentGUI(AppShell, ctk.CTk):
             return
 
         self._stop_requested = False
+        if _settings.get().orchestration().get("engine") == "team":
+            self.center_tabs.set("AI Agent Mode")
+            return self.start_team(goal, context_hints)
         goal_type = self.goal_type_var.get()
         self.center_tabs.set("AI Agent Mode")   # watch the run where it renders
         if source == "agent_mode":

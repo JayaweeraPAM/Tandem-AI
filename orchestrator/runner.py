@@ -12,7 +12,7 @@ from pathlib import Path
 
 import llm
 import settings
-from orchestrator import analyst, enhancer, events, library, pm, procs, schemas
+from orchestrator import analyst, enhancer, events, library, pm, procs, schemas, trace
 from orchestrator.ask import ModelFailed, is_local_provider
 from orchestrator.budget import Budget, RunStopped
 from orchestrator.graph import GraphState
@@ -114,6 +114,7 @@ class Pipeline:
             library.reload()
             rt.repo.init()
             events.set_log_file(rt.state_dir / "events.jsonl")
+            trace.attach(rt.state_dir, None)          # counts enhancer / analyst tokens before agents exist
             self._stage("enhance", "turning the request into a spec")
             tier_hint = settings.get().planning_hint()
             spec = self._model_stage("The Enhancer", lambda: enhancer.enhance(rt, raw_request, hints, None, tier_hint))

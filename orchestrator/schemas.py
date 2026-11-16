@@ -216,13 +216,15 @@ def validate_graph(d: dict, roles: Dict[str, dict], validator_ids) -> dict:
                        "responsibilities": resp, "task": _s(a.get("task")) or "; ".join(resp),
                        "inputs": _strs(a.get("inputs")), "outputs": _strs(a.get("outputs")),
                        "owned_paths": owned, "tools_allowed": tools, "validators": validators,
-                       "budget": budget})
+                       "budget": budget, "parent": _s(a.get("parent"))})
     if not agents:
         raise SchemaError("the graph has no agents besides the PM")
     ids = {a["id"] for a in agents}
 
     for i, a in enumerate(agents):                       # owned paths never overlap
         for b in agents[i + 1:]:
+            if a.get("parent") == b["id"] or b.get("parent") == a["id"]:
+                continue                                 # a parent hands a sub-folder to its sub-agent
             for pa in a["owned_paths"]:
                 for pb in b["owned_paths"]:
                     if paths_overlap(pa, pb):

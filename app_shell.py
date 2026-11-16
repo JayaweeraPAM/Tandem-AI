@@ -23,6 +23,7 @@ import redact as _redact
 import settings as _settings
 import theme as T
 from app_actions import build_registry
+from agent_map import AgentMap
 from code_editor import CodeEditor
 from palette import FindInFiles, Palette
 from titlebar import MIN_H, MIN_W, VIEWS, TitleBar, WindowChrome
@@ -90,6 +91,8 @@ class AppShell:
         for title, letter in self.registry.mnemonics.items():
             self.bind_all(f"<Alt-{letter}>", lambda e, l=letter: (self.titlebar.alt_open(l), "break")[1])
         self.protocol("WM_DELETE_WINDOW", self.on_close_request)
+        self.agent_map = AgentMap(self)
+        self.team = None
         self.after(200, self._restore_state)
         self.after(300, self._refresh_branch)
 
@@ -193,41 +196,69 @@ class AppShell:
         pass
 
     def open_agent_map(self):
-        win = getattr(self, "_agent_map", None)
-        if win is not None and win.winfo_exists():
-            win.focus_force()
-            return
-        win = self._agent_map = ctk.CTkToplevel(self)
-        win.title("Agent Map")
-        win.geometry("560x420")
-        win.configure(fg_color=T.BG_APP)
-        win.transient(self)
-        ctk.CTkLabel(win, text="Agents", text_color=T.TEXT, anchor="w",
-                     font=ctk.CTkFont(size=16, weight="bold")).pack(fill="x", padx=16, pady=(14, 6))
-        cfgs = llm.configs()
-        for role in _settings.ROLES:
-            r = llm.resolve_role(role)
-            st = llm.status.get(r["provider"], ("",))[0]
-            col = T.GREEN if st == "ok" else (T.RED if st else T.TEXT_TERT)
-            row = ctk.CTkFrame(win, fg_color=T.BG_ELEV, corner_radius=10)
-            row.pack(fill="x", padx=16, pady=3)
-            ctk.CTkLabel(row, text="●", text_color=col, width=20).pack(side="left", padx=(10, 2), pady=8)
-            ctk.CTkLabel(row, text=T.AGENT_LABEL.get(role, role.title()), width=90, anchor="w",
-                         text_color=T.TEXT, font=ctk.CTkFont(weight="bold")).pack(side="left")
-            ctk.CTkLabel(row, text=f"{r['provider']} / {r['model'] or '(none)'}", anchor="w",
-                         text_color=T.TEXT_SEC, font=ctk.CTkFont(family=T.mono_family(), size=11)
-                         ).pack(side="left", padx=8)
-        state = Path(self.current_workspace_path) / ".tandem" / "state.json"
-        if state.is_file():
+        self.agent_map.open()
+
+    # ── team engine hooks ─────────────────────────────────────────────────────────────────
+    def ask_text_now(self, title: str, message: str, default: str = ""):
+        """Blocking text prompt (UI thread). None when cancelled."""
+        return ctk.CTkInputDialog(text=message, title=title).get_input()
+
+    def review_json(self, title: str, data: dict):
+        """Editable JSON approval dialog (UI thread). Returns the edited dict, or None on cancel."""
+        dlg = ctk.CTkToplevel(self)
+        dlg.title(title)
+        dlg.geometry("720x560")
+        dlg.configure(fg_color=T.BG_APP)
+        dlg.transient(self)
+        box = ctk.CTkTextbox(dlg, fg_color=T.BG_ELEV, font=ctk.CTkFont(family=T.mono_family(), size=12))
+        box.pack(fill="both", expand=True, padx=12, pady=(12, 6))
+        box.insert("1.0", json.dumps(data, indent=2, ensure_ascii=False))
+        err = ctk.CTkLabel(dlg, text="", text_color=T.RED, anchor="w")
+        err.pack(fill="x", padx=14)
+        out = {"v": None}
+
+        def ok():
             try:
-                agents = json.loads(state.read_text(encoding="utf-8")).get("agents", {})
-                ctk.CTkLabel(win, text="Team run in this workspace", text_color=T.TEXT, anchor="w",
-                             font=ctk.CTkFont(size=14, weight="bold")).pack(fill="x", padx=16, pady=(14, 4))
-                for aid, a in agents.items():
-                    ctk.CTkLabel(win, text=f"  {aid}: {a.get('state')}  {str(a.get('detail', ''))[:60]}",
-                                 anchor="w", text_color=T.TEXT_SEC).pack(fill="x", padx=16)
-            except (OSError, ValueError):
-                pass
+                out["v"] = json.loads(box.get("1.0", "end"))
+            except ValueError as e:
+                err.configure(text=f"Not valid JSON: {e}")
+                return
+            dlg.destroy()
+        row = ctk.CTkFrame(dlg, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=10)
+        ctk.CTkButton(row, text="Approve", width=110, fg_color=T.BLUE, command=ok).pack(side="right", padx=4)
+        ctk.CTkButton(row, text="Cancel", width=90, fg_color=T.BG_ELEV_2, command=dlg.destroy).pack(side="right")
+        dlg.protocol("WM_DELETE_WINDOW", dlg.destroy)
+        dlg.after(100, lambda: dlg.winfo_exists() and dlg.grab_set())
+        self.wait_window(dlg)
+        return out["v"]
+
+    def team_stage(self, stage: str, detail: str = ""):
+        titles = {"enhance": "Enhancing the request", "analyze": "Planning the team", "execute": "Agents are working",
+                  "final": "Checking the acceptance criteria", "done": "Done", "stopped": "Stopped",
+                  "failed": "Failed", "not_done": "Finished with open items", "resume": "Resuming"}
+        self.log_ai_status(titles.get(stage, stage).split(" ")[0], detail[:80])
+        self.ai_feed.add_note(titles.get(stage, stage), detail, kind="note", timestamp=self._clock())
+
+    def team_finished(self, res: dict):
+        self.set_running(False)
+        self.refresh_file_tree()
+        body = res.get("detail", "")
+        if res.get("report"):
+            body += f"\n\nReport: {res['report']}"
+        self.ai_feed.add_note("Team run " + res.get("status", ""), body, kind="note", timestamp=self._clock(),
+                              prose=True)
+        self.log_terminal(f"Team run {res.get('status')}: {res.get('detail', '')[:200]}")
+
+    def start_team(self, goal: str, hints: str):
+        import team_run
+        self.agent_goal_box.delete("1.0", "end")
+        self._composer_empty = True
+        self.current_goal = goal
+        self.ai_feed.add_goal(goal, "Team", hints, self._clock())
+        self.set_running(True)
+        self.log_terminal(f"\n\U0001F680 Team goal: {goal}")
+        team_run.start(self, goal, hints)
 
     # ── editor integration ──────────────────────────────────────────────────────────────
     def open_file_in_editor(self, path, line: Optional[int] = None, preview: bool = False):

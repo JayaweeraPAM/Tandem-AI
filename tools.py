@@ -154,6 +154,10 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
             return _step_done(data, ui_delegate)
         elif tool == "add_component":
             return _add_component(data, ui_delegate, getattr(ui_delegate, "component_root", None) or workspace)
+        elif tool == "remember" and hasattr(ui_delegate, "remember"):
+            return ui_delegate.remember(str(data.get("note") or ""))
+        elif tool == "spawn_subtask" and hasattr(ui_delegate, "spawn_subtask"):
+            return ui_delegate.spawn_subtask(data)
         elif tool == "contract_change" and hasattr(ui_delegate, "file_contract_change"):
             return ui_delegate.file_contract_change(data)
         else:
@@ -187,6 +191,12 @@ def _write_file(data, ui_delegate, workspace) -> str:
             rel = os.path.relpath(os.path.abspath(data["path"]), os.path.abspath(workspace)).replace(os.sep, "/")
         except ValueError:
             rel = ".."
+        excluded = getattr(ui_delegate, "excluded_paths", None) or []
+        if not rel.startswith("..") and any(owns([x], rel) for x in excluded):
+            msg = (f"Refused to run write_file: '{rel}' belongs to one of your sub-agents. "
+                   "Send it a message through your step_done note instead of writing it yourself.")
+            ui_delegate.log_terminal(msg, tag="error")
+            return msg
         if rel.startswith("..") or not owns(owned, rel):
             msg = (f"Refused to run write_file: '{rel}' is outside the paths you own ({', '.join(owned)}). "
                    "Write only inside your own paths. If another agent's file or a contract must change, "
@@ -233,6 +243,12 @@ def _read_file(data, ui_delegate) -> str:
     if not data.get("path"):
         return _missing(ui_delegate, "read_file", "path")
     p = data["path"]
+    guard = getattr(ui_delegate, "guard_read", None)
+    if guard:
+        refusal = guard(p)
+        if refusal:
+            ui_delegate.log_terminal(refusal, tag="error")
+            return refusal
     if os.path.isfile(p):
         try:
             body = Path(p).read_text(encoding="utf-8")

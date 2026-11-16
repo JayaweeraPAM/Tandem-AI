@@ -271,7 +271,9 @@ def process_ccrs(rt, gs) -> None:
 
 def supervise(rt, gs) -> None:
     """Run the graph to completion. Raises RunStopped."""
+    from orchestrator import trace
     threads, seen = {}, {}
+    trace.attach(rt.state_dir, gs)
     for a in gs.agents.values():
         rt.budget.register(a["id"], a["budget"])
     try:
@@ -284,6 +286,11 @@ def supervise(rt, gs) -> None:
                 alive = aid in threads and threads[aid].is_alive()
                 if alive:
                     continue
+                if a.get("stop_req") and a["state"] not in ("done", "dropped"):
+                    gs.set_state(aid, "dropped", "stopped by the user")
+                    continue
+                if aid not in rt.budget.agents:
+                    rt.budget.register(aid, a["budget"])         # a freshly spawned sub-agent
                 st = a["state"]
                 if st == "pending" and gs.hard_ready(aid):
                     gs.set_state(aid, "ready", "dependencies are done")
