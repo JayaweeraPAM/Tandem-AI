@@ -189,8 +189,9 @@ assert any("missing: 3 article cards, found 1" in m["content"] for msgs in s["me
 history_clean(s)
 
 # ── 6. done_reason=length is treated as truncation ─────────────────────────────────────────────────────────────────────
-s = run([BLOCK(GOOD[:300]), BLOCK(GOOD)], done_reasons=["length", "stop"])
-assert s["final"] == GOOD and s["coder_calls"] == 2
+cut_at = GOOD.index("\n", 300) + 1
+s = run([BLOCK(GOOD[:cut_at]), "```html\n" + GOOD[cut_at:] + "```"], done_reasons=["length", "stop"])
+assert s["final"] == GOOD and s["coder_calls"] == 2, "an output-limit cut is continued and finished"
 events = []
 # ── 7. engine checks give exact messages ──────────────────────────────────────────────────────────────────────────────
 ws2 = Path(tempfile.mkdtemp())

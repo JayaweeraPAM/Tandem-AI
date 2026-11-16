@@ -14,6 +14,8 @@ import design_skill
 import coder_assist
 import llm
 import file_mode
+import lint
+import verifier
 import reply_parse
 import step_check
 import reactbits as rb
@@ -24,6 +26,11 @@ from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
 # Keeps the prompt from growing without bound over a long session.
 MAX_HISTORY_TURNS = 24
 COMPACT_CHAT_TURNS = 4        # real chat-role turns kept for a small model
+MAX_PROMPT_CHARS = 14000       # total prompt budget for the tool loop
+MAX_READS_PER_STEP = 2
+MAX_VERIFY_FIX_ROUNDS = 3
+FILE_MAX_TOKENS = 6144           # a full page needs more room than a tool call
+MAX_CONTINUATIONS = 3
 MAX_WRITES_PER_FILE = 3       # first write + 2 rewrites, then the Brain steps in
 COMPACT_HISTORY_TURNS = 6      # a 7B model needs a short, recent history
 COMPACT_TURN_CHARS = 500
@@ -598,7 +605,9 @@ PLANNING_RULES = (
     "part can be checked on its own.\n"
     "- No padding: every step must change something or verify something.\n"
     "- Order steps so each can be verified; use depends_on only for real dependencies.\n"
-    "- Include dependency install, build and browser verification only when they apply.\n"
+    "- Include dependency install and build only when they apply. Browser verification is an ENGINE gate: "
+    "add one single final step titled 'Verify in the browser' with a one-line instruction. NEVER put a "
+    "viewport / accessibility / aria checklist into a Coder step.\n"
     "- Keep each step's instruction to about 8 requirements or fewer. Split a big file by concern across "
     "steps (e.g. tokens and reset, then layout, then responsive and menu styles); the later steps are explicit "
     "'append' steps for the same file with a different scope. NEVER add two pending steps that create the "
@@ -1036,19 +1045,138 @@ def _history_record(tname: str, tdata: dict, result: str) -> str:
     return f"Agent: {tname} {str(tdata.get('path') or tdata.get('command') or tdata.get('action') or '')[:120]}"
 
 
-def _call_coder(ui, prompt_text: str, messages, temperature=None, role: str = "coder") -> dict:
+VERIFY_RX = re.compile(r"\b(verify|verification|browser check|check .{0,40}browser|test .{0,40}viewports?)", re.IGNORECASE)
+
+
+def is_verify_step(step) -> bool:
+    """A step that only verifies (no files): the engine runs it as a gate."""
+    return not [f for f in (step.files or []) if f and f.strip()] and bool(VERIFY_RX.search(step.title or ""))
+
+
+def _guarded_execute(ui, step, tname: str, tdata: dict, clean: str) -> str:
+    """execute_tool plus the read guard: no repeated read of an unchanged file, at most 2 reads per step."""
+    if tname == "read_file":
+        ws = ui.current_workspace_path
+        p = str(tdata.get("path") or "")
+        full = p if os.path.isabs(p) else os.path.join(ws, p)
+        try:
+            sig = (os.path.getmtime(full), os.path.getsize(full))
+        except OSError:
+            sig = None
+        reads = getattr(ui, "_reads", None)
+        if not isinstance(reads, dict):
+            reads = ui._reads = {}
+        mine = reads.setdefault(step.id, {"_n": 0})
+        if sig is not None and mine.get(full) == sig:
+            return ("Refused to run read_file: that file is already in your context and unchanged since your last read. "
+                    "Use what you have and continue with the step.")
+        if mine["_n"] >= MAX_READS_PER_STEP:
+            return ("Refused to run read_file: at most 2 reads per step. Work from what you already read, "
+                    "or reply step_done if the step's files are written.")
+        mine["_n"] += 1
+        if sig is not None:
+            mine[full] = sig
+    return execute_tool(clean, ui)
+
+
+def _owner_step(plan, rel: str, fallback):
+    for s_ in plan.steps:
+        if rel in [f.strip() for f in (s_.files or [])] and s_.status in ("done", "active", "failed", "pending"):
+            return s_
+    return fallback
+
+
+def _route_fixes(ui, goal, plan, step, findings, st) -> bool:
+    """Send each finding to the step that owns its file: unlock ONLY that file, regenerate it in file mode with the
+    current contents + the exact diagnosis. Returns False if a file could not be produced."""
+    ws = ui.current_workspace_path
+    by_file = {}
+    for f in findings:
+        if f.sev == "error" and (Path(ws) / f.file).is_file():
+            by_file.setdefault(f.file, []).append(f)
+    if not isinstance(getattr(ui, "unlocked_files", None), set):
+        ui.unlocked_files = set()
+    if not isinstance(getattr(ui, "verified_files", None), set):
+        ui.verified_files = set()
+    for rel, fs in list(by_file.items())[:2]:                 # at most two files per round keeps a round cheap
+        owner = _owner_step(plan, rel, step)
+        diag = "\n".join(f"- {x.text()}" for x in fs[:6])
+        ui.log_terminal(f"↳ routing the fix for {rel} to step {owner.id} ({owner.title[:50]}):\n{diag}", tag="error")
+        ui.unlocked_files.add(rel)
+        ui.verified_files.discard(rel)
+        saved = getattr(ui, "current_step_files", None)
+        ui.current_step_files = [rel]
+        try:
+            cur = Path(os.path.join(ws, rel)).read_text(encoding="utf-8", errors="replace")
+            ok, note = _produce_file(ui, goal, owner, rel, st, correction=file_mode.correction_line(rel, "check", diag),
+                                     current=cur)
+        finally:
+            ui.current_step_files = saved
+        if not ok:
+            ui.log_terminal(f"fix for {rel} failed: {note}", tag="error")
+            return False
+        ui.verified_files.add(rel)
+        ui.unlocked_files.discard(rel)
+    return True
+
+
+def _run_verify_step(ui, goal, goal_type, plan, step, st) -> dict:
+    """Engine gate: lint, then the 4-viewport browser table. Failures are routed to the files' owners."""
+    ws = ui.current_workspace_path
+    last = ""
+    for rnd in range(MAX_VERIFY_FIX_ROUNDS + 1):
+        if ui._stop_requested:
+            raise RunStopped("stopped by user")
+        findings = [f for f in lint.lint_project(ws, final=True) if f.sev == "error"]
+        if findings:
+            last = lint.format_findings(findings)
+            ui.log_terminal(last, tag="error")
+        else:
+            ui.log_terminal("Engine verification at 375 / 768 / 1024 / 1440 px ...")
+            rep = verifier.verify(ws, goal, log=ui.log_terminal)
+            ui.log_terminal(rep.table(), tag="info" if rep.passed else "error")
+            if rep.error:
+                return {"ok": False, "reason": rep.error, "tail": [], "written": [], "milestone": "", "no_retry": True}
+            if rep.passed:
+                state = _verify_state(ui)
+                state["ok"], state["errors"] = True, []
+                ui.log_terminal("✔ VERIFIED: the full table passed")
+                return {"ok": True, "message": "engine verification passed (all viewports)", "tail": [],
+                        "written": [], "milestone": "browser check passed"}
+            findings = list(rep.findings)
+            seen = {(f.file, f.msg) for f in findings}
+            for r in rep.failures():
+                if (r.file, r.check) not in seen and r.file and (Path(ws) / r.file).is_file():
+                    findings.append(lint.Finding(r.file, r.line or 1, f"{r.check} failed at {r.viewport}px: {r.detail}",
+                                                 code="verify"))
+            last = rep.table()
+        if rnd >= MAX_VERIFY_FIX_ROUNDS:
+            break
+        if not _route_fixes(ui, goal, plan, step, findings, st):
+            break
+    state = _verify_state(ui)
+    state["ok"], state["errors"] = False, [last[:300]]
+    return {"ok": False, "reason": "engine verification failed:\n" + last[:1500], "tail": [], "written": [],
+            "milestone": "", "no_retry": True}
+
+
+def _call_coder(ui, prompt_text: str, messages, temperature=None, role: str = "coder", max_tokens=None) -> dict:
     """One model call. Tolerates call_role stand-ins that lack the newer keyword arguments."""
     kw = {}
     if messages:
         kw["messages"] = messages
     if temperature is not None:
         kw["temperature"] = temperature
+    if max_tokens:
+        kw["max_tokens"] = max_tokens
     base = dict(notify=ui.log_terminal, stop=lambda: ui._stop_requested)
     while True:
         try:
             return call_role(role, prompt_text, **base, **kw)
         except TypeError:
-            if "temperature" in kw:
+            if "max_tokens" in kw:
+                kw.pop("max_tokens")
+            elif "temperature" in kw:
                 kw.pop("temperature")
             elif "messages" in kw:
                 kw.pop("messages")
@@ -1102,13 +1230,16 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
     """Get ONE valid file written: fresh single-turn prompts, a temperature ladder, then the Brain.
     Returns (ok, note). Format problems are handled here and never reach the Planner."""
     ws = ui.current_workspace_path
-    append = file_mode.is_append_step(ws, step, rel) and current is None
+    fix_round = bool(correction)
     if current is None and Path(os.path.join(ws, rel)).is_file():
         try:
             current = Path(os.path.join(ws, rel)).read_text(encoding="utf-8")
         except OSError:
             current = None
-    ctx = file_mode.build_context(ws, rel, step, current if (append or correction) else None)
+    # An append step asks only for the NEW code. A fix round rewrites the whole file, but only when the model can
+    # see (and reproduce) all of it; a bigger file is fixed by appending corrected rules.
+    append = (len(current or "") > file_mode.FIX_FULL_LIMIT) if fix_round else file_mode.is_append_step(ws, step, rel)
+    ctx = file_mode.build_context(ws, rel, step, current if (append or fix_round) else None, tail=append)
     quality = _quality_for(goal, rel)
     kind, detail, last_prompt = "", "", ""
     for attempt in range(file_mode.MAX_TRIES):
@@ -1122,26 +1253,50 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
         ui.log_terminal(f"\n--- {step.id}: {step.title}  [file mode: {rel}]"
                         + (f"  (retry {attempt}, temp {temp:.2f})" if attempt else "") + " ---")
-        data = _call_coder(ui, f"[system] {system}\n\n[user] {user}", messages, temp)
+        data = _call_coder(ui, f"[system] {system}\n\n[user] {user}", messages, temp, max_tokens=FILE_MAX_TOKENS)
         if "error" in data:
             ui.show_llm_error(data)
             return False, f"coder LLM error: {data['error']}"
         st.tool_calls += 1
         ui._increment_tokens(data.get("eval_count", 0) or 0)
         response = (data.get("response") or "").strip()
+        # A long file cut off by the output limit is CONTINUED, not discarded (a looping reply is not: it is retried)
+        conts = 0
+        while data.get("done_reason") == "length" and response and conts < MAX_CONTINUATIONS \
+                and not file_mode.is_degenerate(response):
+            conts += 1
+            so_far = file_mode.partial_code(response)
+            ui.log_terminal(f"Reply hit the output limit after {len(so_far)} chars: asking the model to continue "
+                            f"({conts}/{MAX_CONTINUATIONS})", tag="error")
+            bus.guard("coder", "truncated", rel, f"output limit hit; continuation {conts}")
+            msgs2 = messages + [{"role": "assistant", "content": "```\n" + so_far},
+                                {"role": "user", "content": file_mode.continue_line(rel)}]
+            data = _call_coder(ui, f"[continue] {rel}", msgs2, temp, max_tokens=FILE_MAX_TOKENS)
+            if "error" in data:
+                break
+            st.tool_calls += 1
+            ui._increment_tokens(data.get("eval_count", 0) or 0)
+            response = "```\n" + file_mode.join_continuation(so_far, data.get("response") or "") + "```"
+            if data.get("done_reason") == "length":
+                data["done_reason"] = "length"
+            else:
+                data["done_reason"] = "stop"
         ui.log_terminal("Raw response:\n" + (response if len(response) <= 400 else response[:400] + " ...[truncated]"), tag="agent")
         retry_txt = "" if attempt == 0 else f"fresh, temp {temp:.2f}"
-        if data.get("done_reason") == "length":
+        if data.get("done_reason") == "degenerate":
+            content, how = "", "degenerate"
+        elif data.get("done_reason") == "length":
             content, how = "", "truncated"
         else:
             content, how = file_mode.salvage(response, rel)
         ui.log_ai_step(st.tool_calls, 0, json.dumps({"tool": "write_file", "path": rel, "content": content[:2000]}),
                        "", attempt + 1)
         if not content:
-            degenerate = file_mode.is_degenerate(response)
+            degenerate = file_mode.is_degenerate(response) or how == "degenerate"
             outcome = "degenerate" if degenerate else ("truncated" if how == "truncated" else "unparseable")
             bus.parse("coder", outcome, "file", "", rel, response, retry_txt)
-            kind = "empty" if degenerate or not response else ("truncated" if how == "truncated" else "unparseable")
+            kind = ("degenerate" if how == "degenerate" else "empty" if degenerate or not response
+                    else ("truncated" if how == "truncated" else "unparseable"))
             detail = ""
             ui.log_terminal(f"⛔ reply not usable ({outcome}); fresh retry", tag="error")
             ui.log_ai_result(False, f"{outcome}: no usable file content")
@@ -1152,6 +1307,13 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         result = _write_through_tools(ui, rel, content, append)
         if result.startswith("Written ->"):
             return True, ""
+        if "shorter than the verified version" in result and rel.endswith(".css") and current and not append:
+            merged = file_mode.merge_css(current, content)       # the reply held only the new rules: keep them
+            if merged != current:
+                ui.log_terminal(f"Merged the new rules of the reply into {rel} (it was not a full rewrite)")
+                result = _write_through_tools(ui, rel, merged, False)
+                if result.startswith("Written ->"):
+                    return True, ""
         kind, detail = "refused", result.replace("Refused to run write_file: ", "")
     # ladder exhausted: the cloud Brain writes it (small files)
     last_user = file_mode.build_prompt(goal, step, rel, ctx, quality, "", append)
@@ -1255,6 +1417,8 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
     if not isinstance(getattr(ui, "_step_writes", None), dict):
         ui._step_writes = {}
     ws = ui.current_workspace_path
+    if is_verify_step(step) and requires_verification(goal_type):
+        return _run_verify_step(ui, goal, goal_type, plan, step, st)
     todo = file_mode.applicable(ws, step) if getattr(ui, "file_mode_enabled", True) else []
     if todo:
         return _run_file_mode(ui, goal, goal_type, plan, step, st, todo)
@@ -1287,6 +1451,8 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
             for a_txt, u_txt in ui.chat_history[-COMPACT_CHAT_TURNS:]:
                 messages += [{"role": "assistant", "content": a_txt}, {"role": "user", "content": u_txt}]
             messages.append({"role": "user", "content": _cap_input(current_input) + "\n\n" + coder_assist.COMPACT_REMINDER})
+            while sum(len(m["content"]) for m in messages) > MAX_PROMPT_CHARS and len(messages) > 3:
+                del messages[1:3]                              # drop the oldest history pair, never the system prompt
             full_prompt = "\n\n".join(f"[{m['role']}] {m['content']}" for m in messages)
         else:
             full_prompt = build_system_prompt(ui, goal_type, goal, plan,
@@ -1308,6 +1474,13 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
         echo = response if len(response) <= 400 else response[:400] + " ...[truncated]"
         ui.log_terminal(f"Raw response:\n{echo}", tag="agent")
         pr = reply_parse.parse_reply(response)
+        if pr.truncated and pr.kind == "json" and "write_file" in response:   # unescaped quotes: salvage valid code
+            pm = re.search(r'"path"\s*:\s*"([^"]+)"', response)
+            body, how = file_mode.lenient_json_write(response, pm.group(1) if pm else "x.txt")
+            if body and pm:
+                pr = reply_parse.Parsed(tool_json=json.dumps({"tool": "write_file", "path": pm.group(1), "content": body}),
+                                        tool="write_file", kind="json")
+                bus.parse("coder", "json-lenient", "tools", how, pm.group(1), response, "")
         clean = pr.tool_json
         if done_reason == "length":                       # the model ran out of output tokens
             pr.truncated, pr.note, clean = True, TRUNCATED_LENGTH_MSG, ""
@@ -1339,7 +1512,7 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
                      for k, v in tdata.items() if k != "tool"}
             bus.tool_start("coder", tname, targs, raw=clean[:600])
             t_tool = time.time()
-            result = execute_tool(clean, ui)
+            result = _guarded_execute(ui, step, tname, tdata, clean)
             if result.startswith(coder_assist.NODE_MISSING_PREFIX):
                 result = _resolve_node_missing(ui, clean, result)
             if pr.multi:
@@ -1488,6 +1661,9 @@ def _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model) 
         if res["ok"]:
             step.status = DONE
             break
+        if res.get("no_retry"):                       # engine gates (verification) are not retried locally
+            step.status = FAILED
+            break
         failure_note = res["reason"]
         if attempt <= LOCAL_RETRIES:
             ui.log_terminal(f"Step {step.id} failed ({res['reason'][:160]}) - "
@@ -1548,8 +1724,7 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
                                           "error until it passes.", "npm run build succeeds"))
                         if ui.require_verification and not vs.get("ok"):
                             gates.append(("Verify the result in the browser",
-                                          "Open the page with browser_action and fix anything "
-                                          "reported until the check passes.",
+                                          "Engine verification at 375/768/1024/1440 px (no coder work here).",
                                           "browser check passes with no console errors"))
                         if gates:
                             plan.finished, plan.summary = False, ""

@@ -89,6 +89,9 @@ def check_write(path: str, body: str, before: Optional[str], verified: bool) -> 
     prob = truncation_problem(path, body)
     if prob:
         return f"{CUT_MSG} Problem: {prob}. The file on disk was NOT changed."
+    if re.search(r"data:[\w/+.-]+;base64,[A-Za-z0-9+/=]{120,}", body) or re.search(r"[A-Za-z0-9+/=]{400,}", body):
+        return ("The file contains a base64 / data: blob. Never embed base64 or data URIs: for an image placeholder use "
+                "a CSS gradient on a div, or a short inline <svg> (under 300 characters). The file on disk was NOT changed.")
     m = PLACEHOLDER_RX.search(body)
     if m:
         return (f"The file contains a placeholder ({m.group(0).strip()!r}). Write the COMPLETE file with all "

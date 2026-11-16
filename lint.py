@@ -1,0 +1,583 @@
+"""Cross-file consistency lint for plain HTML/CSS/JS projects. Pure code, no model, no browser.
+
+Every finding is `file:line message (hint: one-line fix)` and becomes the failure message the Coder is
+shown, so it never has to guess what is wrong. `lint_project(ws, only_files=None)` returns Findings;
+errors block, warnings are informational."""
+from __future__ import annotations
+
+import difflib
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
+
+import write_guard
+
+VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+OPTIONAL_END = {"p", "li", "dt", "dd", "tr", "td", "th", "option", "thead", "tbody", "tfoot", "html", "body", "head"}
+
+
+@dataclass
+class Finding:
+    file: str
+    line: int
+    msg: str
+    hint: str = ""
+    sev: str = "error"          # error | warn
+    code: str = ""
+
+    def text(self) -> str:
+        return f"{self.file}:{self.line} {self.msg}" + (f" (hint: {self.hint})" if self.hint else "")
+
+
+# ── HTML ──────────────────────────────────────────────────────────────────────────────────────────
+class HtmlInfo(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.classes: Dict[str, int] = {}
+        self.ids: Dict[str, int] = {}
+        self.tags: Dict[str, int] = {}
+        self.refs: List[Tuple[int, str]] = []
+        self.errors: List[Tuple[int, str]] = []
+        self.fonts: Set[str] = set()
+        self.hamburger = False
+        self._stack: List[Tuple[str, int]] = []
+
+    def handle_starttag(self, tag, attrs):
+        ln = self.getpos()[0]
+        a = dict(attrs)
+        self.tags[tag] = self.tags.get(tag, 0) + 1
+        for c in (a.get("class") or "").split():
+            self.classes.setdefault(c, ln)
+        if a.get("id"):
+            self.ids.setdefault(a["id"], ln)
+        blob = " ".join([a.get("id") or "", a.get("class") or "", a.get("aria-label") or ""]).lower()
+        if tag == "button" and re.search(r"hamburger|burger|menu-toggle|nav-toggle|menu-btn|toggle menu|menu", blob):
+            self.hamburger = True
+        for k, v in attrs:
+            if k in ("src", "href", "poster") and v:
+                self.refs.append((ln, v))
+        if tag == "link" and "fonts.googleapis.com" in (a.get("href") or ""):
+            for fam in re.findall(r"family=([^&:]+)", a["href"]):
+                self.fonts.add(fam.replace("+", " ").strip().lower())
+        if tag not in VOID:
+            self._stack.append((tag, ln))
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        if self._stack and self._stack[-1][0] == tag and tag not in VOID:
+            self._stack.pop()
+
+    def handle_endtag(self, tag):
+        ln = self.getpos()[0]
+        if tag in VOID:
+            return
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                for t, l in self._stack[i + 1:]:
+                    if t not in OPTIONAL_END:
+                        self.errors.append((l, f"<{t}> is never closed"))
+                del self._stack[i:]
+                return
+        self.errors.append((ln, f"unexpected </{tag}>"))
+
+    def finish(self):
+        for t, l in self._stack:
+            if t not in OPTIONAL_END:
+                self.errors.append((l, f"<{t}> is never closed"))
+
+
+def parse_html(text: str) -> HtmlInfo:
+    h = HtmlInfo()
+    try:
+        h.feed(text)
+        h.close()
+    except Exception as e:                       # a parser crash is itself a finding
+        h.errors.append((1, f"HTML could not be parsed ({e})"))
+    h.finish()
+    return h
+
+
+# ── CSS (a small real parser: comments, strings, nested at-rules, declarations) ─────────────────
+KNOWN_PROPS = set("""
+align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode
+animation-iteration-count animation-name animation-play-state animation-timing-function aspect-ratio backdrop-filter
+backface-visibility background background-attachment background-blend-mode background-clip background-color background-image
+background-origin background-position background-position-x background-position-y background-repeat background-size block-size
+border border-block border-block-end border-block-start border-bottom border-bottom-color border-bottom-left-radius
+border-bottom-right-radius border-bottom-style border-bottom-width border-collapse border-color border-image border-inline
+border-inline-end border-inline-start border-left border-left-color border-left-style border-left-width border-radius
+border-right border-right-color border-right-style border-right-width border-spacing border-style border-top border-top-color
+border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom box-decoration-break
+box-shadow box-sizing break-after break-before break-inside caption-side caret-color clear clip clip-path color color-scheme
+column-count column-fill column-gap column-rule column-span column-width columns content contain counter-increment
+counter-reset cursor direction display empty-cells filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink
+flex-wrap float font font-family font-feature-settings font-kerning font-display font-size font-size-adjust font-stretch
+font-style font-variant font-variant-numeric font-variation-settings font-weight gap grid grid-area grid-auto-columns
+grid-auto-flow grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row grid-row-end
+grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns grid-template-rows hanging-punctuation
+height hyphens image-rendering inset inset-block inset-inline isolation justify-content justify-items justify-self left
+letter-spacing line-break line-height list-style list-style-image list-style-position list-style-type margin margin-block
+margin-block-end margin-block-start margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right
+margin-top mask max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size min-width
+mix-blend-mode object-fit object-position offset opacity order orphans outline outline-color outline-offset outline-style
+outline-width overflow overflow-anchor overflow-wrap overflow-x overflow-y overscroll-behavior padding padding-block
+padding-block-end padding-block-start padding-bottom padding-inline padding-inline-end padding-inline-start padding-left
+padding-right padding-top page-break-after page-break-before page-break-inside perspective perspective-origin place-content
+place-items place-self pointer-events position quotes resize right rotate row-gap scale scroll-behavior scroll-margin
+scroll-margin-top scroll-padding scroll-padding-top scroll-snap-align scroll-snap-type scrollbar-color scrollbar-width
+shape-outside src stroke stroke-width fill table-layout tab-size text-align text-align-last text-decoration
+text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-overflow
+text-shadow text-transform text-underline-offset top touch-action transform transform-origin transform-style transition
+transition-delay transition-duration transition-property transition-timing-function translate unicode-bidi unicode-range
+user-select vertical-align visibility white-space widows width will-change word-break word-spacing word-wrap writing-mode
+z-index zoom inline-size accent-color appearance inherit initial unset""".split())
+GENERIC_FONTS = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif",
+                 "ui-monospace", "ui-rounded", "inherit", "initial", "unset"}
+SYSTEM_FONTS = {"arial", "helvetica", "helvetica neue", "georgia", "times new roman", "times", "verdana", "tahoma",
+                "trebuchet ms", "courier new", "courier", "segoe ui", "-apple-system", "blinkmacsystemfont",
+                "system-ui", "impact", "palatino", "garamond", "menlo", "monaco", "consolas"}
+NAMED = {"white": "#ffffff", "black": "#000000", "red": "#ff0000", "transparent": None, "gray": "#808080", "grey": "#808080",
+         "silver": "#c0c0c0", "navy": "#000080", "blue": "#0000ff", "green": "#008000", "yellow": "#ffff00",
+         "orange": "#ffa500", "brown": "#a52a2a", "beige": "#f5f5dc", "ivory": "#fffff0"}
+
+
+@dataclass
+class Rule:
+    selector: str
+    decls: List[Tuple[str, str, int]]
+    line: int
+    media: str = ""
+
+
+def _strip_comments(css: str) -> str:
+    """Replace comments with spaces, keeping newlines so line numbers survive."""
+    return re.sub(r"/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), css, flags=re.S)
+
+
+def parse_css(css: str):
+    """-> (rules, problems[(line,msg,hint)]). Handles @media/@supports nesting; @font-face/@keyframes are skipped."""
+    text = _strip_comments(css)
+    rules: List[Rule] = []
+    problems: List[Tuple[int, str, str]] = []
+    n = len(text)
+
+    def line_at(i):
+        return text.count("\n", 0, i) + 1
+
+    def block_end(i):
+        depth, q = 0, ""
+        j = i
+        while j < n:
+            c = text[j]
+            if q:
+                if c == "\\":
+                    j += 1
+                elif c == q:
+                    q = ""
+            elif c in "\"'":
+                q = c
+            elif c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    return j
+            j += 1
+        return -1
+
+    def parse_range(a, b, media):
+        i = a
+        while i < b:
+            while i < b and text[i].isspace():
+                i += 1
+            if i >= b:
+                return
+            j = text.find("{", i, b)
+            semi = text.find(";", i, b)
+            if j == -1:
+                tail = text[i:b].strip()
+                if tail and not tail.startswith("@"):
+                    problems.append((line_at(i), f"stray text '{tail[:40]}'", "remove it or finish the rule"))
+                return
+            if 0 <= semi < j and text[i] == "@":          # @import / @charset
+                i = semi + 1
+                continue
+            sel = text[i:j].strip()
+            e = block_end(j)
+            if e == -1 or e >= b + 1:
+                problems.append((line_at(j), f"unclosed block for '{sel[:50]}'", "add the missing }"))
+                return
+            body_a, body_b = j + 1, e
+            if sel.startswith("@"):
+                low = sel.lower()
+                if low.startswith(("@media", "@supports", "@layer", "@container")):
+                    parse_range(body_a, body_b, sel if low.startswith("@media") else media)
+            else:
+                decls = parse_decls(body_a, body_b)
+                rules.append(Rule(sel, decls, line_at(i + (len(text[i:j]) - len(text[i:j].lstrip()))), media))
+            i = e + 1
+
+    def parse_decls(a, b):
+        out, i, depth, q, start = [], a, 0, "", a
+        while i <= b:
+            c = text[i] if i < b else ";"
+            if q:
+                if c == "\\":
+                    i += 1
+                elif c == q:
+                    q = ""
+            elif c in "\"'":
+                q = c
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+            elif c == ";" and depth <= 0:
+                chunk = text[start:i]
+                if chunk.strip():
+                    if ":" not in chunk:
+                        problems.append((line_at(start + len(chunk) - len(chunk.lstrip())),
+                                         f"invalid declaration '{chunk.strip()[:40]}'", "use property: value;"))
+                    else:
+                        p, v = chunk.split(":", 1)
+                        out.append((p.strip(), v.strip(), line_at(start + len(chunk) - len(chunk.lstrip()))))
+                start = i + 1
+            i += 1
+        return out
+    parse_range(0, n, "")
+    if text.count("{") != text.count("}") and not any("unclosed" in p[1] for p in problems):
+        problems.append((line_at(n), "braces are unbalanced", "every { needs a matching }"))
+    return rules, problems
+
+
+def _strip_calc(v: str) -> str:
+    out, i = [], 0
+    while i < len(v):
+        m = re.match(r"(calc|min|max|clamp)\(", v[i:], re.I)
+        if m:
+            depth, j = 0, i + len(m.group(0)) - 1
+            while j < len(v):
+                depth += v[j] == "("
+                depth -= v[j] == ")"
+                if depth == 0:
+                    break
+                j += 1
+            out.append("X")
+            i = j + 1
+        else:
+            out.append(v[i])
+            i += 1
+    return "".join(out)
+
+
+def parse_color(v: str, vars_: Dict[str, str], depth=0) -> Optional[Tuple[int, int, int]]:
+    v = (v or "").strip().lower()
+    m = re.match(r"var\(\s*(--[\w-]+)\s*(?:,\s*(.+))?\)$", v)
+    if m and depth < 6:
+        return parse_color(vars_.get(m.group(1)) or (m.group(2) or ""), vars_, depth + 1)
+    if v in NAMED:
+        return parse_color(NAMED[v], vars_, depth + 1) if NAMED[v] else None
+    m = re.match(r"#([0-9a-f]{3,8})$", v)
+    if m:
+        h = m.group(1)
+        if len(h) in (3, 4):
+            h = "".join(c * 2 for c in h[:3])
+        if len(h) >= 6:
+            return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    m = re.match(r"rgba?\(\s*(\d+)[ ,]+(\d+)[ ,]+(\d+)", v)
+    if m:
+        return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    m = re.match(r"hsla?\(\s*([\d.]+)(?:deg)?[ ,]+([\d.]+)%[ ,]+([\d.]+)%", v)
+    if m:
+        import colorsys
+        r, g, b = colorsys.hls_to_rgb(float(m.group(1)) / 360 % 1, float(m.group(3)) / 100, float(m.group(2)) / 100)
+        return round(r * 255), round(g * 255), round(b * 255)
+    return None
+
+
+def luminance(c) -> float:
+    def ch(x):
+        x /= 255
+        return x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+    return 0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+
+
+def contrast(a, b) -> float:
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def _first_color(v: str, vars_) -> Optional[Tuple[int, int, int]]:
+    for tok in re.findall(r"var\([^)]*\)|#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|hsla?\([^)]*\)|[a-zA-Z]+", v):
+        c = parse_color(tok, vars_)
+        if c:
+            return c
+    return None
+
+
+# ── JS ─────────────────────────────────────────────────────────────────────────────────────────────
+SEL_CALL = re.compile(r"""(?P<fn>querySelectorAll|querySelector|closest|matches)\(\s*(?P<q>['"`])(?P<sel>[^'"`]+)(?P=q)""")
+ID_CALL = re.compile(r"""getElementById\(\s*(['"`])([\w-]+)\1""")
+CLASSLIST = re.compile(r"""classList\.(add|remove|toggle|contains|replace)\(([^)]*)\)""")
+ASSIGN = re.compile(r"""(?:const|let|var)\s+(\w+)\s*=\s*[^;\n]*?(?:querySelector|getElementById|closest)\(""")
+
+
+def _selector_parts(sel: str) -> Tuple[Set[str], Set[str]]:
+    s = re.sub(r"\([^)]*\)", "", sel)                       # drop :not(...) / :nth-child(...) arguments
+    return set(re.findall(r"\.([\w-]+)", s)), set(re.findall(r"#([\w-]+)", s))
+
+
+def _is_guarded(js: str, var: str, from_line: int, lines: List[str]) -> bool:
+    tail = "\n".join(lines[from_line - 1:])
+    return bool(re.search(rf"(if\s*\(\s*!?\s*{re.escape(var)}\b|\b{re.escape(var)}\s*(&&|\?\.|\?\s)|if\s*\(\s*{re.escape(var)}\s*\)|"
+                          rf"!\s*{re.escape(var)}\b|{re.escape(var)}\s*(===|!==|==|!=)\s*null)", tail))
+
+
+def _created_classes(js: str) -> Set[str]:
+    """Classes JS creates itself (so a selector for them is not 'missing from the HTML')."""
+    out = set()
+    for m in re.finditer(r"className\s*=\s*['\"`]([^'\"`]+)|class=\\?['\"]([^'\"]+)|classList\.add\(([^)]*)\)", js):
+        blob = " ".join(g for g in m.groups() if g)
+        out.update(re.findall(r"[\w-]+", blob))
+    return out
+
+
+def js_syntax(path: Path) -> Optional[str]:
+    node = shutil.which("node")
+    if node:
+        try:
+            r = subprocess.run([node, "--check", str(path)], capture_output=True, text=True, timeout=20)
+            if r.returncode != 0:
+                return (r.stderr or r.stdout).strip().splitlines()[0][:200]
+            return None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    prob = write_guard.truncation_problem(path.name, path.read_text(encoding="utf-8", errors="replace"))
+    return prob or None
+
+
+# ── the lint ────────────────────────────────────────────────────────────────────────────────────────
+def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False) -> List[Finding]:
+    """Lint index.html + *.css + *.js in `ws`. `only_files` keeps findings that must be fixed in those files.
+    `final=True` also reports references to files that do not exist yet (use after all files are written)."""
+    ws = Path(ws)
+    out: List[Finding] = []
+    html_p = ws / "index.html"
+    html_text = html_p.read_text(encoding="utf-8", errors="replace") if html_p.is_file() else ""
+    h = parse_html(html_text) if html_text else None
+    css_files = sorted(p for p in ws.glob("*.css") if p.is_file())
+    js_files = sorted(p for p in ws.glob("*.js") if p.is_file())
+    css_text = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in css_files}
+    js_text = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in js_files}
+
+    # HTML
+    if h:
+        for ln, msg in h.errors[:6]:
+            out.append(Finding("index.html", ln, f"HTML error: {msg}", "fix the markup nesting", code="html"))
+        if final:
+            for ln, ref in h.refs:
+                if re.match(r"^(https?:|//|mailto:|tel:|data:|#|javascript:)", ref):
+                    continue
+                if not (ws / ref.split("#")[0].split("?")[0]).exists():
+                    out.append(Finding("index.html", ln, f"references {ref} which does not exist",
+                                       "create the file or use an inline SVG / CSS gradient instead", code="ref"))
+
+    # CSS
+    all_rules: List[Rule] = []
+    var_defs: Dict[str, str] = {}
+    loaded_fonts: Set[str] = set(h.fonts) if h else set()
+    for name, css in css_text.items():
+        rules, problems = parse_css(css)
+        for ln, msg, hint in problems:
+            out.append(Finding(name, ln, f"CSS error: {msg}", hint, code="css"))
+        for m in re.finditer(r"@font-face\s*\{[^}]*font-family\s*:\s*['\"]?([^;'\"}]+)", css, re.I):
+            loaded_fonts.add(m.group(1).strip().lower())
+        for r in rules:
+            for prop, val, ln in r.decls:
+                if prop.startswith("--"):
+                    var_defs[prop] = val
+        for r in rules:
+            for prop, val, ln in r.decls:
+                p = prop.lower()
+                if not p.startswith(("--", "-webkit-", "-moz-", "-ms-", "-o-")) and p not in KNOWN_PROPS:
+                    near = difflib.get_close_matches(p, KNOWN_PROPS, 1, 0.75)
+                    out.append(Finding(name, ln, f"unknown CSS property '{prop}'",
+                                       f"did you mean '{near[0]}'?" if near else "remove it", code="css-prop"))
+                flat = _strip_calc(val)
+                if re.search(r"\)\s*\*\s*[\d.]+|[\d.]+\s*\*\s*var\(|var\([^)]*\)\s*\*", flat):
+                    out.append(Finding(name, ln, f"invalid value '{prop}: {val[:50]}': arithmetic outside calc()",
+                                       f"write {prop}: calc({val[:40].replace(';', '')})", code="css-calc"))
+                if val.count("(") != val.count(")"):
+                    out.append(Finding(name, ln, f"unbalanced parentheses in '{prop}: {val[:40]}'", "close the )", code="css"))
+    rules_by_file = {name: parse_css(css)[0] for name, css in css_text.items()}
+    for name, rules in rules_by_file.items():
+        for r in rules:
+            for prop, val, ln in r.decls:
+                for m in re.finditer(r"var\(\s*(--[\w-]+)\s*(,)?", val):
+                    if m.group(1) not in var_defs and not m.group(2):
+                        out.append(Finding(name, ln, f"var({m.group(1)}) is not defined",
+                                           f"define {m.group(1)} in :root or add a fallback", code="css-var"))
+                if prop.lower() == "font-family":
+                    fams = [f.strip().strip("'\"") for f in val.split(",")]
+                    first = fams[0].lower() if fams else ""
+                    has_generic = any(f.lower() in GENERIC_FONTS for f in fams)
+                    if first and first not in GENERIC_FONTS and first not in SYSTEM_FONTS and not first.startswith("var(") \
+                            and first not in loaded_fonts:
+                        out.append(Finding(name, ln, f"font '{fams[0]}' is not loaded",
+                                           "add a <link> / @font-face for it, or use a system font stack",
+                                           "warn" if has_generic else "error", "font"))
+
+    # CSS <-> HTML
+    all_css = "\n".join(css_text.values())
+    js_all = "\n".join(js_text.values())
+    if h and css_text:
+        hooks = set()
+        for src in js_text.values():
+            for m in SEL_CALL.finditer(src):
+                hooks |= _selector_parts(m.group("sel"))[0]
+            for m in CLASSLIST.finditer(src):
+                hooks |= set(re.findall(r"['\"`]([\w-]+)['\"`]", m.group(2)))
+        first_css = sorted(css_text)[0]
+        undefined = [(c, ln) for c, ln in h.classes.items()
+                     if not re.search(rf"\.{re.escape(c)}(?![\w-])", all_css) and c not in hooks]
+        for c, ln in undefined[:12]:
+            out.append(Finding(first_css, 1, f"class '{c}' (index.html:{ln}) has no rule in {first_css}",
+                               f"add .{c} {{ ... }}", code="css-missing-class"))
+
+    # JS
+    for name, src in js_text.items():
+        lines = src.split("\n")
+        bad = js_syntax(ws / name)
+        if bad:
+            out.append(Finding(name, 1, f"JavaScript syntax error: {bad}", "fix the syntax", code="js-syntax"))
+        created = _created_classes(src)
+        guarded_vars = {}
+        for i, line in enumerate(lines, 1):
+            m = ASSIGN.search(line)
+            if m:
+                guarded_vars[i] = m.group(1)
+        if h is not None:
+            for i, line in enumerate(lines, 1):
+                for m in SEL_CALL.finditer(line):
+                    fn, sel = m.group("fn"), m.group("sel")
+                    classes, ids = _selector_parts(sel)
+                    missing = [f".{c}" for c in classes if c not in h.classes and c not in created] + \
+                              [f"#{d}" for d in ids if d not in h.ids]
+                    if not missing:
+                        continue
+                    chained = bool(re.search(r"\)\s*\.(addEventListener|classList|style|textContent|innerHTML|setAttribute|focus)", line[m.end():m.end() + 40]))
+                    optional = "?." in line[m.end():m.end() + 6]
+                    var = guarded_vars.get(i)
+                    guarded = optional or (var and _is_guarded(src, var, i, lines))
+                    if fn == "querySelectorAll" or guarded:
+                        sev = "warn"
+                    else:
+                        sev = "error"
+                    out.append(Finding(name, i, f"'{missing[0]}' not found in index.html"
+                                       + ("" if sev == "error" else " (guarded, so it will not crash)"),
+                                       "add the element to index.html or guard the null with `if (el)`", sev, "js-selector"))
+                for m in ID_CALL.finditer(line):
+                    if m.group(2) not in h.ids:
+                        var = guarded_vars.get(i)
+                        guarded = "?." in line[m.end():m.end() + 6] or (var and _is_guarded(src, var, i, lines))
+                        out.append(Finding(name, i, f"'#{m.group(2)}' not found in index.html"
+                                           + (" (guarded)" if guarded else ""),
+                                           "add the element to index.html or guard the null with `if (el)`",
+                                           "warn" if guarded else "error", "js-selector"))
+        if css_text:
+            seen = set()
+            for i, line in enumerate(lines, 1):
+                for m in CLASSLIST.finditer(line):
+                    for cls in re.findall(r"['\"`]([\w-]+)['\"`]", m.group(2)):
+                        if cls in seen or re.search(rf"\.{re.escape(cls)}(?![\w-])", all_css):
+                            continue
+                        seen.add(cls)
+                        nots = sorted(set(re.findall(r":not\(\.([\w-]+)\)", all_css)))
+                        hint = (f"CSS uses :not(.{nots[0]}) for this state: toggle '{nots[0]}' in JS, or add a .{cls} rule"
+                                if nots else f"add a .{cls} {{ ... }} rule in {sorted(css_text)[0]}")
+                        out.append(Finding(name, i, f"toggles class '{cls}' but no CSS rule uses .{cls}", hint,
+                                           code="js-class-unused"))
+
+    # visual consistency from the CSS alone
+    if css_text:
+        out += _visual_checks(css_text, rules_by_file, var_defs, h)
+    if only_files is not None:
+        keep = set(only_files)
+        out = [f for f in out if f.file in keep]
+    out.sort(key=lambda f: (f.sev != "error", f.file, f.line))
+    return out
+
+
+def _visual_checks(css_text, rules_by_file, var_defs, h) -> List[Finding]:
+    out: List[Finding] = []
+    flat: List[Tuple[str, Rule]] = [(n, r) for n, rs in rules_by_file.items() for r in rs if not r.media]
+    probes = ("body", "header", ".site-header", ".header", "nav", ".nav", ".navbar", ".hero", ".menu-card", ".card", "footer")
+
+    def lookup(sel_names, props):
+        for n, r in flat:
+            parts = [p.strip() for p in r.selector.split(",")]
+            if any(p in sel_names for p in parts):
+                for prop, val, ln in r.decls:
+                    if prop.lower() in props:
+                        return n, ln, val
+        return None
+
+    body_color = lookup({"body", "html", ":root"}, {"color"})
+    body_bg = lookup({"body", "html"}, {"background", "background-color"})
+    for label, names in (("header", {"header", ".site-header", ".header", ".navbar", "nav", ".nav"}),
+                         ("hero", {".hero"}), ("footer", {"footer", ".footer"}), ("body", {"body"})):
+        own_bg = lookup(names, {"background", "background-color"})
+        own_col = lookup(names, {"color"})
+        if label != "body" and not (own_bg or own_col):
+            continue                      # nothing of its own to check
+        bg_src, col_src = own_bg or body_bg, own_col or body_color
+        if not bg_src or not col_src:
+            continue
+        bg, col = _first_color(bg_src[2], var_defs), _first_color(col_src[2], var_defs)
+        if bg and col and contrast(bg, col) < 4.5:
+            n, ln, _ = own_bg or own_col or body_bg
+            out.append(Finding(n, ln, f"{label} background {bg_src[2][:28]} vs text {col_src[2][:28]} has contrast "
+                                      f"{contrast(bg, col):.1f}:1 (needs >= 4.5:1)",
+                               "use a darker background or lighter text so they differ strongly", code="contrast"))
+    # hamburger: must be hidden by default and shown only at small widths
+    if h is not None and h.hamburger:
+        top = [(n, r) for n, rs in rules_by_file.items() for r in rs if not r.media
+               and re.search(r"hamburger|burger|menu-toggle|nav-toggle|menu-btn", r.selector, re.I)]
+        shown = [(n, r, ln, v) for n, r in top for p, v, ln in r.decls
+                 if p.lower() == "display" and v.strip().lower() not in ("none",)]
+        hidden = any(p.lower() == "display" and v.strip().lower() == "none" for n, r in top for p, v, ln in r.decls)
+        desk_hide = any(re.search(r"min-width", r.media or "") and any(
+            p.lower() == "display" and v.strip().lower() == "none" for p, v, _ in r.decls)
+            and re.search(r"hamburger|burger|menu-toggle|nav-toggle|menu-btn", r.selector, re.I)
+            for rs in rules_by_file.values() for r in rs)
+        if (shown or not hidden) and not desk_hide and top:
+            n, r, ln, v = shown[0] if shown else (top[0][0], top[0][1], top[0][1].line, "")
+            out.append(Finding(n, ln, "the hamburger button is displayed at desktop widths",
+                               "set display:none by default and show it only inside @media (max-width: 768px)",
+                               code="hamburger"))
+    return out
+
+
+def format_findings(findings: List[Finding], limit: int = 8) -> str:
+    errs = [f for f in findings if f.sev == "error"]
+    return "LINT FAILED - fix exactly these:\n" + "\n".join(f"- {f.text()}" for f in errs[:limit])
+
+
+def explain_null_error(ws, file: str, line: int, message: str) -> str:
+    """Turn 'Cannot read properties of null (reading ...)' + file:line into the lint diagnosis."""
+    p = Path(ws) / file
+    if not p.is_file() or line < 1:
+        return message
+    lines = p.read_text(encoding="utf-8", errors="replace").split("\n")
+    row = lines[line - 1] if line <= len(lines) else ""
+    m = re.search(r"(\w+)\s*\??\.\s*(\w+)", row)
+    var = m.group(1) if m else ""
+    for i in range(line - 1, -1, -1):
+        am = re.search(rf"(?:const|let|var)\s+{re.escape(var)}\s*=\s*.*?(?:querySelector|getElementById)\(\s*['\"`]([^'\"`]+)", lines[i]) if var else None
+        if am:
+            return f"{file}:{line} '{am.group(1)}' (variable {var}, declared line {i + 1}) is null: no such element in index.html (hint: add it or guard with `if ({var})`)"
+    return f"{file}:{line} {message} (a querySelector/getElementById on this line returned null)"

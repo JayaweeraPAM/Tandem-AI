@@ -4,6 +4,7 @@ Everything here blocks on the network: call from worker threads only.
 """
 import random
 import threading
+import re
 import time
 from typing import Dict, List, Tuple
 
@@ -111,6 +112,15 @@ def _sleep(seconds: float, stop) -> bool:
     return True
 
 
+_B64_RUN = re.compile(r"[A-Za-z0-9+/=]{500,}")
+_REPEAT = re.compile(r"(.{30,90}?)\1{4,}", re.S)
+
+
+def runaway(tail: str) -> bool:
+    """A generation stuck in a loop or emitting a base64 blob: stop it instead of waiting for the token limit."""
+    return bool(_B64_RUN.search(tail) or _REPEAT.search(tail))
+
+
 def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
     """The same single model call as before, but read as a stream so the Model Monitor can show
     tokens as they arrive. Returns (ChatResult, ttft_ms, usage_was_estimated)."""
@@ -124,6 +134,7 @@ def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
                 msgs[0] = {"role": msgs[0]["role"], "content": sysm + "\n\n" + msgs[0]["content"]}
     t0 = time.time()
     first, text, think, usage, got_chunk, reason = None, [], [], None, False, ""
+    nchunks = 0
     try:
         for ch in prov.stream(model, msgs, opts):
             if ch.text or ch.thinking:
@@ -133,6 +144,10 @@ def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
                 text.append(ch.text)
                 think.append(ch.thinking)
                 bus.chunk(call_id, role, ch.text, ch.thinking)
+                nchunks += 1
+                if role == "coder" and nchunks % 40 == 0 and runaway("".join(text)[-1600:]):
+                    reason = "degenerate"            # looping / base64 blob: cut it off now
+                    break
             if ch.done and ch.usage:
                 usage = ch.usage
             if ch.done and ch.done_reason:
@@ -155,7 +170,7 @@ def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
 
 
 def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False, agent="", messages=None,
-                     temperature=None):
+                     temperature=None, max_tokens=None):
     """One provider/model with exponential backoff on 429/5xx/timeout/connection. Every attempt
     is reported to the Model Monitor."""
     retries = max(0, int(r.get("retries") or 0))
@@ -168,6 +183,8 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
             opts = role_options(r, prov.cfg.kind, role)
             if temperature is not None:
                 opts.temperature = temperature
+            if max_tokens:
+                opts.max_tokens = max_tokens
             res, ttft, est = _stream_call(prov, model, prompt, opts, role, cid, messages)
             bus.end_call(cid, role, True, res.text, res.thinking, res.usage.prompt_tokens,
                          res.usage.completion_tokens, ttft, res.latency_ms, estimated=est,
@@ -192,7 +209,7 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
 
 
 def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", messages=None,
-              temperature=None) -> dict:
+              temperature=None, max_tokens=None) -> dict:
     """Run one prompt on a role's provider/model, with retries and fallback.
 
     Returns the legacy dict shape the agent loop expects:
@@ -213,7 +230,7 @@ def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", m
                 raise ProviderError("bad_request", f"No model selected for the {role} role")
             res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label,
                                              role=role, fallback=(kind == "fallback"), agent=agent,
-                                             messages=messages, temperature=temperature)
+                                             messages=messages, temperature=temperature, max_tokens=max_tokens)
         except ProviderError as e:
             errors.append((pid, model, e))
             if kind == "primary" and len(targets) > 1:

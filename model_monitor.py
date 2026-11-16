@@ -468,7 +468,9 @@ class MonitorColumn(ctk.CTkFrame):
             if reason:
                 bits.append(f"done: {reason}")
             self._ins("\n  ✓ " + "  ·  ".join(bits) + "\n", "stat", "cat_output")
-            if reason == "length":
+            if reason == "degenerate":
+                self._ins("  ⚠ STOPPED EARLY: the reply was looping / emitting a base64 blob\n", "err", "cat_error")
+            elif reason == "length":
                 self._ins("  ⚠ TRUNCATED: the reply hit the output limit (done_reason=length)\n", "err", "cat_error")
             elif not (ev.get("text") or "").strip():
                 self._ins("  ⚠ EMPTY reply\n", "err", "cat_error")

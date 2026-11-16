@@ -171,7 +171,7 @@ QUALITY_BAR_PLAIN = """QUALITY BAR (premium look):
 - Colors and spacing come from CSS custom properties defined in :root in style.css; use var(--name) everywhere. No utility frameworks.
 - Every class used in index.html is defined in style.css. 8px spacing rhythm, content max-width 1200px, one display font + one body font.
 - Real <button>/<a> elements with hover and visible :focus-visible states, 44px touch targets. Responsive from 375px, no horizontal scroll.
-- Real, specific copy (never lorem ipsum). Image placeholders are inline SVG or CSS gradients, never a file that does not exist.
+- Real, specific copy (never lorem ipsum). Image placeholders: a CSS gradient on a div, or a SHORT inline <svg> (under 300 characters). NEVER base64 or data: URIs, never an image file that does not exist.
 - Respect prefers-reduced-motion. Files are COMPLETE: no TODOs, no "add more here" comments."""
 
 WARM_LINE = ("WARM PALETTE: put warm values in :root, e.g. --bg:#1c1410; --surface:#2a1d15; --text:#f3e6d8; "

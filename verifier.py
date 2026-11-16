@@ -1,0 +1,249 @@
+"""Engine-run browser verification (a gate, not a Coder task).
+
+Serves the workspace on localhost, opens index.html at 375 / 768 / 1024 / 1440 px in headless Chromium and
+runs a fixed table of checks. VERIFIED means the WHOLE table passed. Every failure is mapped to the file
+that must change, with a diagnosis (a null-selector exception is traced back to the lint finding)."""
+from __future__ import annotations
+
+import functools
+import http.server
+import re
+import socket
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional
+
+import lint
+
+VIEWPORTS = (375, 768, 1024, 1440)
+HAMBURGER_SEL = ("#hamburger, .hamburger, .burger, .menu-toggle, .nav-toggle, .menu-btn, button[aria-controls], "
+                 "button[aria-label*='menu' i], button[aria-label*='navigation' i]")
+MENU_SEL = ("#nav-menu, .nav-menu, .nav-links, .menu-list, .mobile-menu, [data-menu], nav ul, header nav ul, "
+            "header ul, #menu-list, .menu")
+
+
+@dataclass
+class Row:
+    viewport: int
+    check: str
+    ok: bool
+    detail: str = ""
+    file: str = ""                      # the file that most likely owns a failure
+    line: int = 0
+
+
+@dataclass
+class Report:
+    rows: List[Row] = field(default_factory=list)
+    findings: List[lint.Finding] = field(default_factory=list)
+    error: str = ""
+
+    @property
+    def passed(self) -> bool:
+        return not self.error and bool(self.rows) and all(r.ok for r in self.rows)
+
+    def table(self) -> str:
+        if self.error:
+            return "VERIFICATION COULD NOT RUN: " + self.error
+        out = [f"{'':2}{'px':>5}  {'check':<44} detail"]
+        for r in self.rows:
+            out.append(f"{'PASS' if r.ok else 'FAIL':<4}{r.viewport:>5}  {r.check:<44} {r.detail[:110]}")
+        bad = sum(1 for r in self.rows if not r.ok)
+        out.append(f"\n{'VERIFIED: all %d checks passed' % len(self.rows) if self.passed else 'NOT VERIFIED: %d of %d checks failed' % (bad, len(self.rows))}")
+        return "\n".join(out)
+
+    def failures(self) -> List[Row]:
+        return [r for r in self.rows if not r.ok]
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
+def _serve(ws: Path):
+    port = _free_port()
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(_Quiet, directory=str(ws)))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, port
+
+
+JS_VISIBLE = """(sel) => { const e = document.querySelector(sel); if (!e) return {found:false};
+  const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+  return {found:true, visible: r.width>0 && r.height>0 && cs.display!=='none' && cs.visibility!=='hidden' && cs.opacity!=='0',
+          left:r.left, right:r.right, top:r.top, bottom:r.bottom, vw: innerWidth, vh: innerHeight}; }"""
+
+JS_CONTRAST = """() => {
+  const parse = c => { const m = c.match(/rgba?\\(([^)]+)\\)/); if(!m) return null; const p = m[1].split(',').map(x=>parseFloat(x));
+    return {r:p[0],g:p[1],b:p[2],a:p.length>3?p[3]:1}; };
+  const lum = c => { const f = v => { v/=255; return v<=0.03928? v/12.92 : Math.pow((v+0.055)/1.055,2.4); };
+    return 0.2126*f(c.r)+0.7152*f(c.g)+0.0722*f(c.b); };
+  const bgOf = el => { while (el) { const cs = getComputedStyle(el); if (cs.backgroundImage !== 'none') return 'image';
+      const c = parse(cs.backgroundColor); if (c && c.a > 0.5) return c; el = el.parentElement; } return {r:255,g:255,b:255,a:1}; };
+  const bad = [];
+  const els = [...document.querySelectorAll('h1,h2,h3,h4,p,a,button,li,span,address,small,label,figcaption')].slice(0,160);
+  for (const el of els) {
+    const own = [...el.childNodes].some(n => n.nodeType===3 && n.textContent.trim().length>1);
+    const r = el.getBoundingClientRect(); const cs = getComputedStyle(el);
+    if (!own || r.width===0 || r.height===0 || cs.visibility==='hidden' || cs.display==='none') continue;
+    const bg = bgOf(el); if (bg === 'image') continue;
+    const fg = parse(cs.color); if (!fg) continue;
+    const a = lum(bg), b = lum(fg), ratio = (Math.max(a,b)+0.05)/(Math.min(a,b)+0.05);
+    const size = parseFloat(cs.fontSize), bold = parseInt(cs.fontWeight) >= 700;
+    const need = (size >= 24 || (size >= 18.66 && bold)) ? 3 : 4.5;
+    if (ratio < need) bad.push((el.className? '.'+String(el.className).split(' ')[0] : el.tagName.toLowerCase()) + ' ' + ratio.toFixed(1) + ':1');
+  }
+  return bad.slice(0,5); }"""
+
+JS_MOTION = """() => { const bad = [];
+  for (const el of document.querySelectorAll('*')) { const cs = getComputedStyle(el);
+    const t = cs.transitionDuration.split(',').some(d => parseFloat(d) > 0);
+    const a = cs.animationName !== 'none' && cs.animationDuration.split(',').some(d => parseFloat(d) > 0);
+    if (t || a) bad.push((el.className ? '.'+String(el.className).split(' ')[0] : el.tagName.toLowerCase())); }
+  return [...new Set(bad)].slice(0,5); }"""
+
+
+def _parse_stack(stack: str, port: int):
+    """'at fn (http://127.0.0.1:PORT/script.js:5:12)' -> (file, line, col)."""
+    m = re.search(rf"127\.0\.0\.1:{port}/([\w./-]+):(\d+):(\d+)", stack or "")
+    if m:
+        return m.group(1), int(m.group(2)), int(m.group(3))
+    return "", 0, 0
+
+
+def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] = lambda s: None) -> Report:
+    ws = Path(ws)
+    rep = Report()
+    if not (ws / "index.html").is_file():
+        rep.error = "index.html does not exist"
+        return rep
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError as e:
+        rep.error = f"Playwright is not installed ({e}). Run: pip install playwright && playwright install chromium"
+        return rep
+    html_info = lint.parse_html((ws / "index.html").read_text(encoding="utf-8", errors="replace"))
+    wants_menu = html_info.hamburger or bool(re.search(r"hamburger|mobile menu|nav toggle", goal or "", re.I))
+    srv, port = _serve(ws)
+    findings: List[lint.Finding] = []
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                for w in viewports:
+                    page = browser.new_page(viewport={"width": w, "height": 900})
+                    errors: List[str] = []
+                    stacks: List[tuple] = []
+                    page.on("console", lambda m, errs=errors: errs.append(m.text) if m.type == "error" else None)
+                    page.on("pageerror", lambda e, errs=errors, st=stacks: (errs.append(str(getattr(e, "message", e))),
+                                                                          st.append((str(getattr(e, "message", e)),
+                                                                                     getattr(e, "stack", "") or ""))))
+                    page.on("requestfailed", lambda r, errs=errors: errs.append(f"failed request {r.url}"))
+                    page.on("response", lambda r, errs=errors: errs.append(f"HTTP {r.status} {r.url}") if r.status >= 400 else None)
+                    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load", timeout=20000)
+                    page.wait_for_timeout(350)
+
+                    sw = page.evaluate("[document.documentElement.scrollWidth, innerWidth]")
+                    rep.rows.append(Row(w, "no horizontal scroll", sw[0] <= sw[1] + 1,
+                                        f"page is {sw[0]}px wide in a {sw[1]}px viewport" if sw[0] > sw[1] + 1 else "",
+                                        file="style.css"))
+                    missing = []
+                    for sel in ("header", "main", "footer", "h1"):
+                        if html_info.tags.get(sel):
+                            v = page.evaluate(JS_VISIBLE, sel)
+                            if not v.get("visible"):
+                                missing.append(sel)
+                    rep.rows.append(Row(w, "expected sections visible", not missing,
+                                        "not visible: " + ", ".join(missing) if missing else "", file="style.css"))
+                    if wants_menu:
+                        hb = page.query_selector(HAMBURGER_SEL)
+                        if hb is None:
+                            rep.rows.append(Row(w, "hamburger button exists", False, "no menu/hamburger button found", "index.html"))
+                        else:
+                            vis = hb.is_visible()
+                            if w <= 768:
+                                rep.rows.append(Row(w, "hamburger visible on mobile", vis,
+                                                    "" if vis else "the hamburger is hidden at this width", "style.css"))
+                            if w >= 1024:
+                                rep.rows.append(Row(w, "hamburger hidden on desktop", not vis,
+                                                    "" if not vis else "the hamburger is visible at this width: hide it by default, show it only in a max-width media query",
+                                                    "style.css"))
+                            if w == 375 and vis:
+                                self_rows = _menu_flow(page, hb, w)
+                                rep.rows += self_rows
+                    ok_err = not errors
+                    detail = ""
+                    if errors:
+                        detail = errors[0][:120]
+                        for msg, stack in stacks[:1]:
+                            f, ln, col = _parse_stack(stack, port)
+                            if f:
+                                diag = lint.explain_null_error(ws, f, ln, msg) if "null" in msg else f"{f}:{ln}:{col} {msg}"
+                                body = diag[len(f"{f}:{ln} "):] if diag.startswith(f"{f}:{ln} ") else diag
+                                findings.append(lint.Finding(f, ln, body, "", code="runtime"))
+                                detail = diag[:160]
+                    rep.rows.append(Row(w, "no console errors / failed requests", ok_err, detail,
+                                        file=(findings[-1].file if findings else "script.js")))
+                    if w in (375, 1440):
+                        bad = page.evaluate(JS_CONTRAST)
+                        rep.rows.append(Row(w, "text contrast >= 4.5:1 (computed)", not bad, ", ".join(bad), "style.css"))
+                    if w == 1024:
+                        page.emulate_media(reduced_motion="reduce")
+                        moving = page.evaluate(JS_MOTION)
+                        rep.rows.append(Row(w, "prefers-reduced-motion honoured", not moving,
+                                            "still animating: " + ", ".join(moving) if moving else "", "style.css"))
+                    page.close()
+            finally:
+                browser.close()
+    except Exception as e:
+        rep.error = f"{type(e).__name__}: {str(e)[:200]}"
+    finally:
+        srv.shutdown()
+    rep.findings = findings
+    return rep
+
+
+def _menu_flow(page, hb, w: int) -> List[Row]:
+    rows: List[Row] = []
+    exp_before = hb.get_attribute("aria-expanded")
+    hb.click()
+    page.wait_for_timeout(350)
+    target = hb.get_attribute("aria-controls")
+    sel = f"#{target}" if target else MENU_SEL
+    v = page.evaluate(JS_VISIBLE, sel)
+    inside = bool(v.get("found")) and v.get("left", -1) >= -1 and v.get("right", 9e9) <= v.get("vw", 0) + 1 \
+        and v.get("bottom", 0) > 0
+    rows.append(Row(w, "menu visible inside the viewport after click", bool(v.get("visible")) and inside,
+                    "" if v.get("visible") and inside else
+                    ("menu element not found" if not v.get("found") else "the menu is not visible/inside the viewport after clicking the hamburger"),
+                    "script.js"))
+    exp = hb.get_attribute("aria-expanded")
+    rows.append(Row(w, "aria-expanded flips to true", exp == "true",
+                    "" if exp == "true" else f"aria-expanded is {exp!r} after the click (was {exp_before!r}): set it in the click handler",
+                    "script.js"))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    v2 = page.evaluate(JS_VISIBLE, sel)
+    exp2 = hb.get_attribute("aria-expanded")
+    rows.append(Row(w, "Escape closes the menu", not v2.get("visible") and exp2 != "true",
+                    "" if (not v2.get("visible") and exp2 != "true") else "Escape did not close the menu / reset aria-expanded",
+                    "script.js"))
+    hb.click()
+    page.wait_for_timeout(300)
+    link = page.query_selector(f"{sel} a[href^='#'], {sel} a")
+    closed = False
+    if link is not None and link.is_visible():
+        link.click()
+        page.wait_for_timeout(450)
+        v3 = page.evaluate(JS_VISIBLE, sel)
+        closed = not v3.get("visible")
+    rows.append(Row(w, "clicking a menu link closes it", closed,
+                    "" if closed else "the menu stays open after a link click", "script.js"))
+    return rows

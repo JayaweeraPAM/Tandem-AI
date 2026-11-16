@@ -177,4 +177,46 @@ assert len(s["planner"]) == 1, "only the final completion check"
 s = run(["", "", "", "", ""], planner=[FENCED])
 assert s["css"] == CSS, "the Brain fallback wrote the file"
 assert any("Brain fallback" in m for m in s["ui"].logs)
+
+# ── 6. the Kiln Coffee append-step failure: a big verified stylesheet, a reply holding only the NEW rules ────────────
+NL = "\n"
+BIG = CSS + "".join(f".extra-{i} {{ color: var(--text); margin: {i}px; padding: 4px 8px; border: 1px solid var(--accent); }}{NL}"
+                    for i in range(100))
+assert len(BIG) > 7000
+ui = UI()
+wsp = Path(ui.current_workspace_path)
+(wsp / "style.css").write_text(BIG, encoding="utf-8")
+ui.verified_files = {"style.css"}
+ui.current_step_files = ["style.css"]
+NEW_ONLY = (".menu-item { background: var(--surface); padding: 24px; }" + NL + ".about { max-width: 680px; margin: 0 auto; }" + NL
+            + ".hero { text-align: center; padding: 64px 16px; }" + NL
+            + ".site-footer { padding: 32px 16px; border-top: 1px solid var(--surface); }" + NL)
+seen_prompts = []
+
+
+def fake2(role, prompt, notify=None, stop=None, agent="", messages=None, temperature=None):
+    seen_prompts.append(messages[1]["content"] if messages else prompt)
+    return {"response": "```css" + NL + NEW_ONLY + "```", "eval_count": 1}
+
+
+agent_core.call_role = fake2
+st = agent_core.RunState()
+append_step = mk_plan().steps[1]
+append_step.title, append_step.instruction = "Append component styles to style.css", "Append header, hero, menu and footer styles."
+ok, note = agent_core._produce_file(ui, GOAL, append_step, "style.css", st,
+                                    correction=file_mode.correction_line("style.css", "check", "missing: .site-footer"))
+after = (wsp / "style.css").read_text(encoding="utf-8")
+assert ok, note
+assert len(after) > len(BIG) and ".site-footer" in after and ".extra-99" in after, "existing rules kept, new rules merged"
+assert ".extra-99" in seen_prompts[0], "a fix round shows the COMPLETE current file (no silent 5000-char cut-off)"
+assert "complete contents" in seen_prompts[0]
+# a file too big to reproduce is fixed by appending, and the prompt says so (same template for the correction)
+huge = BIG + "/* pad */" + NL + "".join(f".pad-{i} {{ color: red; }}{NL}" for i in range(900))
+(wsp / "style.css").write_text(huge, encoding="utf-8")
+seen_prompts.clear()
+ok, note = agent_core._produce_file(ui, GOAL, append_step, "style.css", st,
+                                    correction=file_mode.correction_line("style.css", "check", "missing: .hero", True))
+assert ok and "new code to add to the end" in seen_prompts[0] and "END OF CURRENT style.css" in seen_prompts[0]
+assert (wsp / "style.css").read_text(encoding="utf-8").startswith(huge.rstrip())
+assert file_mode.merge_css(BIG, CSS) == BIG, "rules already present are never duplicated"
 print("file mode tests passed")

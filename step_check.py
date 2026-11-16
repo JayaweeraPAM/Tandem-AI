@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import List, Tuple
 
+import lint
 import write_guard
 
 LOCAL_ATTR = {"src", "href", "poster", "data-src"}
@@ -180,6 +181,11 @@ def check_step(workspace, step, goal: str = "") -> Tuple[bool, List[str], List[s
             fails += check_css(ws, rel, spec_text)
         elif ext == ".js":
             fails += check_js(ws, rel, spec_text)
+    # cross-file consistency lint (code, no model): only findings that must be fixed in this step's files
+    if not fails:
+        for f in lint.lint_project(ws, only_files=files):
+            if f.sev == "error":
+                fails.append(f.text())
     return (not fails), fails, files
 
 

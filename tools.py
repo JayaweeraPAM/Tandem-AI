@@ -226,7 +226,8 @@ def _write_file(data, ui_delegate, workspace) -> str:
         rel = str(target)
     verified_set = getattr(ui_delegate, "verified_files", None) or set()
     step_files = getattr(ui_delegate, "current_step_files", None)
-    if rel in verified_set and step_files is not None and rel not in step_files:
+    unlocked = getattr(ui_delegate, "unlocked_files", None) or set()
+    if rel in verified_set and step_files is not None and rel not in step_files and rel not in unlocked:
         msg = (f"Refused to run write_file: '{rel}' is already verified and this step does not own it. "
                "Only read_file and step_done are allowed on it now.")
         _guard(ui_delegate, "rejected", rel, msg)
