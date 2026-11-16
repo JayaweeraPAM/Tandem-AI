@@ -1334,6 +1334,32 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
     return False, f"could not produce {rel}: {why or detail or kind}"
 
 
+def _read_text(ws, rel: str) -> str:
+    try:
+        return Path(os.path.join(ws, rel)).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _review_checks(ui, step, fails, targets, ws) -> dict:
+    """Reviewer stage: is the written file actually fine, or are the automatic checks wrong / what must change?"""
+    body = "\n\n".join(f"FILE {t}:\n{_read_text(ws, t)[:6000]}" for t in targets)
+    prompt = (f"You are the code Reviewer. STEP: {step.title}\n{step.instruction}\n\nAUTOMATIC CHECKS FAILED:\n"
+              + "\n".join(f"- {f}" for f in fails) + f"\n\n{body}\n\n"
+              'Decide if the file satisfies the step despite these checks (they can be false alarms). Reply ONLY JSON: '
+              '{"accept": true|false, "reason": "...", "fixes": ["specific change", ...]}')
+    ui.log_terminal("Reviewer is checking the written code...")
+    data = call_role("reviewer", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+    if "error" in data:
+        return {}
+    m = re.search(r"\{.*\}", data.get("response") or "", re.DOTALL)
+    try:
+        v = json.loads(m.group(0)) if m else {}
+    except ValueError:
+        v = {}
+    return v if isinstance(v, dict) else {}
+
+
 def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
     """Engine-driven step: produce each missing file, then run the acceptance checks in code."""
     ws = ui.current_workspace_path
@@ -1350,16 +1376,34 @@ def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
         written.append(os.path.basename(rel))
     okc, fails, files = step_check.check_step(ws, step, goal)
     rounds = 0
-    while not okc and rounds < file_mode.MAX_FIX_ROUNDS:
-        rounds += 1
+    reviewed = False
+    while not okc:
+        fails = list(dict.fromkeys(fails))
         targets = [f for f in files if any(f in m for m in fails)] or files[-1:]
+        before = {t: _read_text(ws, t) for t in targets}
+        guidance = ""
+        if rounds >= file_mode.MAX_FIX_ROUNDS:
+            if reviewed:
+                break
+            reviewed = True
+            verdict = _review_checks(ui, step, fails, targets, ws)
+            if verdict.get("accept"):
+                ui.log_terminal(f"Reviewer accepted {', '.join(targets)}: {verdict.get('reason', '')}")
+                okc = True
+                break
+            guidance = "; ".join(verdict.get("fixes") or [])
+            if not guidance:
+                break
+        rounds += 1
         ui.log_terminal(step_check.format_failures(fails), tag="error")
         for rel in targets:
             ok, note = _produce_file(ui, goal, step, rel, st, correction=file_mode.correction_line(
-                rel, "check", "; ".join(fails)), current=Path(os.path.join(ws, rel)).read_text(encoding="utf-8", errors="replace"))
+                rel, "check", guidance or "; ".join(fails)), current=before.get(rel, ""))
             if not ok:
                 break
         okc, fails, files = step_check.check_step(ws, step, goal)
+        if not okc and all(_read_text(ws, t) == before[t] for t in targets) and not reviewed:
+            rounds = file_mode.MAX_FIX_ROUNDS          # rewrite changed nothing: stop repeating, go to the Reviewer
     if okc:
         if not isinstance(getattr(ui, "verified_files", None), set):
             ui.verified_files = set()

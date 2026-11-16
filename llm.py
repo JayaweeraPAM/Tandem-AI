@@ -95,7 +95,8 @@ def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
     max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else None)
     return ChatOptions(
         repeat_penalty=(1.12 if local and role == "coder" else None),
-        think=(False if local and role == "coder" and is_thinking_model(r.get("model", "")) else None),
+        think=("low" if local and role == "coder" and "gpt-oss" in (r.get("model", "") or "").lower()
+               else False if local and role == "coder" and is_thinking_model(r.get("model", "")) else None),
         temperature=(r.get("temperature") if r.get("temperature") is not None
                      else (0.15 if local and role == "coder" else None)), max_tokens=max_tokens,
         num_ctx=r.get("num_ctx") if provider_kind == "ollama" else None,

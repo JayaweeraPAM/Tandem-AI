@@ -100,8 +100,11 @@ def check_html(ws: Path, rel: str, spec_text: str) -> List[str]:
     for tag, v in d.refs:
         if re.match(r"^(https?:|//|mailto:|tel:|data:|#|javascript:)", v):
             continue
-        target = (ws / v.split("#")[0].split("?")[0]).resolve()
-        if v.strip() and not target.exists():
+        path_only = v.split("#")[0].split("?")[0].strip()
+        if not path_only or path_only.startswith("/") or not re.search(r"\.[A-Za-z0-9]{1,5}$", path_only):
+            continue                       # routes like /order or "menu" are links, not files
+        target = (ws / path_only).resolve()
+        if not target.exists():
             fails.append(f"referenced {v} does not exist (use an inline SVG or CSS gradient for placeholders; "
                          "files named in the plan are written in later steps)" if v.endswith((".css", ".js")) else
                          f"referenced {v} does not exist: use an inline SVG or a CSS gradient instead of an image file")
