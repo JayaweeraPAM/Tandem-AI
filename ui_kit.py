@@ -18,7 +18,7 @@ STATE_STYLE = {
     # agent presence
     "online": ("Online", T.GREEN),
     "busy": ("Busy", T.BLUE),
-    "idle": ("Idle", T.TEXT_TERT),
+    "idle": ("Idle", T.TEXT_SEC),
     "error": ("Error", T.RED),
 }
 

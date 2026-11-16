@@ -171,7 +171,13 @@ class AgentGUI(AppShell, ctk.CTk):
             n = self.agents_online()
             self.hdr_agents.set(f"{n} Agent{'s' if n != 1 else ''} Online",
                                 T.GREEN if n == len(_settings.ROLES) else (T.ORANGE if n else T.RED))
-            self.hdr_workspace.set("Workspace \u00b7 " + os.path.basename(self.current_workspace_path), T.BLUE)
+            name = os.path.basename(self.current_workspace_path)
+            # the workspace name gives way (ellipsis) before the credit text ever does
+            room = (getattr(self, "footer", None) and self.footer.winfo_width()) or 1100
+            limit = max(6, (room - 520) // 8)
+            if len(name) > limit:
+                name = name[:limit - 1] + "…"
+            self.hdr_workspace.set("Workspace · " + name, T.BLUE)
         except Exception:
             pass
 
@@ -852,7 +858,7 @@ class AgentGUI(AppShell, ctk.CTk):
         self.footer = footer
 
         # status pills (moved here from the top bar)
-        self.hdr_state = Badge(footer, "Idle", T.TEXT_TERT, dot=True, size=10)
+        self.hdr_state = Badge(footer, "Idle", T.TEXT_SEC, dot=True, size=10)
         self.hdr_state.grid(row=0, column=0, padx=(10, 3), pady=3)
         self.hdr_agents = Badge(footer, "3 Agents Online", T.GREEN, dot=True, size=10)
         self.hdr_agents.configure(cursor="hand2")
@@ -864,15 +870,17 @@ class AgentGUI(AppShell, ctk.CTk):
         self.hdr_workspace.grid(row=0, column=2, padx=3, pady=3)
 
         self.session_timer_lbl = ctk.CTkLabel(footer, text="⏱ 00:00:00",
-                     font=ctk.CTkFont(size=10), text_color="#6e7681")
+                     font=ctk.CTkFont(size=11), text_color=T.TEXT_SEC)
         self.session_timer_lbl.grid(row=0, column=3, padx=(10, 8), pady=4)
 
         self.token_counter_lbl = ctk.CTkLabel(footer, text="Tokens: 0",
-                     font=ctk.CTkFont(size=10), text_color="#6e7681")
+                     font=ctk.CTkFont(size=11), text_color=T.TEXT_SEC)
         self.token_counter_lbl.grid(row=0, column=4, padx=8, pady=4, sticky="w")
 
-        ctk.CTkLabel(footer, text="Created by ",
-                     font=ctk.CTkFont(size=10), text_color="#444c56").grid(row=0, column=6, sticky="e", padx=12, pady=4)
+        self.credit_lbl = ctk.CTkLabel(footer, text="Created by ",
+                     font=ctk.CTkFont(size=12, weight="normal"), text_color="#FFFFFF")
+        self.credit_lbl.grid(row=0, column=6, sticky="e", padx=12, pady=4)
+        footer.bind("<Configure>", lambda e: self._refresh_header(), add="+")
         self._refresh_header()
 
     # ══════════════════════════════════════════════════════════════════════
