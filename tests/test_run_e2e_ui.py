@@ -43,7 +43,7 @@ class H(BaseHTTPRequestHandler):
             seen["coder"] += 1
             n = seen["coder"]
             tool = (json.dumps({"tool": "write_file", "path": f"f{(n + 1) // 2}.txt",
-                                "content": "hello world"}) if n % 2 else
+                                "content": "hello world, hello world, hello"}) if n % 2 else
                     json.dumps({"tool": "step_done", "message": "done"}))
             return self._send({"message": {"content": tool}, "done": True,
                                "prompt_eval_count": 1, "eval_count": 1})

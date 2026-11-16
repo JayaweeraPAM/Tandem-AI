@@ -23,9 +23,10 @@ ui = NS(current_workspace_path=ws, log_terminal=lambda m, tag="info": LOG.append
 # 1. the malformed reply from the log: `"content="# Meridian...` -> no garbage file path
 bad = ('{"tool":"write_file","path":"README.md","content="# Meridian\\n\\n## Install\\n`npm install`\\n"}')
 d = tools.parse_tool_call(bad)
-assert d.get("path") == "README.md" and d.get("content", "").startswith("# Meridian"), d
-r = tools.execute_tool(bad, ui)
-assert r.startswith("Written ->") and os.path.isfile(os.path.join(ws, "README.md")), r
+assert d.get("path") == "README.md", d
+r = tools.execute_tool(bad, ui)                      # cut-off / malformed JSON is never written to disk
+assert r.startswith("JSON parse error") and "cut off" in r, r
+assert not os.path.exists(os.path.join(ws, "README.md"))
 # a path that is still garbage is refused before anything touches the disk
 r = tools.execute_tool('{"tool":"write_file","path":"README.md\\",\\"x=y","content":"a"}', ui)
 assert r.startswith("JSON parse error") or r.startswith("Written"), r

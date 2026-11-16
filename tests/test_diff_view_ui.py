@@ -28,6 +28,10 @@ res = {}
 ws = Path(a.current_workspace_path)
 
 
+import write_guard  # noqa: E402
+write_guard.check_write = lambda *a, **k: ""      # this test is about diffs, not the write guard
+
+
 def write(name, content):
     return tools.execute_tool(json.dumps({"tool": "write_file", "path": name, "content": content}), a)
 

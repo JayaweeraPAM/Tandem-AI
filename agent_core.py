@@ -3,6 +3,7 @@ import re
 import json
 import time
 import threading
+from pathlib import Path
 from typing import List
 from memory import build_memory_context, append_session
 from llm import call_role
@@ -12,6 +13,8 @@ from monitor import bus
 import design_skill
 import coder_assist
 import llm
+import reply_parse
+import step_check
 import reactbits as rb
 import settings as _settings
 from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
@@ -19,6 +22,8 @@ from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
 
 # Keeps the prompt from growing without bound over a long session.
 MAX_HISTORY_TURNS = 24
+COMPACT_CHAT_TURNS = 4        # real chat-role turns kept for a small model
+MAX_WRITES_PER_FILE = 3       # first write + 2 rewrites, then the Brain steps in
 COMPACT_HISTORY_TURNS = 6      # a 7B model needs a short, recent history
 COMPACT_TURN_CHARS = 500
 MAX_TURN_CHARS = 1200          # a turn holding a whole HTML file drowns the model
@@ -637,6 +642,13 @@ def parse_plan_reply(text: str, ctx: dict) -> Plan:
     return plan
 
 
+STATIC_RULES = (
+    "PLAIN HTML/CSS/JS RULES: name the stylesheet style.css and the script script.js exactly (never style.js). "
+    "Say \"classes are defined in style.css; no utility frameworks (no Tailwind)\" in the instructions. "
+    "Colors and spacing come from CSS custom properties in :root in style.css. Image placeholders are inline "
+    "SVG or CSS gradients, never a missing image file. List the files of each step in \"files\".\n\n")
+
+
 def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str,
                       design_block: str = "", ctx: dict = None) -> str:
     ctx = ctx or {}
@@ -655,6 +667,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         "happen and in what order; a separate CODING model carries each step out with "
         "write_file, read_file, run_command and a real browser. You do not write code here.\n\n"
         f"{PLANNING_RULES}\n"
+        f"{STATIC_RULES if detect_stack(goal, context_hints) == 'static' else ''}"
         f"{hint_line}"
         f"TASK ({goal_type}): {goal}{hints}\n\n"
         f"QUALITY CHECKLIST for this kind of task (turn the relevant items into "
@@ -994,11 +1007,68 @@ def _is_build(tool_json: str) -> bool:
     return d.get("tool") == "run_command" and bool(re.search(r"\bbuild\b", cmd))
 
 
+TRUNCATED_LENGTH_MSG = ("JSON parse error: your reply hit the output limit and was cut off (done_reason=length). "
+                        "Resend with the file split into smaller files (under ~100 lines each), one per reply.")
+
+
+def _compact_turn(tname: str, tdata: dict, result: str, ok: bool, pr=None, bad_note: str = ""):
+    """One chat turn for the history: a COMPACT record, never the model's raw (maybe truncated) output."""
+    if bad_note:
+        return "(your previous reply was not a usable tool call)", bad_note[:500]
+    if tname == "write_file":
+        body = str(tdata.get("content") or "")
+        a = f"write_file {tdata.get('path', '')}: {len(body)} chars"
+        u = "OK" if ok and result.startswith("Written ->") else result[:500]
+        return a, u
+    target = tdata.get("path") or tdata.get("command") or tdata.get("action") or ""
+    return f"{tname} {str(target)[:120]}".strip(), result[:300]
+
+
+def _history_record(tname: str, tdata: dict, result: str) -> str:
+    """The text stored in session_history (memory + the non-compact prompt): never full file content."""
+    if tname == "write_file":
+        return f"Agent: write_file {tdata.get('path', '')} ({len(str(tdata.get('content') or ''))} chars)"
+    return f"Agent: {tname} {str(tdata.get('path') or tdata.get('command') or tdata.get('action') or '')[:120]}"
+
+
+def _escalate_write(ui, goal, step, path: str, fails, n: int) -> dict:
+    """The local coder could not get `path` right: the Brain (cloud) writes it, if it is small."""
+    ws = ui.current_workspace_path
+    cur = ""
+    try:
+        cur = Path(os.path.join(ws, path)).read_text(encoding="utf-8")[:6000]
+    except OSError:
+        pass
+    msg = f"{path}: {n} writes, still failing: " + "; ".join(fails)[:300]
+    ui.log_terminal(f"▲ Escalating {path} to the Brain: {msg}", tag="error")
+    bus.escalation("coder", "planner", msg)
+    bus.guard("coder", "escalated", path, msg)
+    prompt = (f"The local coding model could not produce {path} correctly after {n} tries.\n"
+              f"STEP: {step.title}\n{step.instruction}\nACCEPTANCE: {step.acceptance_check}\n\n"
+              "FAILED CHECKS:\n" + "\n".join(f"- {f}" for f in fails) + f"\n\nCURRENT {path}:\n{cur}\n\n"
+              "Write the COMPLETE corrected file (all content, no placeholders). Reply with ONLY:\n"
+              f'<<<TOOL write_file path="{path}">>>\n...file...\n<<<END>>>')
+    data = call_role("planner", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+    if "error" in data:
+        return {"ok": False, "reason": f"escalation failed: {data['error']}"}
+    ui.planner_calls = getattr(ui, "planner_calls", 0) + 1
+    pr = reply_parse.parse_reply(data.get("response") or "")
+    if not pr.tool_json or pr.tool != "write_file":
+        return {"ok": False, "reason": f"the Brain did not return a file for {path}; failed checks: " + "; ".join(fails)}
+    res = execute_tool(pr.tool_json, ui)
+    if not res.startswith("Written ->"):
+        return {"ok": False, "reason": f"the Brain's version of {path} was refused: {res[:300]}"}
+    ok, fails2, files = step_check.check_step(ws, step, goal)
+    if ok:
+        ui.verified_files.update(files)
+        return {"ok": True, "message": f"{path} written by the Brain and verified by the engine"}
+    return {"ok": False, "reason": "still failing after the Brain's rewrite: " + "; ".join(fails2)}
+
+
 def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_model,
                  failure_note: str) -> dict:
-    """One attempt at a step: the coder drives the tools until it calls step_done, the
-    attempt fails, or the user stops. Returns a result dict (see _run_step)."""
-    brief = getattr(ui, "plan_brief", None) or {}
+    """One attempt at a step: the coder drives the tools until the ENGINE verifies the step (or the coder
+    calls step_done), the attempt fails, or the user stops. Returns a result dict (see _run_step)."""
     current_input = (f"Current step: {step.title}\n{step.instruction}"
                      + (f"\n\nA PREVIOUS ATTEMPT FAILED:\n{failure_note}\nTry a different approach."
                         if failure_note else ""))
@@ -1006,6 +1076,13 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
     attempt_no = 1
     results, written, milestone = [], [], ""
     verified_before = bool((_verify_state(ui) or {}).get("ok"))
+    if not hasattr(ui, "chat_history"):
+        ui.chat_history = []
+    if not isinstance(getattr(ui, "verified_files", None), set):
+        ui.verified_files = set()
+    if not isinstance(getattr(ui, "_step_writes", None), dict):
+        ui._step_writes = {}
+    ws = ui.current_workspace_path
 
     while True:
         if ui._stop_requested:
@@ -1018,6 +1095,7 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
         ui.log_terminal(f"\n--- {step.id}: {step.title}"
                         + (f"  (retry {attempt_no})" if attempt_no > 1 else "") + " ---")
         compact = coder_assist.compact_enabled(llm)
+        messages = None
         if compact:
             state = _verify_state(ui)
             vb = ""
@@ -1027,81 +1105,123 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
                 elif state.get("errors"):
                     vb = "VERIFICATION: last browser check FAILED:\n" + "\n".join(
                         f"  - {e}" for e in state["errors"][:6]) + "\nFix these before step_done."
-            full_prompt = coder_assist.build_compact_prompt(
+            system = coder_assist.build_compact_prompt(
                 ui, goal_type, goal, plan, step, live_hints(ui, context_hints), vb,
-                tools_block(ui)) + "\n"
-            history = ui.session_history[-COMPACT_HISTORY_TURNS:]
+                coder_assist.compact_tools_block(ui))
+            messages = [{"role": "system", "content": system.strip()}]
+            for a_txt, u_txt in ui.chat_history[-COMPACT_CHAT_TURNS:]:
+                messages += [{"role": "assistant", "content": a_txt}, {"role": "user", "content": u_txt}]
+            messages.append({"role": "user", "content": _cap_input(current_input) + "\n\n" + coder_assist.COMPACT_REMINDER})
+            full_prompt = "\n\n".join(f"[{m['role']}] {m['content']}" for m in messages)
         else:
             full_prompt = build_system_prompt(ui, goal_type, goal, plan,
                                               live_hints(ui, context_hints), step) + "\n\n"
-            history = ui.session_history[-MAX_HISTORY_TURNS:]
-        for turn in history:
-            full_prompt += (_shrink(turn)[:COMPACT_TURN_CHARS] if compact else _shrink(turn)) + "\n"
-        full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
-                        f"{tool_reminder(ui)}\nAgent Choice:")
+            for turn in ui.session_history[-MAX_HISTORY_TURNS:]:
+                full_prompt += _shrink(turn) + "\n"
+            full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
+                            f"{tool_reminder(ui)}\nAgent Choice:")
 
-        data = call_role("coder", full_prompt, notify=ui.log_terminal,
-                         stop=lambda: ui._stop_requested)
+        try:
+            data = call_role("coder", full_prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested,
+                             **({"messages": messages} if messages else {}))
+        except TypeError:                         # a call_role stand-in without chat-message support
+            data = call_role("coder", full_prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested)
         if "error" in data:
             ui.show_llm_error(data)
             return {"ok": False, "reason": f"coder LLM error: {data['error']}",
                     "tail": results, "written": written, "milestone": milestone}
         ui._increment_tokens(data.get("eval_count", 0) or 0)
         response = (data.get("response") or "").strip()
+        done_reason = str(data.get("done_reason") or "")
 
         echo = response if len(response) <= 400 else response[:400] + " ...[truncated]"
         ui.log_terminal(f"Raw response:\n{echo}", tag="agent")
-        clean = response.replace("```json", "").replace("```", "").strip()
-        if "</think>" in clean:
-            clean = clean.split("</think>")[-1].strip()
-        a, b = clean.find("{"), clean.rfind("}")
-        preamble = ""
-        if a != -1 and b > a:
-            preamble, clean = clean[:a].strip(), clean[a:b + 1]
-
+        pr = reply_parse.parse_reply(response)
+        clean = pr.tool_json
+        if done_reason == "length":                       # the model ran out of output tokens
+            pr.truncated, pr.note, clean = True, TRUNCATED_LENGTH_MSG, ""
         st.tool_calls += 1
         calls += 1
-        ui.log_ai_step(st.tool_calls, 0, clean, preamble, attempt_no)
-        bad = coder_assist.bad_reply_reason(response)
-        if bad:
-            clean = ""
+        ui.log_ai_step(st.tool_calls, 0, clean or response[:200], "", attempt_no)
+        bad = coder_assist.bad_reply_reason(response) if not pr.truncated else ""
+        tdata, tname, bad_note = {}, "", ""
+        if not response:
+            result = "Empty response from the model - no tool call to run."
+            bad_note = result
+            bus.guard("coder", "empty", "", "the model returned nothing")
+        elif pr.truncated:
+            result = "JSON parse error: " + (pr.note or "Your reply was cut off. Resend the complete file.")
+            bad_note = result
+            bus.guard("coder", "truncated", "", result[:200])
+        elif bad:
             result = f"JSON parse error: {bad}"
-            ui.log_terminal(result, tag="error")
+            bad_note = result
+            bus.guard("coder", "truncated", "", bad[:200])
         elif not clean:
             result = "Empty response from the model - no tool call to run."
-            ui.log_terminal(result, tag="error")
+            bad_note = result + " Reply with ONE tool call."
         else:
             tdata = parse_tool_call(clean) or {}
             tname = str(tdata.get("tool") or "?")
+            wpath = str(tdata.get("path") or "") if tname == "write_file" else ""
             targs = {k: (v if len(str(v)) <= 160 else str(v)[:160] + "...")
                      for k, v in tdata.items() if k != "tool"}
-            bus.tool_start("coder", tname, targs, raw=clean)
+            bus.tool_start("coder", tname, targs, raw=clean[:600])
             t_tool = time.time()
             result = execute_tool(clean, ui)
             if result.startswith(coder_assist.NODE_MISSING_PREFIX):
                 result = _resolve_node_missing(ui, clean, result)
+            if pr.multi:
+                result += "\nNOTE: one tool per reply. Only the first tool call was executed."
             bus.tool_call("coder", tname, targs, result, (time.time() - t_tool) * 1000,
-                          not _step_failed(clean, result), raw=clean)
-        ok = not _step_failed(clean, result)
+                          not _step_failed(clean, result), raw=clean[:600])
+        if bad_note:
+            ui.log_terminal(result, tag="error")
+        ok = not _step_failed(clean, result) and not bad_note
         ui.log_ai_result(ok, result)
 
-        turn_a, turn_s = f"Agent: {clean}", f"System Output: {result}"
+        rec_a, rec_u = _compact_turn(tname, tdata, result, ok, pr, bad_note)
+        ui.chat_history.append((rec_a, rec_u))
+        ui.chat_history[:] = ui.chat_history[-COMPACT_CHAT_TURNS * 2:]
+        turn_a = _history_record(tname, tdata, result) if tname else "Agent: (no usable tool call)"
+        turn_s = f"System Output: {result[:300]}"
         ui.session_history.extend([turn_a, turn_s])
         ui.current_turns.extend([turn_a, turn_s])
 
         if result == "STEP_DONE":
-            msg = (parse_tool_call(clean) or {}).get("message", "")
-            return {"ok": True, "message": msg, "tail": results, "written": written,
-                    "milestone": milestone}
+            msg = (tdata or {}).get("message", "")
+            return {"ok": True, "message": msg, "tail": results, "written": written, "milestone": milestone}
 
         current_input = result
         _record_write(ui, clean, result)
+        auto_done = None
         if result.startswith("Written ->"):
-            wp = (parse_tool_call(clean) or {}).get("path") or ""
+            wp = (tdata or {}).get("path") or ""
             if wp and os.path.basename(wp) not in written:
                 written.append(os.path.basename(wp))
-        results.append(f"{(parse_tool_call(clean) or {}).get('tool', '?')}: {_shrink(result)}")
+            # ── engine-side acceptance check: runs in code after EVERY write ─────────────────
+            absp = wp if os.path.isabs(wp) else os.path.join(ws, wp)
+            rel = os.path.relpath(os.path.abspath(absp), os.path.abspath(ws)).replace(os.sep, "/") if wp else ""
+            ui._step_writes[rel] = ui._step_writes.get(rel, 0) + 1
+            okc, fails, files = step_check.check_step(ws, step, goal)
+            if files:
+                if okc:
+                    ui.verified_files.update(files)
+                    auto_done = {"ok": True, "tail": results, "written": written, "milestone": milestone,
+                                 "message": "verified by the engine: " + ", ".join(files)}
+                else:
+                    current_input = step_check.format_failures(fails)
+                    ui.log_terminal(current_input, tag="error")
+                    existing = [f for f in files if os.path.isfile(os.path.join(ws, f))]
+                    if ui._step_writes.get(rel, 0) >= MAX_WRITES_PER_FILE and rel in files and len(existing) == len(files):
+                        esc = _escalate_write(ui, goal, step, rel, fails, ui._step_writes[rel])
+                        esc.update(tail=results, written=written, milestone=milestone)
+                        return esc
+        results.append(f"{tname or '?'}: {_shrink(result)}")
         results[:] = results[-3:]
+        if auto_done:
+            ui.log_terminal(f"✔ Step {step.id} verified by the engine ({', '.join(auto_done['message'].split(': ')[1:])})")
+            return auto_done
 
         if ok and _is_build(clean):
             milestone = "build passed"
@@ -1167,6 +1287,11 @@ def _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model) 
     """Run one plan step with up to LOCAL_RETRIES retries. Marks it done or failed.
     Returns {"status", "verify_tail", "changes", "milestone", "attempts"}."""
     step.status = ACTIVE
+    ui.chat_history = []                                   # each step starts from a clean chat
+    ui.current_step_files = [f.strip() for f in (step.files or []) if f and f.strip()]
+    if not isinstance(getattr(ui, "verified_files", None), set):
+        ui.verified_files = set()
+    ui._step_writes = {}
     sc = _scaffold_if_needed(ui, goal, plan, step) if coder_assist.compact_enabled(llm) else {}
     if sc.get("created") and coder_assist.step_files_exist(ui.current_workspace_path, step.files):
         step.status, step.attempts = DONE, 1

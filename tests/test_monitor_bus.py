@@ -166,7 +166,7 @@ try:
         def update_checklist(self, p): pass
         def ask_user(self, t, m, b): return b[-1]
 
-    WRITE = json.dumps({"tool": "write_file", "path": "a.txt", "content": "hello hello"})
+    WRITE = json.dumps({"tool": "write_file", "path": "a.txt", "content": "hello hello hello hello"})
     DONE = json.dumps({"tool": "step_done", "message": "ok"})
     BAD = json.dumps({"tool": "read_file", "path": "nope.txt"})
     ops = lambda *o: json.dumps({"ops": list(o), "note": "n"})

@@ -1,0 +1,187 @@
+"""Engine-side acceptance checks. After every write the harness checks the step in CODE; when everything
+passes the step is done (no more model calls), when not, the exact failed checks go back to the model."""
+from __future__ import annotations
+
+import json
+import re
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import List, Tuple
+
+import write_guard
+
+LOCAL_ATTR = {"src", "href", "poster", "data-src"}
+COUNT_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8}
+
+
+class _Doc(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tags: dict = {}
+        self.classes: set = set()
+        self.ids: set = set()
+        self.refs: List[Tuple[str, str]] = []
+        self.buttons = 0
+        self.nav_buttons = 0
+        self._in_nav = 0
+        self.text: List[str] = []
+        self.stack: List[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.tags[tag] = self.tags.get(tag, 0) + 1
+        a = dict(attrs)
+        for c in (a.get("class") or "").split():
+            self.classes.add(c)
+        if a.get("id"):
+            self.ids.add(a["id"])
+        for k, v in attrs:
+            if k in LOCAL_ATTR and v:
+                self.refs.append((tag, v))
+        if tag == "link" and a.get("href"):
+            pass
+        if tag == "nav":
+            self._in_nav += 1
+        if tag == "button":
+            self.buttons += 1
+            if self._in_nav or "nav" in (a.get("class") or "") or "hamburger" in (a.get("id") or "") \
+                    or "menu" in (a.get("aria-label") or "").lower():
+                self.nav_buttons += 1
+        if tag not in ("meta", "link", "img", "br", "hr", "input"):
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if tag == "nav" and self._in_nav:
+            self._in_nav -= 1
+        if tag in self.stack:
+            while self.stack and self.stack.pop() != tag:
+                pass
+
+    def handle_data(self, data):
+        self.text.append(data)
+
+
+def _count_hint(text: str, noun: str) -> int:
+    m = re.search(rf"\b(\d+|{'|'.join(COUNT_WORDS)})\s+(?:\w+\s+){{0,2}}{noun}", text, re.IGNORECASE)
+    if not m:
+        return 0
+    v = m.group(1).lower()
+    return int(v) if v.isdigit() else COUNT_WORDS.get(v, 0)
+
+
+def check_html(ws: Path, rel: str, spec_text: str) -> List[str]:
+    p = ws / rel
+    html = p.read_text(encoding="utf-8", errors="replace")
+    d = _Doc()
+    try:
+        d.feed(html)
+    except Exception as e:
+        return [f"{rel} could not be parsed as HTML ({e})"]
+    fails = []
+    low = spec_text.lower()
+    if d.tags.get("h1", 0) != 1:
+        fails.append(f"{rel} needs exactly one <h1>, found {d.tags.get('h1', 0)}")
+    for tag, words in (("header", "header"), ("main", "main"), ("footer", "footer"), ("nav", "nav")):
+        if re.search(rf"\b{words}\b", low) and not d.tags.get(tag):
+            fails.append(f"missing <{tag}>")
+    if re.search(r"hamburger|nav button|menu button", low) and not d.nav_buttons:
+        fails.append("missing a <button> for the mobile nav (hamburger)")
+    n = _count_hint(spec_text, "cards?")
+    if n:
+        found = d.tags.get("article", 0) or sum(1 for c in d.classes if "card" in c)
+        arts = d.tags.get("article", 0)
+        if arts < n and not (found >= n):
+            fails.append(f"missing: {n} article cards, found {arts}")
+    if re.search(r"\babout\b", low) and "about" not in html.lower():
+        fails.append("missing the about section")
+    if d.tags.get("h2", 0) == 0 and re.search(r"\bsection", low):
+        fails.append("no <h2> section headings found")
+    # local references must exist
+    for tag, v in d.refs:
+        if re.match(r"^(https?:|//|mailto:|tel:|data:|#|javascript:)", v):
+            continue
+        target = (ws / v.split("#")[0].split("?")[0]).resolve()
+        if v.strip() and not target.exists():
+            fails.append(f"referenced {v} does not exist (use an inline SVG or CSS gradient for placeholders; "
+                         "files named in the plan are written in later steps)" if v.endswith((".css", ".js")) else
+                         f"referenced {v} does not exist: use an inline SVG or a CSS gradient instead of an image file")
+    # forward references to the plan's own later files are fine; do not fail on those
+    fails = [f for f in fails if not (f.startswith("referenced") and ("style.css" in f or "script.js" in f))]
+    if re.search(r"lorem ipsum|your text here|placeholder text", html, re.IGNORECASE):
+        fails.append("contains lorem ipsum / placeholder copy; write real copy")
+    if "<style" in html.lower() and "style.css" in low and "style.css" not in html:
+        pass
+    return fails
+
+
+def check_css(ws: Path, rel: str, spec_text: str) -> List[str]:
+    css = (ws / rel).read_text(encoding="utf-8", errors="replace")
+    fails = []
+    if ":root" not in css or not re.search(r"--[\w-]+\s*:", css):
+        fails.append(f"{rel} needs CSS custom properties (colors, spacing) defined in :root")
+    if "@tailwind" in css or "@apply" in css:
+        fails.append("no utility frameworks: write plain CSS classes (no @tailwind / @apply)")
+    html = ws / "index.html"
+    if html.is_file():
+        d = _Doc()
+        d.feed(html.read_text(encoding="utf-8", errors="replace"))
+        undefined = sorted(c for c in d.classes if not re.search(rf"\.{re.escape(c)}(?![\w-])", css))
+        if len(undefined) > 3:
+            fails.append("classes used in index.html but not defined in " + rel + ": " + ", ".join(undefined[:8]))
+    if re.search(r"warm", spec_text, re.IGNORECASE):
+        m = re.search(r"--(?:bg|background|surface)[\w-]*\s*:\s*#([0-9a-fA-F]{6})", css)
+        if m:
+            r, g, b = (int(m.group(1)[i:i + 2], 16) for i in (0, 2, 4))
+            if abs(r - g) < 4 and abs(g - b) < 4:
+                fails.append("the 'warm' palette is grey: use warm browns/ambers (red > green > blue) for the background")
+    return fails
+
+
+def check_js(ws: Path, rel: str, spec_text: str) -> List[str]:
+    js = (ws / rel).read_text(encoding="utf-8", errors="replace")
+    fails = []
+    html = ws / "index.html"
+    if html.is_file():
+        d = _Doc()
+        d.feed(html.read_text(encoding="utf-8", errors="replace"))
+        for m in re.finditer(r"getElementById\(\s*['\"]([\w-]+)['\"]", js):
+            if m.group(1) not in d.ids:
+                fails.append(f"{rel} uses #{m.group(1)} but index.html has no element with that id")
+    if re.search(r"hamburger|toggle", spec_text, re.IGNORECASE) and "addEventListener" not in js and "onclick" not in js:
+        fails.append("the menu toggle has no event listener")
+    return fails[:6]
+
+
+def check_step(workspace, step, goal: str = "") -> Tuple[bool, List[str], List[str]]:
+    """(ok, failed checks, files checked). ok only when the step lists files, all exist and every check passes."""
+    ws = Path(workspace)
+    files = [f.strip() for f in (step.files or []) if f and f.strip()]
+    if not files:
+        return False, [], []
+    spec_text = f"{step.title}\n{step.instruction}\n{step.acceptance_check}"
+    fails: List[str] = []
+    for rel in files:
+        p = ws / rel
+        if not p.is_file() or p.stat().st_size < write_guard.MIN_CHARS:
+            fails.append(f"{rel} is missing or empty")
+            continue
+        body = p.read_text(encoding="utf-8", errors="replace")
+        prob = write_guard.truncation_problem(rel, body)
+        if prob:
+            fails.append(f"{rel}: {prob}")
+            continue
+        m = write_guard.PLACEHOLDER_RX.search(body)
+        if m:
+            fails.append(f"{rel} still contains a placeholder ({m.group(0).strip()!r})")
+            continue
+        ext = p.suffix.lower()
+        if ext in (".html", ".htm"):
+            fails += check_html(ws, rel, spec_text)
+        elif ext == ".css":
+            fails += check_css(ws, rel, spec_text)
+        elif ext == ".js":
+            fails += check_js(ws, rel, spec_text)
+    return (not fails), fails, files
+
+
+def format_failures(fails: List[str]) -> str:
+    return "CHECK FAILED - fix exactly these and nothing else:\n" + "\n".join(f"- {f}" for f in fails)

@@ -102,6 +102,12 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
             return msg
 
         tool = data.get("tool")
+        if tool == "write_file":
+            try:                                   # salvaged / cut-off JSON must never reach the disk
+                json.loads(tool_json, strict=False)
+            except (ValueError, TypeError):
+                import write_guard
+                return "JSON parse error: " + write_guard.CUT_MSG
 
         import coder_assist
         for pk in ("path", "filepath", "file"):
@@ -212,31 +218,56 @@ def _write_file(data, ui_delegate, workspace) -> str:
         ui_delegate.log_terminal(msg, tag="error")
         return msg
 
-    # Truncated code is the most common way these runs produce a broken site.
-    placeholder = re.search(r"(rest of (the )?code|your code here|\.\.\. ?omitted|TODO: fill)",
-                            body, re.IGNORECASE)
+    import write_guard
     target = Path(data["path"])
+    try:
+        rel = os.path.relpath(str(target), str(workspace)).replace(os.sep, "/")
+    except ValueError:
+        rel = str(target)
+    verified_set = getattr(ui_delegate, "verified_files", None) or set()
+    step_files = getattr(ui_delegate, "current_step_files", None)
+    if rel in verified_set and step_files is not None and rel not in step_files:
+        msg = (f"Refused to run write_file: '{rel}' is already verified and this step does not own it. "
+               "Only read_file and step_done are allowed on it now.")
+        _guard(ui_delegate, "rejected", rel, msg)
+        return msg
+    restored = write_guard.restore_if_damaged(workspace, target)
+    if restored:
+        _guard(ui_delegate, "restored", rel, f"the file was empty; restored {restored} chars from the backup")
     try:                                    # what the file looked like before the agent touched it
         before = target.read_text(encoding="utf-8") if target.is_file() else None
     except (OSError, UnicodeDecodeError):
         before = None
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(body, encoding="utf-8")
+    problem = write_guard.check_write(rel, body, before, rel in verified_set)
+    if problem:
+        msg = "Refused to run write_file: " + problem
+        if before is not None:
+            msg += f" (kept the existing {len(before)}-char version)"
+        _guard(ui_delegate, "empty" if len((body or "").strip()) < write_guard.MIN_CHARS else "rejected", rel, problem)
+        return msg
+    write_guard.backup(workspace, target)
+    write_guard.atomic_write(target, body)
     record_file_created(workspace, str(target))
     recorder = getattr(ui_delegate, "record_change", None)
     if recorder:
         recorder(str(target), before, body)  # feeds the live diff (accept / reject)
 
     msg = f"Written -> {target} ({len(body)} chars)"
-    if placeholder:
-        msg += (f"\nWARNING: this file contains a placeholder ({placeholder.group(0)!r}). "
-                "Rewrite it with the complete, runnable code.")
     ui_delegate.log_terminal(msg, tag="tool")
     ui_delegate._show_diff(str(target))
     ui_delegate.refresh_file_tree()
     # A file changed, so any earlier browser verification is now stale.
     _verify_state(ui_delegate)["ok"] = False
     return msg
+
+
+def _guard(ui, kind: str, path: str, reason: str) -> None:
+    ui.log_terminal(f"⛔ {kind}: {path}: {reason}", tag="error")
+    try:
+        from monitor import bus
+        bus.guard("coder", kind, path, reason)
+    except Exception:
+        pass
 
 
 def _read_file(data, ui_delegate) -> str:

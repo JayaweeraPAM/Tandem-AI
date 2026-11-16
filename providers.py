@@ -63,6 +63,7 @@ class ChatResult:
     usage: Usage = field(default_factory=Usage)
     model: str = ""
     latency_ms: int = 0
+    done_reason: str = ""
 
 
 @dataclass
@@ -71,6 +72,7 @@ class StreamChunk:
     thinking: str = ""
     done: bool = False
     usage: Optional[Usage] = None
+    done_reason: str = ""
 
 
 @dataclass
@@ -271,7 +273,7 @@ class OllamaProvider(LLMProvider):
         msg = d.get("message") or {}
         return ChatResult(text=msg.get("content") or "", thinking=msg.get("thinking") or "",
                           usage=self._usage(d), model=d.get("model", model),
-                          latency_ms=int((time.time() - t0) * 1000))
+                          latency_ms=int((time.time() - t0) * 1000), done_reason=str(d.get("done_reason") or ""))
 
     def stream(self, model, messages, opts=None):
         opts = opts or ChatOptions()
@@ -291,7 +293,8 @@ class OllamaProvider(LLMProvider):
                 done = bool(d.get("done"))
                 yield StreamChunk(text=msg.get("content") or "",
                                   thinking=msg.get("thinking") or "", done=done,
-                                  usage=self._usage(d) if done else None)
+                                  usage=self._usage(d) if done else None,
+                                  done_reason=str(d.get("done_reason") or "") if done else "")
 
     def list_models(self, timeout=10):
         d = self._json(self._request("GET", f"{self.base}/api/tags", timeout=timeout))

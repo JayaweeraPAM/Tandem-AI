@@ -234,7 +234,7 @@ class MonitorColumn(ctk.CTkFrame):
     def _apply(self, ev):
         t = ev["type"]
         self._write(lambda: self._render_event(ev, t))
-        if t in ("step", "call_end", "tool_call", "call_start", "error", "retry", "handoff", "escalation"):
+        if t in ("step", "call_end", "tool_call", "call_start", "error", "retry", "handoff", "escalation", "guard"):
             self._trim()
         self._apply_filter()
 
@@ -287,6 +287,17 @@ class MonitorColumn(ctk.CTkFrame):
         elif t == "fallback":
             self._begin_event()
             self._ins(f" ⇄ Fallback: {ev['frm']} → {ev['to']}\n", "err", "cat_error")
+        elif t == "guard":
+            self._begin_event()
+            kind = ev.get("kind", "")
+            if kind == "restored":
+                self._ins(f" ↺ Restored {ev.get('path', '')} from the last-good backup: {_short(ev.get('reason', ''), 160)}\n",
+                          "tool_ok", "cat_tool")
+            else:
+                label = {"rejected": "Write REJECTED", "truncated": "Reply TRUNCATED", "empty": "Reply EMPTY",
+                         "escalated": "Escalated to the Brain"}.get(kind, kind)
+                self._ins(f" ⛔ {label} {ev.get('path', '')}: {_short(ev.get('reason', ''), 220)}  "
+                          "(file on disk kept)\n", "err", "cat_error")
 
     def _render_call_start(self, ev):
         cid = ev["call_id"]
@@ -438,7 +449,14 @@ class MonitorColumn(ctk.CTkFrame):
             if ev.get("ttft_ms") is not None:
                 bits.append(f"first token {ev['ttft_ms'] / 1000:.2f}s")
             bits.append(f"{(ev.get('total_ms') or 0) / 1000:.1f}s")
+            reason = ev.get("done_reason") or ""
+            if reason:
+                bits.append(f"done: {reason}")
             self._ins("\n  ✓ " + "  ·  ".join(bits) + "\n", "stat", "cat_output")
+            if reason == "length":
+                self._ins("  ⚠ TRUNCATED: the reply hit the output limit (done_reason=length)\n", "err", "cat_error")
+            elif not (ev.get("text") or "").strip():
+                self._ins("  ⚠ EMPTY reply\n", "err", "cat_error")
             self.stats.update({"in": self.stats["in"] + ev.get("tokens_in", 0),
                                "out": self.stats["out"] + ev.get("tokens_out", 0),
                                "est": self.stats["est"] or bool(ev.get("estimated")), "tps": tps,

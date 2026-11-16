@@ -87,7 +87,8 @@ def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
     max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else None)
     return ChatOptions(
         repeat_penalty=(1.12 if local and role == "coder" else None),
-        temperature=r.get("temperature"), max_tokens=max_tokens,
+        temperature=(r.get("temperature") if r.get("temperature") is not None
+                     else (0.15 if local and role == "coder" else None)), max_tokens=max_tokens,
         num_ctx=r.get("num_ctx") if provider_kind == "ollama" else None,
         keep_alive=settings.get().keep_alive if provider_kind == "ollama" else None,
         timeout=float(r.get("timeout") or 120))
@@ -110,12 +111,19 @@ def _sleep(seconds: float, stop) -> bool:
     return True
 
 
-def _stream_call(prov, model, prompt, opts, role, call_id):
+def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
     """The same single model call as before, but read as a stream so the Model Monitor can show
     tokens as they arrive. Returns (ChatResult, ttft_ms, usage_was_estimated)."""
     msgs = [{"role": "user", "content": prompt}]
+    if messages:
+        msgs = list(messages)
+        if prov.cfg.kind != "ollama":           # providers without a system role: fold it into the first user turn
+            sysm = "\n\n".join(m["content"] for m in msgs if m["role"] == "system")
+            msgs = [m for m in msgs if m["role"] != "system"]
+            if sysm and msgs:
+                msgs[0] = {"role": msgs[0]["role"], "content": sysm + "\n\n" + msgs[0]["content"]}
     t0 = time.time()
-    first, text, think, usage, got_chunk = None, [], [], None, False
+    first, text, think, usage, got_chunk, reason = None, [], [], None, False, ""
     try:
         for ch in prov.stream(model, msgs, opts):
             if ch.text or ch.thinking:
@@ -127,6 +135,8 @@ def _stream_call(prov, model, prompt, opts, role, call_id):
                 bus.chunk(call_id, role, ch.text, ch.thinking)
             if ch.done and ch.usage:
                 usage = ch.usage
+            if ch.done and ch.done_reason:
+                reason = ch.done_reason
     except ProviderError as e:
         # a server that rejects streaming outright: ask once without it
         if not got_chunk and e.kind == "bad_request" and "stream" in (e.message or "").lower():
@@ -140,10 +150,11 @@ def _stream_call(prov, model, prompt, opts, role, call_id):
         usage = Usage(estimate_tokens(prompt), estimate_tokens(body + reasoning))
     total = int((time.time() - t0) * 1000)
     ttft = int((first - t0) * 1000) if first else None
-    return ChatResult(text=body, thinking=reasoning, usage=usage, model=model, latency_ms=total), ttft, estimated
+    return ChatResult(text=body, thinking=reasoning, usage=usage, model=model, latency_ms=total,
+                      done_reason=reason), ttft, estimated
 
 
-def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False, agent=""):
+def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False, agent="", messages=None):
     """One provider/model with exponential backoff on 429/5xx/timeout/connection. Every attempt
     is reported to the Model Monitor."""
     retries = max(0, int(r.get("retries") or 0))
@@ -153,9 +164,10 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
         cid = bus.start_call(role, pid, model, prompt, attempt + 1, fallback, agent=agent)
         t0 = time.time()
         try:
-            res, ttft, est = _stream_call(prov, model, prompt, role_options(r, prov.cfg.kind, role), role, cid)
+            res, ttft, est = _stream_call(prov, model, prompt, role_options(r, prov.cfg.kind, role), role, cid, messages)
             bus.end_call(cid, role, True, res.text, res.thinking, res.usage.prompt_tokens,
-                         res.usage.completion_tokens, ttft, res.latency_ms, estimated=est)
+                         res.usage.completion_tokens, ttft, res.latency_ms, estimated=est,
+                         done_reason=res.done_reason)
             return res, attempt + 1
         except ProviderError as e:
             last = e
@@ -175,7 +187,7 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
     raise last  # pragma: no cover
 
 
-def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "") -> dict:
+def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", messages=None) -> dict:
     """Run one prompt on a role's provider/model, with retries and fallback.
 
     Returns the legacy dict shape the agent loop expects:
@@ -195,7 +207,8 @@ def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "") -
             if not model:
                 raise ProviderError("bad_request", f"No model selected for the {role} role")
             res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label,
-                                             role=role, fallback=(kind == "fallback"), agent=agent)
+                                             role=role, fallback=(kind == "fallback"), agent=agent,
+                                             messages=messages)
         except ProviderError as e:
             errors.append((pid, model, e))
             if kind == "primary" and len(targets) > 1:
@@ -210,7 +223,8 @@ def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "") -
         out = {"response": res.text, "thinking": res.thinking,
                "eval_count": res.usage.completion_tokens,
                "prompt_eval_count": res.usage.prompt_tokens,
-               "provider": pid, "model": model, "latency_ms": res.latency_ms}
+               "provider": pid, "model": model, "latency_ms": res.latency_ms,
+               "done_reason": res.done_reason}
         if kind == "fallback":
             out["used_fallback"] = True
             if notify:

@@ -167,8 +167,44 @@ _FILE_HINTS = {
     ".md": "short, accurate markdown.",
 }
 
+QUALITY_BAR_PLAIN = """QUALITY BAR (premium look):
+- Colors and spacing come from CSS custom properties defined in :root in style.css; use var(--name) everywhere. No utility frameworks.
+- Every class used in index.html is defined in style.css. 8px spacing rhythm, content max-width 1200px, one display font + one body font.
+- Real <button>/<a> elements with hover and visible :focus-visible states, 44px touch targets. Responsive from 375px, no horizontal scroll.
+- Real, specific copy (never lorem ipsum). Image placeholders are inline SVG or CSS gradients, never a file that does not exist.
+- Respect prefers-reduced-motion. Files are COMPLETE: no TODOs, no "add more here" comments."""
+
+WARM_LINE = ("WARM PALETTE: put warm values in :root, e.g. --bg:#1c1410; --surface:#2a1d15; --text:#f3e6d8; "
+             "--muted:#c9b8a6; --accent:#d98c3f. Never grey/blue-grey for a warm design.")
+
+
+def is_plain_web(goal: str) -> bool:
+    low = (goal or "").lower()
+    return bool(re.search(r"plain html|index\.html|vanilla|static (site|page)", low)) and not re.search(
+        r"\b(react|vite|tsx|next\.?js|vue|svelte)\b", low)
+
+
+def compact_tools_block(ui=None) -> str:
+    return (
+        "HOW TO REPLY - exactly ONE tool call, nothing else.\n"
+        "To write a file use this block (raw file content, NO JSON, NO code fences):\n"
+        '<<<TOOL write_file path="index.html">>>\n'
+        "...the COMPLETE file...\n"
+        "<<<END>>>\n"
+        "Other tools are ONE line of JSON:\n"
+        '{"tool":"read_file","path":"index.html"}\n'
+        '{"tool":"run_command","command":"npm run build"}\n'
+        '{"tool":"browser_action","action":"navigate","url_or_path":"index.html"}\n'
+        '{"tool":"step_done","message":"what you did, 1-2 sentences"}\n'
+        "Rules: one tool per reply; write each file once, complete; if every file of the step exists, reply step_done.")
+
+
+COMPACT_REMINDER = ('Reply with ONE tool call now: a <<<TOOL write_file path="...">>> ... <<<END>>> block, '
+                    "or one line of JSON. Nothing else.")
+
+
 QUALITY_BAR = """QUALITY BAR (premium look):
-- Colours, radii, shadows come from CSS variables / Tailwind theme tokens. No raw hex inside components.
+- Colours, radii and shadows come from design tokens (CSS variables or the Tailwind theme). No raw hex inside components.
 - 8px spacing rhythm, max content width 1200px, generous whitespace, clear type hierarchy (one display font, one body font).
 - Every interactive element: real <button>/<a>, hover + visible focus state, 44px touch target.
 - Responsive from 375px up with no horizontal scroll. Real, specific copy - never lorem ipsum.
@@ -240,7 +276,9 @@ def build_compact_prompt(ui, goal_type: str, goal: str, plan, step, hints: str, 
     if verify_block:
         parts.append(verify_block.strip())
     if goal_type == "Web Design" or ctx.get("use_skill"):
-        parts.append(QUALITY_BAR)
+        parts.append(QUALITY_BAR_PLAIN if is_plain_web(goal) else QUALITY_BAR)
+        if re.search(r"\bwarm\b", goal or "", re.IGNORECASE):
+            parts.append(WARM_LINE)
         if design:
             parts.append("DESIGN SYSTEM (use these exact values):\n" + design[:1400])
     if installed:
