@@ -44,7 +44,7 @@ def correction_line(rel: str, kind: str, detail: str = "", append: bool = False)
     """One short correction, built from the same template as the main prompt (never mentions another format)."""
     why = {"degenerate": "Your last reply looped or contained a base64 blob. Never use base64 or data: URIs; "
                          "for images use a CSS gradient or a short inline <svg>.",
-           "empty": "Your last reply was empty.", "unparseable": "Your last reply had no usable code.",
+           "empty": "Your last reply was empty.", "unparseable": "Your last reply had no usable code (no explanations or reasoning: only the code block).",
            "truncated": "Your last reply was cut off; keep the file shorter.",
            "refused": f"Your last reply was not accepted: {detail[:160]}",
            "check": f"Fix exactly these problems: {detail[:400]}"}.get(kind, "Your last reply was not usable.")
@@ -60,6 +60,11 @@ def continue_line(rel: str) -> str:
 def partial_code(response: str) -> str:
     """The code inside a reply whose code block was cut off (no closing fence)."""
     t = (response or "").strip()
+    if "</think>" in t:
+        t = t.split("</think>")[-1].strip()
+    fi = t.find("```")
+    if fi > 0 and not reply_parse.HEAD_RE.search(t):     # reasoning / chatter before the code block: drop it
+        t = t[fi:]
     hm = reply_parse.HEAD_RE.search(t)
     if hm:                                               # a <<<TOOL ...>>> block that was cut off: keep just its body
         t = t[hm.end():].lstrip("\n").replace(reply_parse.END, "")
@@ -117,6 +122,15 @@ def is_degenerate(response: str) -> bool:
         except ValueError:
             pass
     return False
+
+
+REASONING_RX = re.compile(r"^\s*(okay|ok,|let me|first,|i need to|i'll|so,|alright|hmm|wait)\b", re.IGNORECASE)
+
+
+def is_reasoning_only(response: str) -> bool:
+    """Prose that thinks aloud with no code block at all (a thinking model that ran out of budget)."""
+    t = (response or "").strip()
+    return bool(t) and "```" not in t and "<<<TOOL" not in t and bool(REASONING_RX.match(t))
 
 
 def lenient_json_write(text: str, rel: str) -> Tuple[str, str]:

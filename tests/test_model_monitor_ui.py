@@ -45,7 +45,7 @@ class H(BaseHTTPRequestHandler):
         if self.path.endswith("/api/chat"):                                   # coder: Ollama NDJSON
             seen["coder"] += 1
             n = seen["coder"]
-            text = (json.dumps({"tool": "write_file", "path": f"f{(n + 1) // 2}.txt", "content": "hello world"})
+            text = (json.dumps({"tool": "write_file", "path": f"f{(n + 1) // 2}.txt", "content": "hello world, hello world, hello"})
                     if n % 2 else json.dumps({"tool": "step_done", "message": "done"}))
             self.send_response(200)
             self.send_header("Content-Type", "application/x-ndjson")
@@ -106,6 +106,7 @@ from monitor import bus  # noqa: E402
 
 redact.refresh()
 a = agent.AgentGUI()
+a.file_mode_enabled = False                     # this test is about the tool loop in the Model Monitor
 res = {"states": {"planner": set(), "coder": set()}, "dot_seen": False}
 mm = None
 

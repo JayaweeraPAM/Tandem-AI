@@ -1262,8 +1262,9 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         response = (data.get("response") or "").strip()
         # A long file cut off by the output limit is CONTINUED, not discarded (a looping reply is not: it is retried)
         conts = 0
+        reasoning_only = file_mode.is_reasoning_only(response)
         while data.get("done_reason") == "length" and response and conts < MAX_CONTINUATIONS \
-                and not file_mode.is_degenerate(response):
+                and not file_mode.is_degenerate(response) and not reasoning_only:
             conts += 1
             so_far = file_mode.partial_code(response)
             ui.log_terminal(f"Reply hit the output limit after {len(so_far)} chars: asking the model to continue "
@@ -1285,6 +1286,8 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         retry_txt = "" if attempt == 0 else f"fresh, temp {temp:.2f}"
         if data.get("done_reason") == "degenerate":
             content, how = "", "degenerate"
+        elif reasoning_only:                              # thought aloud and ran out of budget before any code
+            content, how = "", "reasoning"
         elif data.get("done_reason") == "length":
             content, how = "", "truncated"
         else:
@@ -1293,7 +1296,12 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
                        "", attempt + 1)
         if not content:
             degenerate = file_mode.is_degenerate(response) or how == "degenerate"
+            if file_mode.is_reasoning_only(response):
+                ui.log_terminal("The model reasoned aloud and produced no code (thinking is off for the coder; "
+                                "retrying with a plain instruction)", tag="error")
             outcome = "degenerate" if degenerate else ("truncated" if how == "truncated" else "unparseable")
+            if how == "reasoning":
+                degenerate, outcome = False, "unparseable"
             bus.parse("coder", outcome, "file", "", rel, response, retry_txt)
             kind = ("degenerate" if how == "degenerate" else "empty" if degenerate or not response
                     else ("truncated" if how == "truncated" else "unparseable"))

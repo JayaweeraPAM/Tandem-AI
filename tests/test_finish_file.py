@@ -132,4 +132,45 @@ ok, text, prompts, *_ = produce([("```html" + NL + "<html>" + "AAAA" * 200, "deg
 assert ok and text == GOOD and len(prompts) == 2
 assert [m["role"] for m in prompts[1]] == ["system", "user"], "fresh single-turn retry, no continuation of a loop"
 assert "looped or contained a base64 blob" in prompts[1][1]["content"]
+
+# ── 5. a THINKING coder model (qwen3 8B): reasoning is switched off, and reasoning text never breaks salvage ─────────────
+import providers  # noqa: E402
+
+assert llm.role_options({"model": "qwen3:8b"}, "ollama", "coder").think is False
+assert llm.role_options({"model": "qwen2.5-coder:7b-instruct-q4_K_M"}, "ollama", "coder").think is None
+assert llm.role_options({"model": "qwen3:8b"}, "ollama", "planner").think is None, "only the local coder is switched"
+prov = providers.OllamaProvider.__new__(providers.OllamaProvider)
+payload = prov._payload("qwen3:8b", [{"role": "user", "content": "x"}], providers.ChatOptions(think=False), True)
+assert payload["think"] is False
+assert "think" not in prov._payload("m", [{"role": "user", "content": "x"}], providers.ChatOptions(), True)
+
+
+class Spy:
+    class cfg:
+        kind = "ollama"
+    seen = None
+
+    def stream(self, model, messages, opts):
+        Spy.seen = messages
+        yield providers.StreamChunk(text="ok", done=True)
+
+
+for model, expect in (("qwen3:8b", True), ("qwen2.5-coder:7b", False)):
+    llm._stream_call(Spy(), model, "p", None, "coder", 1, [{"role": "system", "content": "s"}, {"role": "user", "content": "write it"}])
+    assert Spy.seen[-1]["content"].endswith("/no_think") == expect, (model, Spy.seen[-1]["content"])
+
+THOUGHT = ("Okay, I need to create the index.html for Kiln Coffee. Let me start by recalling the structure they want." + NL
+           + "First, the doctype and html structure. Then the header with nav, a hero, three cards, about, footer." + NL + NL)
+body, how = file_mode.salvage(THOUGHT + "```html" + NL + GOOD + "```", "index.html")
+assert how == "fence" and body == GOOD, how
+assert file_mode.partial_code(THOUGHT + "```html" + NL + GOOD[:300]) == GOOD[:300].rstrip(), "reasoning before the fence is dropped"
+assert file_mode.partial_code("<think>hmm</think>" + NL + "```html" + NL + GOOD[:200]) == GOOD[:200].rstrip()
+assert file_mode.is_reasoning_only(THOUGHT) and not file_mode.is_reasoning_only(THOUGHT + "```html" + NL + GOOD + "```")
+# reasoning that ate the budget, then the code was cut off: the file is still FINISHED by continuation
+cut = GOOD.index(NL, 300) + 1
+ok, text, prompts, *_ = produce([(THOUGHT + "```html" + NL + GOOD[:cut], "length"), ("```html" + NL + GOOD[cut:] + "```", "stop")])
+assert ok and text == GOOD and "Okay, I need" not in prompts[1][2]["content"], "the reasoning is not fed back"
+# a reply that is ONLY reasoning is retried with the stronger plain correction
+ok, text, prompts, *_ = produce([(THOUGHT, "length"), ("```html" + NL + GOOD + "```", "stop")])
+assert ok and text == GOOD and "no explanations or reasoning" in prompts[1][1]["content"]
 print("finish file tests passed")

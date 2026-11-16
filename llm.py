@@ -81,6 +81,13 @@ def resolve_role(role: str) -> dict:
     return r
 
 
+THINKING_RX = re.compile(r"qwen3|qwq|deepseek-r1|magistral|phi4-reasoning|thinking|-r1", re.IGNORECASE)
+
+
+def is_thinking_model(model: str) -> bool:
+    return bool(THINKING_RX.search(model or ""))
+
+
 def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
     local = provider_kind == "ollama"
     # A local coder that loops can emit thousands of tokens of the same line: cap one reply
@@ -88,6 +95,7 @@ def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
     max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else None)
     return ChatOptions(
         repeat_penalty=(1.12 if local and role == "coder" else None),
+        think=(False if local and role == "coder" and is_thinking_model(r.get("model", "")) else None),
         temperature=(r.get("temperature") if r.get("temperature") is not None
                      else (0.15 if local and role == "coder" else None)), max_tokens=max_tokens,
         num_ctx=r.get("num_ctx") if provider_kind == "ollama" else None,
@@ -127,6 +135,8 @@ def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
     msgs = [{"role": "user", "content": prompt}]
     if messages:
         msgs = list(messages)
+        if role == "coder" and is_thinking_model(model) and msgs and msgs[-1]["role"] == "user":
+            msgs[-1] = {"role": "user", "content": msgs[-1]["content"] + "\n/no_think"}   # qwen3: no reasoning, just the code
         if prov.cfg.kind != "ollama":           # providers without a system role: fold it into the first user turn
             sysm = "\n\n".join(m["content"] for m in msgs if m["role"] == "system")
             msgs = [m for m in msgs if m["role"] != "system"]

@@ -82,6 +82,7 @@ class ChatOptions:
     num_ctx: Optional[int] = None          # Ollama only
     keep_alive: Optional[str] = None       # Ollama only, e.g. "30m"
     repeat_penalty: Optional[float] = None  # Ollama only: discourages endless repeated lines
+    think: Optional[bool] = None            # Ollama only: False turns off a thinking model's reasoning
     timeout: float = 120.0
 
 
@@ -256,6 +257,8 @@ class OllamaProvider(LLMProvider):
         if opts.repeat_penalty:
             options["repeat_penalty"] = opts.repeat_penalty
         p = {"model": model, "messages": messages, "stream": stream, "options": options}
+        if opts.think is not None:
+            p["think"] = opts.think
         if opts.keep_alive:
             p["keep_alive"] = opts.keep_alive
         return p
