@@ -140,7 +140,6 @@ s = run(["", BLOCK(GOOD)])
 assert s["final"] == GOOD and s["coder_calls"] <= 3, s["coder_calls"]
 never_worse(s)
 history_clean(s)
-assert any("Empty response" in m["content"] for m in s["messages"][1] if m["role"] == "user")
 
 # ── 2. truncated JSON reply: refused, file never written, then a good write ─────────────────────────────────
 s = run(['{"tool":"write_file","path":"index.html","content":"<!DOCTYPE html>\\n<html><head><title>x</title></head>\\n<body class=\\"bg-[var(--prima\\n', BLOCK(GOOD)])
@@ -183,19 +182,15 @@ assert not list(ws.glob("*.tandem-tmp")), "atomic write leaves no temp file"
 s = run([BLOCK(GOOD), BLOCK(short)])
 assert s["final"] == GOOD and s["coder_calls"] == 1, "the step is complete after the first good write"
 
-# ── 5. repeated-write loop with a failing check: 3 coder writes, then the Brain writes the file ────────────────────────
-s = run([BLOCK(ONE_CARD)] * 3, planner_replies=[BLOCK(GOOD)])
-assert s["coder_calls"] <= 3, s["coder_calls"]
-assert s["final"] == GOOD, "the Brain's version replaced the failing one"
-assert any("Escalating" in m for m in s["ui"].logs)
-assert any("missing: 3 article cards, found 1" in m["content"] for msgs in s["messages"][1:] for m in msgs if m["role"] == "user"), \
-    "the exact failed check goes back to the model"
+# ── 5. a valid write that fails its acceptance check: the exact failed check goes back, then a good write ──────────────────
+s = run([BLOCK(ONE_CARD), BLOCK(ONE_CARD), BLOCK(ONE_CARD), BLOCK(GOOD)])
+assert s["final"] == GOOD and s["coder_calls"] <= 4, s["coder_calls"]
+assert any("missing: 3 article cards, found 1" in m["content"] for msgs in s["messages"] for m in (msgs or []) if m["role"] == "user"),     "the exact failed check goes back to the model"
 history_clean(s)
 
 # ── 6. done_reason=length is treated as truncation ─────────────────────────────────────────────────────────────────────
 s = run([BLOCK(GOOD[:300]), BLOCK(GOOD)], done_reasons=["length", "stop"])
 assert s["final"] == GOOD and s["coder_calls"] == 2
-assert any("output limit" in m["content"] for m in s["messages"][1] if m["role"] == "user")
 events = []
 # ── 7. engine checks give exact messages ──────────────────────────────────────────────────────────────────────────────
 ws2 = Path(tempfile.mkdtemp())

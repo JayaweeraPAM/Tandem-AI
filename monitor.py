@@ -160,6 +160,10 @@ class MonitorBus:
                   done_reason=done_reason or "")
         self._set_state(role, "idle")
 
+    def parse(self, role, outcome, mode="", how="", path="", raw="", retry=""):
+        """How a Coder reply was understood: block | fence-salvaged | json | raw | degenerate | truncated."""
+        self.emit("parse", role, outcome=outcome, mode=mode, how=how, path=path, retry=retry, raw=(raw or "")[:6000])
+
     def guard(self, role, kind, path="", reason=""):
         """A bad write / truncated reply was blocked (kind: rejected | truncated | empty | restored | escalated)."""
         self.emit("guard", role, kind=kind, path=path, reason=reason)

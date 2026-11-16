@@ -12,6 +12,7 @@ from typing import Dict, List, Optional, Tuple
 
 COMPLEXITIES = ("low", "medium", "high")
 PENDING, ACTIVE, DONE, DROPPED, FAILED = "pending", "active", "done", "dropped", "failed"
+SUPERSEDED = "superseded"                 # replaced by revised / split steps: shown struck through, never run
 OPEN_STATUSES = (PENDING, ACTIVE, FAILED)     # work still to do
 OP_NAMES = ("add_step", "split_step", "drop_step", "reorder", "mark_done", "continue", "done")
 
@@ -117,7 +118,9 @@ class Plan:
         reasoning = str(data.get("reasoning") or "").strip()
         if not reasoning:
             raise PlanError('"reasoning" is required (2-3 sentences)')
-        return cls(steps, comp, reasoning)
+        plan = cls(steps, comp, reasoning)
+        plan.check_integrity()
+        return plan
 
     @classmethod
     def from_lines(cls, lines: List[str], complexity="low", reasoning="",
@@ -137,22 +140,56 @@ class Plan:
     def index_of(self, sid: str) -> int:
         return next((i for i, s in enumerate(self.steps) if s.id == str(sid)), -1)
 
+    # -- integrity: one step writes a given file, unless the second is an explicit append/modify ---------
+    APPEND_RX = re.compile(r"\b(append|modify|extend|update|add to|additional)\b", re.IGNORECASE)
+
+    def file_conflicts(self, new_steps, ignore=()) -> List[str]:
+        """Problems if `new_steps` were added next to the open steps (empty list = fine)."""
+        open_ = [s for s in self.steps if s.status in (PENDING, ACTIVE, FAILED) and s.id not in ignore
+                 and s not in new_steps]
+        out = []
+        pool = list(open_)
+        for st in new_steps:
+            for f in st.files:
+                for other in pool:
+                    if f in other.files and not (self.APPEND_RX.search(st.title + " " + st.instruction)
+                                                 and st.title != other.title):
+                        out.append(f'{f} is already written by step {other.id} ("{other.title[:50]}"); '
+                                   "write each file once: fold this into that step, or make this an explicit "
+                                   "append/modify step with a different scope")
+            pool.append(st)
+        return out
+
+    def check_integrity(self) -> None:
+        pend = [s for s in self.steps if s.status in (PENDING, ACTIVE, FAILED)]
+        probs = []
+        seen = {}
+        for st in pend:
+            for f in st.files:
+                if f in seen and not (self.APPEND_RX.search(st.title + " " + st.instruction)
+                                      and st.title != seen[f].title):
+                    probs.append(f'{f} is written by both step {seen[f].id} and step {st.id}; write each file once '
+                                 "(or make the later one an explicit append/modify step)")
+                seen.setdefault(f, st)
+        if probs:
+            raise PlanError("; ".join(probs[:3]))
+
     def open_steps(self) -> List[Step]:
         return [s for s in self.steps if s.status in OPEN_STATUSES]
 
     def counts(self) -> Dict[str, int]:
-        c = {k: 0 for k in (PENDING, ACTIVE, DONE, DROPPED, FAILED)}
+        c = {k: 0 for k in (PENDING, ACTIVE, DONE, DROPPED, FAILED, SUPERSEDED)}
         for s in self.steps:
             c[s.status] += 1
         return c
 
     def live_count(self) -> int:
         """Steps that count toward 'the Planner chose N steps' (dropped ones don't)."""
-        return sum(1 for s in self.steps if s.status != DROPPED)
+        return sum(1 for s in self.steps if s.status not in (DROPPED, SUPERSEDED))
 
     def next_runnable(self) -> Optional[Step]:
         """First open step whose dependencies are all done or dropped."""
-        finished = {s.id for s in self.steps if s.status in (DONE, DROPPED)}
+        finished = {s.id for s in self.steps if s.status in (DONE, DROPPED, SUPERSEDED)}
         for s in self.steps:
             if s.status in (PENDING, FAILED) and all(d in finished for d in s.depends_on):
                 return s
@@ -163,7 +200,7 @@ class Plan:
 
     def to_lines(self) -> List[str]:
         return [f"{i}. {s.title}: {s.instruction}" for i, s in enumerate(
-            [s for s in self.steps if s.status != DROPPED], 1)]
+            [s for s in self.steps if s.status not in (DROPPED, SUPERSEDED)], 1)]
 
     def state_text(self, width: int = 110) -> str:
         out = [f"PLAN STATE (complexity: {self.complexity}; {self.live_count()} steps)"]
@@ -254,7 +291,18 @@ class Plan:
             return [("continue", "Planner: continue")]
         if kind == "add_step":
             st = self._make_step(op.get("step") or op)
-            after = op.get("after")
+            replaces = str(op.get("replaces") or op.get("supersedes") or "")
+            old = self.get(replaces) if replaces else None
+            probs = self.file_conflicts([st], ignore=(old.id,) if old else ())
+            if probs:
+                raise PlanError(probs[0])
+            if old is not None and old.status != DONE:
+                old.status, old.note = SUPERSEDED, f"replaced by {st.id}"
+                st.depends_on = list(dict.fromkeys(old.depends_on + st.depends_on))
+                for o in self.steps:
+                    if o.id != st.id and old.id in o.depends_on:
+                        o.depends_on = [st.id if d == old.id else d for d in o.depends_on]
+            after = op.get("after") or (old.id if old else None)
             at = self.index_of(after) + 1 if after and self.get(after) else len(self.steps)
             self.steps.insert(at, st)
             return [("add_step", f"Planner added step: {st.title}")]
@@ -271,8 +319,12 @@ class Plan:
             for prev, cur in zip(parts, parts[1:]):
                 if prev.id not in cur.depends_on:
                     cur.depends_on.append(prev.id)
+            probs = self.file_conflicts(parts, ignore=(tgt.id,))
+            if probs:
+                raise PlanError(probs[0])
             i = self.index_of(tgt.id)
-            self.steps[i:i + 1] = parts
+            tgt.status, tgt.note = SUPERSEDED, "split into " + ", ".join(p.id for p in parts)
+            self.steps[i + 1:i + 1] = parts            # the old step stays, struck through, and is never run
             for s in self.steps:                         # dependants now wait for the last part
                 if s not in parts and tgt.id in s.depends_on:
                     s.depends_on = [parts[-1].id if d == tgt.id else d for d in s.depends_on]

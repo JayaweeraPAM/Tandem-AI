@@ -13,6 +13,7 @@ from monitor import bus
 import design_skill
 import coder_assist
 import llm
+import file_mode
 import reply_parse
 import step_check
 import reactbits as rb
@@ -598,6 +599,10 @@ PLANNING_RULES = (
     "- No padding: every step must change something or verify something.\n"
     "- Order steps so each can be verified; use depends_on only for real dependencies.\n"
     "- Include dependency install, build and browser verification only when they apply.\n"
+    "- Keep each step's instruction to about 8 requirements or fewer. Split a big file by concern across "
+    "steps (e.g. tokens and reset, then layout, then responsive and menu styles); the later steps are explicit "
+    "'append' steps for the same file with a different scope. NEVER add two pending steps that create the "
+    "same file.\n"
 )
 
 
@@ -1031,6 +1036,172 @@ def _history_record(tname: str, tdata: dict, result: str) -> str:
     return f"Agent: {tname} {str(tdata.get('path') or tdata.get('command') or tdata.get('action') or '')[:120]}"
 
 
+def _call_coder(ui, prompt_text: str, messages, temperature=None, role: str = "coder") -> dict:
+    """One model call. Tolerates call_role stand-ins that lack the newer keyword arguments."""
+    kw = {}
+    if messages:
+        kw["messages"] = messages
+    if temperature is not None:
+        kw["temperature"] = temperature
+    base = dict(notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+    while True:
+        try:
+            return call_role(role, prompt_text, **base, **kw)
+        except TypeError:
+            if "temperature" in kw:
+                kw.pop("temperature")
+            elif "messages" in kw:
+                kw.pop("messages")
+            else:
+                raise
+
+
+def _quality_for(goal: str, rel: str) -> str:
+    ext = Path(rel).suffix.lower()
+    if ext not in (".html", ".htm", ".css", ".js", ".mjs"):
+        return ""
+    bar = coder_assist.QUALITY_BAR_PLAIN if coder_assist.is_plain_web(goal) else coder_assist.QUALITY_BAR
+    if ext == ".css" and re.search(r"\bwarm\b", goal or "", re.IGNORECASE):
+        bar += "\n" + coder_assist.WARM_LINE
+    return bar
+
+
+def _write_through_tools(ui, rel: str, content: str, append: bool) -> str:
+    ws = ui.current_workspace_path
+    if append:
+        try:
+            cur = Path(os.path.join(ws, rel)).read_text(encoding="utf-8")
+        except OSError:
+            cur = ""
+        content = cur.rstrip() + "\n\n" + content.strip() + "\n"
+    j = json.dumps({"tool": "write_file", "path": rel, "content": content}, ensure_ascii=False)
+    result = execute_tool(j, ui)
+    _record_write(ui, j, result)
+    ui.log_ai_result(result.startswith("Written ->"), result)
+    return result
+
+
+def _brain_write(ui, goal, step, rel, user_prompt: str, append: bool):
+    """The cloud Brain writes the file itself (logged with its token cost)."""
+    prompt = (file_mode.SYSTEM_RULES + "\n\nYou are the cloud model: the local model could not produce this file.\n\n"
+              + user_prompt)
+    data = _call_coder(ui, prompt, None, None, role="planner")
+    if "error" in data:
+        return "", f"the Brain call failed: {data['error']}"
+    cost = int(data.get("eval_count") or 0) + int(data.get("prompt_eval_count") or 0)
+    ui.planner_calls = getattr(ui, "planner_calls", 0) + 1
+    ui._increment_tokens(int(data.get("eval_count") or 0))
+    ui.log_terminal(f"▲ Brain fallback wrote {rel} ({cost:,} tokens)", tag="error")
+    bus.guard("coder", "brain_fallback", rel, f"{cost:,} tokens")
+    content, how = file_mode.salvage(data.get("response") or "", rel)
+    bus.parse("planner", how or "unparseable", "file", how, rel, data.get("response") or "", "brain fallback")
+    return content, ("" if content else "the Brain's reply had no usable code")
+
+
+def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: str = None) -> tuple:
+    """Get ONE valid file written: fresh single-turn prompts, a temperature ladder, then the Brain.
+    Returns (ok, note). Format problems are handled here and never reach the Planner."""
+    ws = ui.current_workspace_path
+    append = file_mode.is_append_step(ws, step, rel) and current is None
+    if current is None and Path(os.path.join(ws, rel)).is_file():
+        try:
+            current = Path(os.path.join(ws, rel)).read_text(encoding="utf-8")
+        except OSError:
+            current = None
+    ctx = file_mode.build_context(ws, rel, step, current if (append or correction) else None)
+    quality = _quality_for(goal, rel)
+    kind, detail, last_prompt = "", "", ""
+    for attempt in range(file_mode.MAX_TRIES):
+        if ui._stop_requested:
+            raise RunStopped("stopped by user")
+        enforce_limits(ui, st, only=("max_runtime_min",))
+        temp = min(file_mode.TEMP_MAX, file_mode.TEMP_BASE + file_mode.TEMP_STEP * attempt)
+        corr = correction if attempt == 0 else (file_mode.correction_line(rel, kind, detail, append) if kind else correction)
+        user = file_mode.build_prompt(goal, step, rel, ctx, quality, corr, append)
+        system = file_mode.SYSTEM_RULES
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        ui.log_terminal(f"\n--- {step.id}: {step.title}  [file mode: {rel}]"
+                        + (f"  (retry {attempt}, temp {temp:.2f})" if attempt else "") + " ---")
+        data = _call_coder(ui, f"[system] {system}\n\n[user] {user}", messages, temp)
+        if "error" in data:
+            ui.show_llm_error(data)
+            return False, f"coder LLM error: {data['error']}"
+        st.tool_calls += 1
+        ui._increment_tokens(data.get("eval_count", 0) or 0)
+        response = (data.get("response") or "").strip()
+        ui.log_terminal("Raw response:\n" + (response if len(response) <= 400 else response[:400] + " ...[truncated]"), tag="agent")
+        retry_txt = "" if attempt == 0 else f"fresh, temp {temp:.2f}"
+        if data.get("done_reason") == "length":
+            content, how = "", "truncated"
+        else:
+            content, how = file_mode.salvage(response, rel)
+        ui.log_ai_step(st.tool_calls, 0, json.dumps({"tool": "write_file", "path": rel, "content": content[:2000]}),
+                       "", attempt + 1)
+        if not content:
+            degenerate = file_mode.is_degenerate(response)
+            outcome = "degenerate" if degenerate else ("truncated" if how == "truncated" else "unparseable")
+            bus.parse("coder", outcome, "file", "", rel, response, retry_txt)
+            kind = "empty" if degenerate or not response else ("truncated" if how == "truncated" else "unparseable")
+            detail = ""
+            ui.log_terminal(f"⛔ reply not usable ({outcome}); fresh retry", tag="error")
+            ui.log_ai_result(False, f"{outcome}: no usable file content")
+            continue
+        bus.parse("coder", {"block": "block", "json": "json", "fence": "fence", "inline": "inline", "raw": "raw"}.get(how, how),
+                  "file", how, rel, response, retry_txt)
+        ui.log_terminal(f"Parsed {rel} from a {how} reply ({len(content)} chars)")
+        result = _write_through_tools(ui, rel, content, append)
+        if result.startswith("Written ->"):
+            return True, ""
+        kind, detail = "refused", result.replace("Refused to run write_file: ", "")
+    # ladder exhausted: the cloud Brain writes it (small files)
+    last_user = file_mode.build_prompt(goal, step, rel, ctx, quality, "", append)
+    content, why = _brain_write(ui, goal, step, rel, last_user, append)
+    if content:
+        result = _write_through_tools(ui, rel, content, append)
+        if result.startswith("Written ->"):
+            return True, ""
+        why = result[:200]
+    return False, f"could not produce {rel}: {why or detail or kind}"
+
+
+def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
+    """Engine-driven step: produce each missing file, then run the acceptance checks in code."""
+    ws = ui.current_workspace_path
+    written = []
+    for rel in todo:
+        while True:
+            ok, note = _produce_file(ui, goal, step, rel, st)
+            if ok:
+                break
+            choice = ui.ask_user(f"The model could not produce {rel}",
+                                 f"{note}\n\nNothing was changed. Try again, or stop the run.", ["Try again", "Stop"])
+            if choice != "Try again":
+                raise RunStopped(f"could not produce {rel}")
+        written.append(os.path.basename(rel))
+    okc, fails, files = step_check.check_step(ws, step, goal)
+    rounds = 0
+    while not okc and rounds < file_mode.MAX_FIX_ROUNDS:
+        rounds += 1
+        targets = [f for f in files if any(f in m for m in fails)] or files[-1:]
+        ui.log_terminal(step_check.format_failures(fails), tag="error")
+        for rel in targets:
+            ok, note = _produce_file(ui, goal, step, rel, st, correction=file_mode.correction_line(
+                rel, "check", "; ".join(fails)), current=Path(os.path.join(ws, rel)).read_text(encoding="utf-8", errors="replace"))
+            if not ok:
+                break
+        okc, fails, files = step_check.check_step(ws, step, goal)
+    if okc:
+        if not isinstance(getattr(ui, "verified_files", None), set):
+            ui.verified_files = set()
+        ui.verified_files.update(files)
+        ui.log_terminal(f"✔ Step {step.id} verified by the engine ({', '.join(files)})")
+        return {"ok": True, "message": "verified by the engine: " + ", ".join(files), "tail": [], "written": written,
+                "milestone": ""}
+    # a VALID file was written but fails its acceptance check: that is a real failure for the Planner
+    return {"ok": False, "reason": "acceptance check failed after a valid write: " + "; ".join(fails), "tail": [],
+            "written": written, "milestone": ""}
+
+
 def _escalate_write(ui, goal, step, path: str, fails, n: int) -> dict:
     """The local coder could not get `path` right: the Brain (cloud) writes it, if it is small."""
     ws = ui.current_workspace_path
@@ -1069,9 +1240,10 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
                  failure_note: str) -> dict:
     """One attempt at a step: the coder drives the tools until the ENGINE verifies the step (or the coder
     calls step_done), the attempt fails, or the user stops. Returns a result dict (see _run_step)."""
+    compact_mode = coder_assist.compact_enabled(llm)
     current_input = (f"Current step: {step.title}\n{step.instruction}"
                      + (f"\n\nA PREVIOUS ATTEMPT FAILED:\n{failure_note}\nTry a different approach."
-                        if failure_note else ""))
+                        if failure_note and not compact_mode else ""))
     protocol_failures = step_failures = free_retries = calls = 0
     attempt_no = 1
     results, written, milestone = [], [], ""
@@ -1083,6 +1255,9 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
     if not isinstance(getattr(ui, "_step_writes", None), dict):
         ui._step_writes = {}
     ws = ui.current_workspace_path
+    todo = file_mode.applicable(ws, step) if getattr(ui, "file_mode_enabled", True) else []
+    if todo:
+        return _run_file_mode(ui, goal, goal_type, plan, step, st, todo)
 
     while True:
         if ui._stop_requested:
@@ -1121,11 +1296,7 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
             full_prompt += (f"User/System Output: {_cap_input(current_input)}\n\n"
                             f"{tool_reminder(ui)}\nAgent Choice:")
 
-        try:
-            data = call_role("coder", full_prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested,
-                             **({"messages": messages} if messages else {}))
-        except TypeError:                         # a call_role stand-in without chat-message support
-            data = call_role("coder", full_prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+        data = _call_coder(ui, full_prompt, messages, 0.15 + getattr(ui, "_temp_bump", 0.0) if compact else None)
         if "error" in data:
             ui.show_llm_error(data)
             return {"ok": False, "reason": f"coder LLM error: {data['error']}",
@@ -1180,8 +1351,8 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
         ok = not _step_failed(clean, result) and not bad_note
         ui.log_ai_result(ok, result)
 
-        rec_a, rec_u = _compact_turn(tname, tdata, result, ok, pr, bad_note)
-        ui.chat_history.append((rec_a, rec_u))
+        if tname and tname != "write_file" and not bad_note:    # failed / empty / write records never enter the chat
+            ui.chat_history.append((json.dumps({k: v for k, v in tdata.items() if k != "content"})[:300], result[:300]))
         ui.chat_history[:] = ui.chat_history[-COMPACT_CHAT_TURNS * 2:]
         turn_a = _history_record(tname, tdata, result) if tname else "Agent: (no usable tool call)"
         turn_s = f"System Output: {result[:300]}"
@@ -1231,10 +1402,15 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
         protocol = _protocol_failed(clean, result)
         if protocol:
             protocol_failures += 1
-            current_input = f"{result}\n\n{PROTOCOL_RECOVERY}"
+            if compact:
+                current_input = "Your last reply was not a usable tool call."
+                ui._temp_bump = min(0.3, getattr(ui, "_temp_bump", 0.0) + 0.1)     # a degenerate reply: warmer fresh retry
+            else:
+                current_input = f"{result}\n\n{PROTOCOL_RECOVERY}"
         else:
             protocol_failures = 0
-        step_failures = 0 if ok else step_failures + 1
+            ui._temp_bump = 0.0
+        step_failures = 0 if ok else (step_failures if bad_note else step_failures + 1)
 
         if step_failures >= ATTEMPT_FAIL_AFTER:
             return {"ok": False, "reason": f"{step_failures} failed tool calls in a row. Last: {_tail(result, 400)}",

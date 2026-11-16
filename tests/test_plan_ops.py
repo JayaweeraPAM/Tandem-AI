@@ -30,11 +30,11 @@ assert len({s.id for s in p.steps}) == 4
 p = mk()
 log = p.apply_ops([{"op": "split_step", "id": "s2", "into": [
     {"title": "2a", "instruction": "a"}, {"title": "2b", "instruction": "b"}]}])
-assert log[0][0] == "split_step" and [s.title for s in p.steps] == ["One", "2a", "2b", "Three"]
-a, b = p.steps[1], p.steps[2]
+assert log[0][0] == "split_step" and [s.title for s in p.steps if s.status != "superseded"] == ["One", "2a", "2b", "Three"]
+assert p.get("s2").status == "superseded"                      # the old step stays, struck through, never run
+a, b = [s for s in p.steps if s.title in ("2a", "2b")]
 assert a.depends_on == ["s1"] and b.depends_on == [a.id]
 assert p.get("s3").depends_on == [b.id]
-assert p.get("s2") is None
 
 # split of a finished step / single part are rejected, not raised
 p = mk()

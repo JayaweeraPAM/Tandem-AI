@@ -154,7 +154,8 @@ def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
                       done_reason=reason), ttft, estimated
 
 
-def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False, agent="", messages=None):
+def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False, agent="", messages=None,
+                     temperature=None):
     """One provider/model with exponential backoff on 429/5xx/timeout/connection. Every attempt
     is reported to the Model Monitor."""
     retries = max(0, int(r.get("retries") or 0))
@@ -164,7 +165,10 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
         cid = bus.start_call(role, pid, model, prompt, attempt + 1, fallback, agent=agent)
         t0 = time.time()
         try:
-            res, ttft, est = _stream_call(prov, model, prompt, role_options(r, prov.cfg.kind, role), role, cid, messages)
+            opts = role_options(r, prov.cfg.kind, role)
+            if temperature is not None:
+                opts.temperature = temperature
+            res, ttft, est = _stream_call(prov, model, prompt, opts, role, cid, messages)
             bus.end_call(cid, role, True, res.text, res.thinking, res.usage.prompt_tokens,
                          res.usage.completion_tokens, ttft, res.latency_ms, estimated=est,
                          done_reason=res.done_reason)
@@ -187,7 +191,8 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
     raise last  # pragma: no cover
 
 
-def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", messages=None) -> dict:
+def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", messages=None,
+              temperature=None) -> dict:
     """Run one prompt on a role's provider/model, with retries and fallback.
 
     Returns the legacy dict shape the agent loop expects:
@@ -208,7 +213,7 @@ def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", m
                 raise ProviderError("bad_request", f"No model selected for the {role} role")
             res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label,
                                              role=role, fallback=(kind == "fallback"), agent=agent,
-                                             messages=messages)
+                                             messages=messages, temperature=temperature)
         except ProviderError as e:
             errors.append((pid, model, e))
             if kind == "primary" and len(targets) > 1:

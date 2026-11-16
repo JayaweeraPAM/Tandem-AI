@@ -234,7 +234,7 @@ class MonitorColumn(ctk.CTkFrame):
     def _apply(self, ev):
         t = ev["type"]
         self._write(lambda: self._render_event(ev, t))
-        if t in ("step", "call_end", "tool_call", "call_start", "error", "retry", "handoff", "escalation", "guard"):
+        if t in ("step", "call_end", "tool_call", "call_start", "error", "retry", "handoff", "escalation", "guard", "parse"):
             self._trim()
         self._apply_filter()
 
@@ -287,6 +287,20 @@ class MonitorColumn(ctk.CTkFrame):
         elif t == "fallback":
             self._begin_event()
             self._ins(f" ⇄ Fallback: {ev['frm']} → {ev['to']}\n", "err", "cat_error")
+        elif t == "parse":
+            self._begin_event()
+            self._seq += 1
+            ht, bt = f"psh{self._seq}", f"psb{self._seq}"
+            bad = ev.get("outcome") in ("degenerate", "truncated", "unparseable")
+            label = {"block": "block", "json": "JSON", "fence": "fence-salvaged", "inline": "inline-salvaged",
+                     "raw": "raw-code salvaged"}.get(ev.get("outcome"), ev.get("outcome", ""))
+            bits = [f"parse: {label}"] + ([f"file: {ev['path']}"] if ev.get("path") else []) + \
+                   ([f"mode: {ev['mode']}"] if ev.get("mode") else []) + ([f"retry: {ev['retry']}"] if ev.get("retry") else [])
+            self.collapsed.setdefault(bt, True)
+            self._ins(" \u25b8 " + "  \u00b7  ".join(bits) + "\n", "err" if bad else "stat", "cat_output", ht)
+            self.tb.tag_bind(ht, "<Button-1>", lambda e, b=bt, h=ht: self._toggle_body(b, h))
+            self._ins((ev.get("raw") or "(empty)") + "\n", "in_body", "cat_output", bt)
+            self.tb.tag_config(bt, elide=True)
         elif t == "guard":
             self._begin_event()
             kind = ev.get("kind", "")
@@ -295,7 +309,8 @@ class MonitorColumn(ctk.CTkFrame):
                           "tool_ok", "cat_tool")
             else:
                 label = {"rejected": "Write REJECTED", "truncated": "Reply TRUNCATED", "empty": "Reply EMPTY",
-                         "escalated": "Escalated to the Brain"}.get(kind, kind)
+                         "escalated": "Escalated to the Brain",
+                         "brain_fallback": "Brain fallback"}.get(kind, kind)
                 self._ins(f" ⛔ {label} {ev.get('path', '')}: {_short(ev.get('reason', ''), 220)}  "
                           "(file on disk kept)\n", "err", "cat_error")
 

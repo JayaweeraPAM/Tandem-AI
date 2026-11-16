@@ -11,7 +11,8 @@ import theme as T
 from ui_kit import Badge
 
 GLYPH = {"pending": ("○", None), "active": ("▸", T.BLUE), "done": ("✓", T.GREEN),
-         "failed": ("✕", T.RED), "dropped": ("–", T.TEXT_TERT)}
+         "failed": ("✕", T.RED), "dropped": ("–", T.TEXT_TERT),
+         "superseded": ("↷", T.TEXT_TERT)}
 CX_COLOUR = {"low": T.GREEN, "medium": T.YELLOW, "high": T.ORANGE}
 
 
@@ -143,7 +144,7 @@ class PlanSection(ctk.CTkFrame):
                 title = f"{number}. {title}"
             active = status == "active"
             flash = sid == getattr(self, "_flash", None)
-            dim = status == "dropped"
+            dim = status in ("dropped", "superseded")
             row = ctk.CTkFrame(self.body, corner_radius=8,
                                fg_color=T.BG_ELEV_2 if (active or flash) else "transparent",
                                border_width=1 if (active or flash) else 0,
