@@ -1269,6 +1269,8 @@ def _write_through_tools(ui, rel: str, content: str, append: bool) -> str:
         except OSError:
             cur = ""
         content = cur.rstrip() + "\n\n" + content.strip() + "\n"
+    if rel.lower().endswith(".css") and getattr(ui, "design_brief", None):
+        content = design_brief.apply_tokens(content, ui.design_brief, getattr(ui, "image_result", None))
     j = json.dumps({"tool": "write_file", "path": rel, "content": content}, ensure_ascii=False)
     result = execute_tool(j, ui)
     _record_write(ui, j, result)

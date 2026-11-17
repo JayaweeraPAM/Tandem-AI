@@ -164,9 +164,31 @@ def coder_block(brief: dict, image_result: dict, rel: str) -> str:
             parts.append(mb)
         parts.append('The primary CTA is <a class="btn-primary" href="#...">; the logo is <a class="logo" href="#top">.')
     if ext == "css":
-        parts.append("START style.css WITH EXACTLY THIS :root BLOCK:\n" + root_css(brief, image_result))
+        parts.append("DO NOT write a :root block: the engine inserts the design tokens itself. Use ONLY these "
+                     "tokens with var(): " + token_names(brief, image_result))
         parts.append(COMPONENT_VALUES)
     return "\n\n".join(parts)
+
+
+ROOT_RX = re.compile(r":root\s*\{[^{}]*\}\s*", re.S)
+
+
+def apply_tokens(css: str, brief: dict, image_result: dict = None) -> str:
+    """The ENGINE owns the tokens: drop every :root block the model wrote and insert the DesignSpec one at the top
+    (after @charset / @import, which must stay first). Values can never drift between rewrites."""
+    body = ROOT_RX.sub("", css)
+    body = re.sub(r"/\* design tokens: written by the engine[^*]*\*/\s*", "", body)
+    head = []
+    for rx in (r"@charset[^;]+;\s*", r"@import[^;]+;\s*"):
+        for m in re.findall(rx, body):
+            head.append(m.strip())
+            body = body.replace(m, "", 1)
+    return ("\n".join(head) + ("\n" if head else "") + "/* design tokens: written by the engine from the design "
+            "brief - do not edit */\n" + root_css(brief, image_result) + "\n\n" + body.lstrip())
+
+
+def token_names(brief: dict, image_result: dict = None) -> str:
+    return ", ".join(re.findall(r"(--[\w-]+):", root_css(brief, image_result)))
 
 
 def needs_summary(needs: List[dict]) -> str:
