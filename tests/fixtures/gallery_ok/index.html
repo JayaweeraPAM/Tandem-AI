@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Gallery</title><link rel="stylesheet" href="style.css">
+<script>(function(){var t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t;})();</script></head>
+<body>
+<header class="site-header"><span class="logo">Gallery</span>
+  <button id="theme-toggle" aria-label="Toggle dark mode"><svg width="20" height="20"><circle cx="10" cy="10" r="8"/></svg></button></header>
+<main class="wrap">
+  <input type="search" id="q" placeholder="Search works" aria-label="Search">
+  <div class="filter-tabs" role="tablist"></div>
+  <div id="grid" class="grid"></div>
+</main>
+<div id="dlg" class="modal" role="dialog" aria-modal="true" hidden><div class="panel"><button id="close">Close</button><div id="dlg-body"></div></div></div>
+<script src="app.js" defer></script>
+</body></html>

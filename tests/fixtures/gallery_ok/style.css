@@ -1,0 +1,12 @@
+:root { --bg: #ffffff; --text: #111111; }
+:root[data-theme="dark"] { --bg: #101418; --text: #f2f2f2; }
+body { margin: 0; font: 16px/1.5 system-ui; background: var(--bg); color: var(--text); }
+.site-header { display: flex; justify-content: space-between; padding: 16px 24px; }
+.wrap { max-width: 1200px; margin: 0 auto; padding: 24px; }
+.filter-tabs { display: flex; gap: 8px; margin: 16px 0; }
+.filter-tabs button { padding: 8px 14px; }
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
+.card { border: 1px solid #ccc; border-radius: 12px; padding: 24px; min-height: 120px; cursor: pointer; }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; }
+.modal[hidden] { display: none; }
+.panel { background: var(--bg); padding: 32px; max-width: 640px; border-radius: 12px; }

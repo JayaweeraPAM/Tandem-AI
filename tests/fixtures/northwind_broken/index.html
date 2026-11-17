@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="">
+<head>
+<meta charset="utf-8">
+<title>Northwind Atelier</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;600;700&family=Josefin+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script>
+  (function(){
+    const stored = localStorage.getItem('theme');
+    if(stored) document.documentElement.dataset.theme = stored;
+  })();
+</script>
+</head>
+
+<body>
+<header class="site-header" id="top">
+  <div class="container flex justify-between items-center py-4">
+    <a href="#top" class="logo">Northwind Atelier</a>
+    <nav aria-label="Primary navigation">
+      <ul class="flex space-x-6">
+        <li><a href="#hero" class="nav-link">Home</a></li>
+        <li><a href="#projects" class="nav-link">Projects</a></li>
+        <li><a href="#studio" class="nav-link">Studio</a></li>
+        <li><a href="#contact" class="nav-link">Contact</a></li>
+      </ul>
+    </nav>
+    <button id="theme-toggle" aria-label="Toggle light/dark mode" aria-pressed="false"></button>
+  </div>
+</header>
+
+<section id="hero" class="hero">
+    <div class="hero-bg"><svg width="100%" height="400px" viewBox="0 0 800 400" preserveAspectRatio="none" xmlns="http://www.w3.org/2000/svg"><rect width="800" height="400" fill="#e2e8f0"/></svg></div>
+<div class="overlay"></div>
+<div class="container flex flex-col items-center text-center py-20">
+    <h1 class="hero-heading">Elevate Your Living</h1>
+    <p class="hero-subheading">At Northwind Atelier we design environments that inspire daily life, blending Nordic minimalism with warm, tactile details.</p>
+    <a href="#projects" class="btn-primary mt-6">Explore Projects</a>
+  </div>
+</section>
+
+<section id="projects" class="projects">
+  <div class="container py-12">
+    <h2 class="section-heading">Projects</h2>
+    <div class="filter-controls flex flex-wrap items-center justify-between mb-4">
+      <ul class="filter-tabs flex space-x-3">
+        <!-- Tabs will be injected by script -->
+      </ul>
+      <input type="search" id="project-search" placeholder="Search projects…" aria-label="Search projects" class="search-input">
+    </div>
+    <div id="projects-grid" class="grid"></div>
+  </div>
+</section>
+
+<section id="studio" class="studio">
+  <div class="container py-12 flex flex-col md:flex-row items-center gap-8">
+    <div class="text-content flex-1">
+      <h2 class="section-heading">Our Philosophy</h2>
+      <p>We believe architecture is a dialogue between people and place. Our work balances sustainability, craftsmanship, and contemporary aesthetics to create spaces that endure.</p>
+    </div>
+    <ul class="key-numbers flex space-x-8">
+      <li><strong>12+</strong> Projects Delivered</li>
+      <li><strong>5</strong> Years Experience</li>
+      <li><strong>3</strong> Sustainable Certifications</li>
+    </ul>
+  </div>
+</section>
+
+<footer class="site-footer" id="contact">
+  <div class="container py-8 flex flex-col md:flex-row justify-between items-center">
+    <p>&copy; 2026 Northwind Atelier. All rights reserved.</p>
+    <nav aria-label="Social media links">
+      <ul class="flex space-x-4">
+        <li><a href="#" aria-label="Instagram"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2.163c3.204 0 3.584.012 4.849.07 1.366.062 2.633.336 3.608 1.311.975.975 1.249 2.242 1.311 3.608.058 1.265.07 1.645.07 4.849s-.012 3.584-.07 4.849c-.062 1.366-.336 2.633-1.311 3.608-.975.975-2.242 1.249-3.608 1.311-1.265.058-1.645.07-4.849.07s-3.584-.012-4.849-.07c-1.366-.062-2.633-.336-3.608-1.311-.975-.975-1.249-2.242-1.311-3.608C2.175 15.584 2.163 15.204 2.163 12s.012-3.584.07-4.849c.062-1.366.336-2.633 1.311-3.608.975-.975 2.242-1.249 3.608-1.311C8.416 2.175 8.796 2.163 12 2.163zm0-2.163c-3.259 0-3.667.012-4.947.072-1.278.06-2.156.274-2.914.58-.77.31-1.423.73-2.075 1.382C2.73 5.423 2.31 6.076 2 6.846c-.306.758-.52 1.636-.58 2.914C1.012 10.333 1 10.741 1 14s.012 3.667.072 4.947c.06 1.278.274 2.156.58 2.914.31.77.73 1.423 1.382 2.075.652.652 1.305 1.072 2.075 1.382.758.306 1.636.52 2.914.58C8.333 22.988 8.741 23 12 23s3.667-.012 4.947-.072c1.278-.06 2.156-.274 2.914-.58.77-.31 1.423-.73 2.075-1.382.652-.652 1.072-1.305 1.382-2.075.306-.758.52-1.636.58-2.914C22.988 15.667 23 15.259 23 12s-.012-3.667-.072-4.947c-.06-1.278-.274-2.156-.58-2.914-.31-.77-.73-1.423-1.382-2.075-.652-.652-1.305-1.072-2.075-1.382-.758-.306-1.636-.52-2.914-.58C15.667 1.012 15.259 1 12 1z" fill="currentColor"/></svg></a></li>
+        <li><a href="#" aria-label="LinkedIn"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M4.98 3.5C4.98 2.12 6.1 1 7.48 1s2.5 1.12 2.5 2.5S8.86 6 7.48 6 4.98 4.88 4.98 3.5zM3.75 21h5.5V9H3.75v12zm7.25-12c0 .78-.63 1.41-1.41 1.41S8.33 10.78 8.33 10s.63-1.41 1.41-1.41 1.41.63 1.41 1.41zm6.5 12h5.5v-6c0-3.09-4-2.86-4 0v6z" fill="currentColor"/></svg></a></li>
+      </ul>
+    </nav>
+  </div>
+</footer>
+
+<!-- Future JavaScript will be added here -->
+<script src="script.js" defer></script>
+</body>
+</html>

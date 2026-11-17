@@ -1232,6 +1232,80 @@ def _run_verify_step(ui, goal, goal_type, plan, step, st) -> dict:
         ph["verify"] = round(ph.get("verify", 0) + time.time() - t0, 1)
 
 
+REVIEW_FILE_CHARS = 14000
+
+
+def _probe_fallback(ws: str, failures) -> list:
+    """No Reviewer available: hand the measured facts straight to the Coder, routed by kind of problem."""
+    files = {p.suffix.lower(): p.name for p in sorted(Path(ws).iterdir()) if p.is_file()}
+    js, css, html = files.get(".js"), files.get(".css"), files.get(".html")
+    out = []
+    for r in failures:
+        if re.search(r"columns|labelled", r.check):
+            target = css if "columns" in r.check else html
+        elif re.search(r"file exists", r.check):
+            target = css or html
+        else:
+            target = js or html
+        if target:
+            out.append(lint.Finding(target, 1, f"[browser] {r.check}: {r.detail}", code="interact"))
+    return out
+
+
+def _reviewer_diagnose(ui, goal: str, ws: str, probe) -> list:
+    """The Reviewer reads what the real browser measured plus the code, finds the exact cause of each failure and
+    writes the change for the Coder (file, cause, change). Returns lint Findings for _route_fixes."""
+    files = [p for p in sorted(Path(ws).iterdir()) if p.is_file() and p.suffix.lower() in (".html", ".css", ".js")]
+    code = []
+    for p in files:
+        text = p.read_text(encoding="utf-8", errors="replace")
+        code.append(f"=== {p.name} ({len(text)} chars) ===\n" + (text if len(text) <= REVIEW_FILE_CHARS else
+                    text[:REVIEW_FILE_CHARS] + f"\n... [{len(text) - REVIEW_FILE_CHARS} more chars]"))
+    fails = "\n".join(f"- {r.check}: {r.detail}" for r in probe.failures)
+    prompt = ("You are the code Reviewer. A real browser just USED this page the way a visitor would (clicked the "
+              "tabs, typed in the search, clicked an item, pressed Escape, toggled the theme). These checks FAILED. "
+              "They are measured facts, not opinions:\n" + fails +
+              "\n\nGOAL (what the page must do):\n" + (goal or "")[:1500] +
+              "\n\nCODE:\n" + "\n\n".join(code) +
+              "\n\nFor EVERY failure find the exact cause in the code (name the selector, id, function or line) and "
+              "write the precise change the Coder must make. Keep the existing design; change only what fixes the "
+              "failure. Reply ONLY JSON:\n"
+              '{"fixes": [{"file": "<index.html|style.css|script.js...>", "check": "<the failed check>", '
+              '"cause": "<exact cause in that file>", "change": "<exact change: what to add/replace, with the code>"}]}'
+              "\nOne entry per file change, at most 8. A failure may need changes in two files: give two entries.")
+    bus.handoff("engine", "reviewer", "verify", "browser results to diagnose")
+    ui.log_terminal(f"Reviewer: diagnosing {len(probe.failures)} browser failure(s)...", tag="info")
+    try:
+        data = call_role("reviewer", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested, max_tokens=2500)
+    except TypeError:
+        data = call_role("reviewer", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+    eff_count(ui, "reviewer", data)
+    fixes = []
+    if "error" not in data:
+        try:
+            got = extract_json(data.get("response") or "")
+            fixes = [f for f in (got.get("fixes") or []) if isinstance(f, dict)]
+        except Exception:
+            fixes = []
+    names = {p.name for p in files}
+    out = []
+    for f in fixes:
+        rel = str(f.get("file") or "").strip().lstrip("./")
+        rel = rel if rel in names else next((n for n in names if n.endswith(Path(rel).name)), "")
+        change = str(f.get("change") or "").strip()
+        if rel and change:
+            out.append(lint.Finding(rel, 1, f"[Reviewer] {str(f.get('check') or 'browser check')}: "
+                                            f"{str(f.get('cause') or '').strip()} FIX: {change}"[:1800],
+                                    code="review-fix"))
+    if out:
+        bus.handoff("reviewer", "coder", "verify", f"{len(out)} exact fix(es)")
+        ui.log_terminal("Reviewer → Coder:\n" + "\n".join(f"- {x.file}: {x.msg[:220]}" for x in out), tag="tool")
+        return out
+    ui.log_terminal("Reviewer gave no usable fixes; sending the browser measurements to the Coder directly",
+                    tag="info")
+    return _probe_fallback(ws, probe.failures)
+
+
 def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
     ws = ui.current_workspace_path
     last = ""
@@ -1255,6 +1329,21 @@ def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
             if rep.error:
                 return {"ok": False, "reason": rep.error, "tail": [], "written": [], "milestone": "", "no_retry": True}
             if rep.passed:
+                # USE the page (tabs, search, modal, theme) - the Reviewer turns failures into exact Coder fixes
+                import interact
+                probe = interact.run(ws, goal, log=ui.log_terminal)
+                if probe.error:
+                    ui.log_terminal(f"Interaction checks skipped: {probe.error}", tag="info")
+                elif probe.results:
+                    ui.log_terminal(probe.table(), tag="info" if probe.passed else "error")
+                if not probe.error and probe.failures:
+                    last = probe.table()
+                    if rnd >= MAX_VERIFY_FIX_ROUNDS:
+                        break
+                    fixes = _reviewer_diagnose(ui, goal, ws, probe)
+                    if fixes and _route_fixes(ui, goal, plan, step, fixes, st):
+                        continue                     # re-verify (layout + interaction) after the fixes
+                    break
                 crit = _critique(ui, ws) if (visual and critiqued < critique_rounds) else []
                 if crit:
                     critiqued += 1
