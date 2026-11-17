@@ -1977,6 +1977,26 @@ class AgentGUI(AppShell, ctk.CTk):
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
-if __name__ == "__main__":
+def _run_classic():
     app = AgentGUI()
     app.mainloop()
+
+
+if __name__ == "__main__":
+    # The web UI (pywebview + Edge WebView2) is the default. `--classic` (or TANDEM_UI=classic) opens the Tk
+    # window; so does a machine without pywebview/WebView2, so the app always starts.
+    import sys
+    if "--classic" in sys.argv or os.environ.get("TANDEM_UI", "").lower() == "classic":
+        _run_classic()
+    else:
+        try:
+            import tandem_web
+        except ImportError as e:
+            print(f"Web UI unavailable ({e}); opening the classic window. Install it with: pip install pywebview")
+            _run_classic()
+        else:
+            try:
+                tandem_web.main()
+            except Exception as e:  # e.g. the WebView2 runtime is missing
+                print(f"Web UI failed to start ({e}); opening the classic window.")
+                _run_classic()

@@ -17,5 +17,5 @@ if errorlevel 1 (
   echo Node.js found.
 )
 echo.
-echo Done. Start the app with:  python agent.py
+echo Done. Start the app with:  python agent.py   (classic window: python agent.py --classic)
 pause

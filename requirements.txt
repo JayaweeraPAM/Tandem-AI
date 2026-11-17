@@ -4,3 +4,4 @@ requests
 Pillow
 playwright
 keyring
+pywebview>=6.2
