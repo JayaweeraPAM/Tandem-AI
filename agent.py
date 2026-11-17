@@ -1959,6 +1959,11 @@ class AgentGUI(AppShell, ctk.CTk):
                 w = vram.warning(r["model"], r.get("num_ctx") or 0, limit)
                 if w and w not in msgs:
                     msgs.append(w)
+                if role == "coder" and (llm.is_thinking_model(r["model"]) or "gpt-oss" in (r["model"] or "").lower()):
+                    m = (f"{r['model']} is a reasoning model: as the local Coder it spends time and tokens thinking "
+                         "before each file. Recommended: qwen2.5-coder:7b-instruct-q4_K_M.")
+                    if m not in msgs:
+                        msgs.append(m)
         text = "\n".join("⚠ " + m for m in msgs)
         self.vram_warn_lbl.configure(text=text)
         if text and text != getattr(self, "_last_vram_msg", ""):

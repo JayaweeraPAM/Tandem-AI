@@ -84,6 +84,7 @@ class ChatOptions:
     repeat_penalty: Optional[float] = None  # Ollama only: discourages endless repeated lines
     think: Optional[bool] = None            # Ollama only: False turns off a thinking model's reasoning
     timeout: float = 120.0
+    json_mode: bool = False                # ask for a JSON object (OpenAI response_format / Ollama format=json)
 
 
 @dataclass
@@ -259,6 +260,8 @@ class OllamaProvider(LLMProvider):
         p = {"model": model, "messages": messages, "stream": stream, "options": options}
         if opts.think is not None:
             p["think"] = opts.think
+        if opts.json_mode:
+            p["format"] = "json"
         if opts.keep_alive:
             p["keep_alive"] = opts.keep_alive
         return p
@@ -323,7 +326,21 @@ class OpenAICompatProvider(LLMProvider):
             p["max_tokens"] = opts.max_tokens
         if stream:
             p["stream_options"] = {"include_usage": True}
+        if opts.json_mode:
+            p["response_format"] = {"type": "json_object"}
         return p
+
+    def _post(self, model, messages, opts, stream):
+        """POST; a server that rejects response_format (HTTP 400) is retried once without JSON mode."""
+        try:
+            return self._request("POST", f"{self.base}/chat/completions", stream=stream, timeout=opts.timeout,
+                                 json=self._payload(model, messages, opts, stream))
+        except ProviderError as e:
+            if not (opts.json_mode and e.kind == "bad_request"):
+                raise
+            opts.json_mode = False
+            return self._request("POST", f"{self.base}/chat/completions", stream=stream, timeout=opts.timeout,
+                                 json=self._payload(model, messages, opts, stream))
 
     @staticmethod
     def _usage(d: dict) -> Usage:
@@ -333,8 +350,7 @@ class OpenAICompatProvider(LLMProvider):
     def chat(self, model, messages, opts=None):
         opts = opts or ChatOptions()
         t0 = time.time()
-        r = self._request("POST", f"{self.base}/chat/completions", timeout=opts.timeout,
-                          json=self._payload(model, messages, opts, False))
+        r = self._post(model, messages, opts, False)
         d = self._json(r)
         choices = d.get("choices") or []
         if not choices:
@@ -348,8 +364,7 @@ class OpenAICompatProvider(LLMProvider):
 
     def stream(self, model, messages, opts=None):
         opts = opts or ChatOptions()
-        r = self._request("POST", f"{self.base}/chat/completions", stream=True,
-                          timeout=opts.timeout, json=self._payload(model, messages, opts, True))
+        r = self._post(model, messages, opts, True)
         usage = None
         if "event-stream" not in r.headers.get("Content-Type", "").lower():
             # Some servers and proxies ignore stream=true and answer with one JSON body.

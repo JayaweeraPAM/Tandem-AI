@@ -92,16 +92,20 @@ def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
     local = provider_kind == "ollama"
     # A local coder that loops can emit thousands of tokens of the same line: cap one reply
     # (a whole source file fits in 4096 tokens) and penalise repetition.
-    max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else None)
+    max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else 800 if role == "reviewer" else None)
+    model = (r.get("model", "") or "").lower()
+    lowers = role in ("coder", "reviewer")          # the Reviewer returns a small JSON patch: no long reasoning
     return ChatOptions(
         repeat_penalty=(1.12 if local and role == "coder" else None),
-        think=("low" if local and role == "coder" and "gpt-oss" in (r.get("model", "") or "").lower()
-               else False if local and role == "coder" and is_thinking_model(r.get("model", "")) else None),
+        think=("low" if local and lowers and "gpt-oss" in model
+               else False if local and lowers and is_thinking_model(model) else None),
         temperature=(r.get("temperature") if r.get("temperature") is not None
-                     else (0.15 if local and role == "coder" else None)), max_tokens=max_tokens,
+                     else (0.15 if local and role == "coder" else 0.1 if role == "reviewer" else None)),
+        max_tokens=max_tokens,
         num_ctx=r.get("num_ctx") if provider_kind == "ollama" else None,
         keep_alive=settings.get().keep_alive if provider_kind == "ollama" else None,
-        timeout=float(r.get("timeout") or 120))
+        timeout=float((r.get("call_timeout") or 30) if role == "reviewer" else (r.get("timeout") or 120)),
+        json_mode=(role == "reviewer"))
 
 
 def _backoff_delay(attempt: int, err: ProviderError) -> float:
@@ -219,6 +223,14 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
     raise last  # pragma: no cover
 
 
+COOLDOWN_S = 60.0
+_cooldown: Dict[str, float] = {}          # provider id -> time until which it is skipped (after 503 / 429 / outage)
+
+
+def cooling(pid: str) -> float:
+    return max(0.0, _cooldown.get(pid, 0.0) - time.time())
+
+
 def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", messages=None,
               temperature=None, max_tokens=None) -> dict:
     """Run one prompt on a role's provider/model, with retries and fallback.
@@ -239,11 +251,15 @@ def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", m
         try:
             if not model:
                 raise ProviderError("bad_request", f"No model selected for the {role} role")
+            if cooling(pid):                 # a provider outage is a provider problem: skip it, never block the run
+                raise ProviderError("server", f"{pid} is cooling down after an outage ({cooling(pid):.0f}s left)")
             res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label,
                                              role=role, fallback=(kind == "fallback"), agent=agent,
                                              messages=messages, temperature=temperature, max_tokens=max_tokens)
         except ProviderError as e:
             errors.append((pid, model, e))
+            if e.kind in ("server", "rate_limit") and not cooling(pid):
+                _cooldown[pid] = time.time() + COOLDOWN_S
             if kind == "primary" and len(targets) > 1:
                 bus.fallback(role, f"{pid}/{model}", f"{targets[1][0]}/{targets[1][1]}")
             if notify and kind == "primary" and len(targets) > 1:

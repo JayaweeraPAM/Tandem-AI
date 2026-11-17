@@ -80,7 +80,7 @@ def default_settings() -> dict:
         "design": {"use_skill": True, "use_reactbits": True, "skill_path": "",
                    "disabled_components": [], "max_heavy": 2},
         "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
-        "replan_every_n": 3,          # call the Planner after every N completed steps
+        "replan_every_n": 0,          # Planner review after N clean steps; 0 = only on failure / milestones / final
         "safety": dict(DEFAULT_SAFETY),
     }
 
@@ -142,7 +142,7 @@ class Settings:
                 if isinstance(rb, dict):
                     d["tiers"][name]["reactbits"].update(rb)
         if isinstance(incoming.get("replan_every_n"), int):
-            d["replan_every_n"] = max(1, incoming["replan_every_n"])
+            d["replan_every_n"] = max(0, incoming["replan_every_n"])
 
     # -- providers --------------------------------------------------------
     def provider_configs(self) -> Dict[str, ProviderConfig]:
@@ -292,7 +292,8 @@ class Settings:
 
     @property
     def replan_every_n(self) -> int:
-        return max(1, int(self.data.get("replan_every_n") or 3))
+        v = self.data.get("replan_every_n")
+        return max(0, int(v if v is not None else 0))
 
     def safety(self) -> dict:
         with self._lock:

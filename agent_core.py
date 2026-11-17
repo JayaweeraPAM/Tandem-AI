@@ -1955,7 +1955,7 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
                 reason = f"step {step.id} failed after {res['attempts']} attempts"
             elif res["milestone"]:
                 reason = f"milestone: {res['milestone']}"
-            elif since_replan >= every_n:
+            elif every_n and since_replan >= every_n:          # 0 (default) = no reviews of clean steps
                 reason = f"{since_replan} steps completed since the last review"
             if reason and not plan.all_done():
                 if res["status"] == "failed":

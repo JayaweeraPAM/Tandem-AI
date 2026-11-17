@@ -297,7 +297,7 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkLabel(gen, text="How long Ollama keeps a model in memory after a call (e.g. 30m, 1h, -1 = forever).",
                      text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11)).pack(anchor="w", padx=12, pady=2)
         # Planner review cadence (Planner is also called on failures and milestones)
-        ctk.CTkLabel(gen, text="Planner review every N completed steps", text_color=T.TEXT_SEC
+        ctk.CTkLabel(gen, text="Planner review every N clean steps (0 = only on failure, milestones and before the final check)", text_color=T.TEXT_SEC
                      ).pack(anchor="w", padx=12, pady=(18, 2))
         self.replan_n = ctk.CTkEntry(gen, width=80, fg_color=T.BG_ELEV_2)
         self.replan_n.insert(0, str(self.S.replan_every_n))
@@ -610,7 +610,7 @@ class SettingsWindow(ctk.CTkToplevel):
 
     def _save_replan_n(self):
         try:
-            n = max(1, int(self.replan_n.get().strip()))
+            n = max(0, int(self.replan_n.get().strip()))
         except ValueError:
             n = self.S.replan_every_n
         self.S.data["replan_every_n"] = n
