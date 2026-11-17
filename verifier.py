@@ -210,10 +210,39 @@ def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] =
     return rep
 
 
+CLICK_TIMEOUT_MS = 3000
+JS_COVER = """el => { const r = el.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const top = document.elementFromPoint(x, y);
+  if (!top || top === el || el.contains(top)) return '';
+  const id = top.id ? '#' + top.id : ''; const cls = top.className && typeof top.className === 'string'
+    ? '.' + top.className.trim().split(/\\s+/).join('.') : '';
+  return top.tagName.toLowerCase() + id + cls; }"""
+
+
+def _click(page, el, what: str, w: int, rows: List[Row]) -> bool:
+    """Click with a short timeout. A blocked click becomes a FAILED row naming what covers the element; it never
+    raises (a 30 s Playwright timeout used to crash the whole verify step and send the Planner round in circles)."""
+    try:
+        el.click(timeout=CLICK_TIMEOUT_MS)
+        return True
+    except Exception as e:                                    # TimeoutError, detached element, ...
+        cover = ""
+        try:
+            cover = page.evaluate(JS_COVER, el)
+        except Exception:
+            pass
+        detail = (f"{what} cannot be clicked: it is covered by <{cover}> (give the menu/overlay pointer-events:none "
+                  f"while closed, or a lower z-index than the header)" if cover else
+                  f"{what} cannot be clicked within {CLICK_TIMEOUT_MS // 1000}s: {str(e).splitlines()[0][:120]}")
+        rows.append(Row(w, f"{what} is clickable", False, detail, "style.css"))
+        return False
+
+
 def _menu_flow(page, hb, w: int) -> List[Row]:
     rows: List[Row] = []
     exp_before = hb.get_attribute("aria-expanded")
-    hb.click()
+    if not _click(page, hb, "the hamburger button", w, rows):
+        return rows
     page.wait_for_timeout(350)
     target = hb.get_attribute("aria-controls")
     sel = f"#{target}" if target else MENU_SEL
@@ -235,12 +264,14 @@ def _menu_flow(page, hb, w: int) -> List[Row]:
     rows.append(Row(w, "Escape closes the menu", not v2.get("visible") and exp2 != "true",
                     "" if (not v2.get("visible") and exp2 != "true") else "Escape did not close the menu / reset aria-expanded",
                     "script.js"))
-    hb.click()
+    if not _click(page, hb, "the hamburger button (second open)", w, rows):
+        return rows
     page.wait_for_timeout(300)
     link = page.query_selector(f"{sel} a[href^='#'], {sel} a")
     closed = False
     if link is not None and link.is_visible():
-        link.click()
+        if not _click(page, link, "a link inside the open menu", w, rows):
+            return rows
         page.wait_for_timeout(450)
         v3 = page.evaluate(JS_VISIBLE, sel)
         closed = not v3.get("visible")
