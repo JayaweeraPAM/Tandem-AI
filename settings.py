@@ -74,6 +74,9 @@ def default_settings() -> dict:
         },
         # Multi-agent orchestration (see docs/MULTI_AGENT_DESIGN.md)
         "orchestration": dict(DEFAULT_ORCHESTRATION),
+        # Licensed stock photos (keys in Credential Manager as img_<provider>); see images.py for each policy
+        "images": {"pexels": {"enabled": True}, "unsplash": {"enabled": True}, "pixabay": {"enabled": True},
+                   "critique_rounds": 2},
         "design": {"use_skill": True, "use_reactbits": True, "skill_path": "",
                    "disabled_components": [], "max_heavy": 2},
         "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
@@ -129,7 +132,7 @@ class Settings:
                 d["roles"][role].update(r)
         if isinstance(incoming.get("ollama"), dict):
             d["ollama"].update(incoming["ollama"])
-        for key in ("ui", "safety", "design", "orchestration"):
+        for key in ("ui", "safety", "design", "orchestration", "images"):
             if isinstance(incoming.get(key), dict):
                 d[key].update(incoming[key])
         for name, t in (incoming.get("tiers") or {}).items():

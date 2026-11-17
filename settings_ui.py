@@ -272,6 +272,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self.prov_tab = tabs.add("Providers")
         gen = tabs.add("General")
         design_tab = tabs.add("Design")
+        images_tab = tabs.add("Images")
 
         top = ctk.CTkFrame(self.prov_tab, fg_color="transparent")
         top.pack(fill="x", pady=(0, 6))
@@ -285,6 +286,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self._rebuild()
 
         self._build_design_tab(design_tab)
+        self._build_images_tab(images_tab)
 
         # General tab
         ctk.CTkLabel(gen, text="Ollama keep_alive", text_color=T.TEXT_SEC).pack(anchor="w", padx=12, pady=(14, 2))
@@ -333,6 +335,124 @@ class SettingsWindow(ctk.CTkToplevel):
         ctk.CTkButton(row, text="Export settings (no keys)", command=self._export).pack(side="left")
         ctk.CTkButton(row, text="Import settings", fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
                       command=self._import).pack(side="left", padx=8)
+
+    # ── Images tab ─────────────────────────────────────────────────────────
+    def _build_images_tab(self, parent):
+        import images
+        import vision
+        tab = ctk.CTkScrollableFrame(parent, fg_color="transparent")
+        tab.pack(fill="both", expand=True)
+        self.images_tab = tab
+        cfg = self.S.data.setdefault("images", {})
+        ctk.CTkLabel(tab, text="Stock photo providers", text_color=T.TEXT,
+                     font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=12, pady=(10, 0))
+        ctk.CTkLabel(tab, text="Real photos for generated sites, fetched by the engine (never scraped). Keys are "
+                               "stored in Windows Credential Manager, never in settings.json. Without a key the "
+                               "engine draws palette-coloured SVG art and says so in the report.",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=640,
+                     justify="left").pack(anchor="w", padx=12, pady=(0, 6))
+        self.image_rows = {}
+        for pid, Prov in images.PROVIDERS.items():
+            pol = images.POLICIES[pid]
+            box = ctk.CTkFrame(tab, fg_color=T.BG_ELEV, corner_radius=8)
+            box.pack(fill="x", padx=12, pady=4)
+            top = ctk.CTkFrame(box, fg_color="transparent")
+            top.pack(fill="x", padx=10, pady=(8, 2))
+            var = ctk.BooleanVar(value=bool((cfg.get(pid) or {}).get("enabled", True)))
+            ctk.CTkSwitch(top, text=pol.name, variable=var,
+                          command=lambda p=pid, v=var: self._save_image_enabled(p, bool(v.get()))).pack(side="left")
+            has = secrets_store.has_key(images.key_id(pid))
+            key = ctk.CTkEntry(top, width=260, show="•", fg_color=T.BG_ELEV_2,
+                               placeholder_text="key saved" if has else "API key")
+            key.pack(side="left", padx=8)
+            status = ctk.CTkLabel(top, text="key saved" if has else "no key", text_color=T.TEXT_TERT,
+                                  font=ctk.CTkFont(size=11))
+            ctk.CTkButton(top, text="Save", width=60, height=26,
+                          command=lambda p=pid, e=key, st=status: self._save_image_key(p, e, st)).pack(side="left")
+            ctk.CTkButton(top, text="Test", width=60, height=26, fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                          command=lambda p=pid, st=status: self._test_image_provider(p, st)).pack(side="left", padx=6)
+            status.pack(side="left", padx=6)
+            ctk.CTkLabel(box, text=("Hotlinked from the provider (required by its terms)" if pol.hotlink else
+                                    "Downloaded into images/ (the terms forbid permanent hotlinking or are silent)")
+                         + f"; rate limit {pol.rate}; credit line added to the footer and ATTRIBUTION.md.",
+                         text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=620,
+                         justify="left").pack(anchor="w", padx=10, pady=(0, 8))
+            self.image_rows[pid] = (var, key, status)
+        ctk.CTkLabel(tab, text="Vision model (optional)", text_color=T.TEXT,
+                     font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=12, pady=(14, 0))
+        ctk.CTkLabel(tab, text="Picks between photo candidates, writes alt text and critiques screenshots after the "
+                               "browser check. Leave empty to skip (the code design lint still runs).",
+                     text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=640,
+                     justify="left").pack(anchor="w", padx=12, pady=(0, 4))
+        vc = vision.config()
+        row = ctk.CTkFrame(tab, fg_color="transparent")
+        row.pack(fill="x", padx=12)
+        self.vision_provider = ctk.CTkEntry(row, width=140, fg_color=T.BG_ELEV_2, placeholder_text="provider id")
+        self.vision_model = ctk.CTkEntry(row, width=280, fg_color=T.BG_ELEV_2, placeholder_text="model name")
+        if vc.get("provider"):
+            self.vision_provider.insert(0, vc["provider"])
+        if vc.get("model"):
+            self.vision_model.insert(0, vc["model"])
+        self.vision_provider.pack(side="left")
+        self.vision_model.pack(side="left", padx=6)
+        self.vision_status = ctk.CTkLabel(tab, text=("configured" if vision.configured() else vision.SKIPPED),
+                                          text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11))
+        ctk.CTkButton(row, text="Save", width=60, command=self._save_vision).pack(side="left")
+        ctk.CTkButton(row, text="Test", width=60, fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                      command=self._test_vision).pack(side="left", padx=6)
+        self.vision_status.pack(anchor="w", padx=12, pady=(4, 0))
+
+    def _save_image_enabled(self, pid, on):
+        self.S.data.setdefault("images", {}).setdefault(pid, {})["enabled"] = on
+        self.S.save()
+
+    def _save_image_key(self, pid, entry, status):
+        import images
+        k = entry.get().strip()
+        if not k:
+            secrets_store.delete_key(images.key_id(pid))
+            status.configure(text="key removed")
+            return
+        secrets_store.set_key(images.key_id(pid), k)
+        entry.delete(0, "end")
+        entry.configure(placeholder_text="key saved")
+        status.configure(text="key saved")
+
+    def _bg_status(self, label, fn):
+        label.configure(text="testing…")
+        out = {}
+
+        def work():
+            try:
+                out["t"] = fn()
+            except Exception as e:
+                out["t"] = f"failed: {str(e)[:120]}"
+
+        th = threading.Thread(target=work, daemon=True)
+        th.start()
+
+        def poll():
+            if th.is_alive():
+                self.after(150, poll)
+            else:
+                label.configure(text=out.get("t", ""))
+        self.after(150, poll)
+
+    def _test_image_provider(self, pid, status):
+        import images
+        self._bg_status(status, lambda: images.test_provider(pid))
+
+    def _save_vision(self):
+        import vision
+        self.S.data.setdefault("images", {})["vision"] = {"provider": self.vision_provider.get().strip(),
+                                                           "model": self.vision_model.get().strip()}
+        self.S.save()
+        self.vision_status.configure(text="configured" if vision.configured() else vision.SKIPPED)
+
+    def _test_vision(self):
+        import vision
+        self._save_vision()
+        self._bg_status(self.vision_status, vision.test)
 
     # ── Design tab ─────────────────────────────────────────────────────────
     def _build_design_tab(self, parent):
