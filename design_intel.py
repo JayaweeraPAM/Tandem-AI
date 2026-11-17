@@ -33,8 +33,21 @@ def _script() -> Path:
     return Path(UIUX_SKILL_DIR).expanduser() / "scripts" / "search.py"
 
 
-def is_available() -> bool:
+def is_installed() -> bool:
     return _script().is_file()
+
+
+def is_enabled() -> bool:
+    try:
+        import settings
+        return bool(settings.get().design.get("use_skill", True))
+    except Exception:
+        return True
+
+
+def is_available() -> bool:
+    """Installed (bundled with the app) AND switched on in Settings > Design (on by default)."""
+    return is_installed() and is_enabled()
 
 
 def _python() -> str:

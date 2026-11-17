@@ -273,3 +273,4 @@ table.diff { border-collapse: collapse; width: 100%; font: var(--t-mono); }
 @media (max-width: 860px) { .sheet { grid-template-columns: 1fr; } .sheet-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 0.5px solid var(--separator); } .sheet-title { display: none; } .walls { grid-template-columns: repeat(2, 1fr); } }
 .ctx-pop { width: 360px; }
 .ctx-text { width: 100%; height: auto; min-height: 96px; resize: vertical; padding: 8px 10px; font: var(--t-body); line-height: 18px; }
+.sheet-body .row-item .sub { white-space: normal; overflow: visible; }

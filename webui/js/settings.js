@@ -18,7 +18,7 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (pal) close(pal); else if (sheet) close(sheet); } });
 
   /* ── Settings ───────────────────────────────────────────────────────── */
-  const TABS = [["providers", "server", "Providers"], ["appearance", "palette", "Appearance"], ["general", "sliders-horizontal", "General"], ["about", "info", "About"]];
+  const TABS = [["providers", "server", "Providers"], ["design", "wand-sparkles", "Design"], ["appearance", "palette", "Appearance"], ["general", "sliders-horizontal", "General"], ["about", "info", "About"]];
   App.openSettings = async function (which) {
     if (which) tab = which;
     data = (await Bridge.call("settings_get")) || { providers: [], presets: [], wallpaper: {}, ui: {} };
@@ -34,7 +34,25 @@
   function render() {
     sheet.querySelectorAll(".sheet-tab").forEach((b) => b.classList.toggle("sel", b.dataset.t === tab));
     const body = $("#sheetBody");
-    ({ providers, appearance, general, about })[tab](body);
+    ({ providers, design, appearance, general, about })[tab](body);
+  }
+
+  function design(body) {
+    const d = data.design || {};
+    body.innerHTML = `<h2>Design</h2><p class="text-2 t-callout">Used for Web Design and other visual goals. Both are built in and on by default.</p>
+      <div class="group">
+        <div class="row-item"><span class="label"><span class="t-body-strong">UI/UX Pro Max</span>
+          <span class="sub">Design intelligence: picks a style, colour palette, font pairing and layout pattern for each build from 80 styles, 192 palettes and 74 font pairings, and gives the models its UX rules and anti-patterns.</span>
+          <span class="sub">${d.uiux_installed ? UI.esc(d.uiux_version || "Built in") : "Not found in this installation"}</span></span>
+          <button class="switch" role="switch" data-k="uiux" aria-label="UI/UX Pro Max" ${d.uiux_installed ? "" : "disabled"}></button></div>
+        <div class="row-item"><span class="label"><span class="t-body-strong">React Bits components</span>
+          <span class="sub">Animated components the Planner may use in React builds, within your tier's limits.</span></span>
+          <button class="switch" role="switch" data-k="reactbits" aria-label="React Bits components"></button></div></div>`;
+    ["uiux", "reactbits"].forEach((k) => UI.switch(body.querySelector(`[data-k="${k}"]`), !!d[k + "_on"], async (v) => {
+      const r = await Bridge.call("set_design", k, v);
+      if (r && r.design) data.design = r.design;
+      UI.toast(`${k === "uiux" ? "UI/UX Pro Max" : "React Bits"} ${v ? "on" : "off"} for the next run`);
+    }));
   }
 
   function providers(body) {
@@ -120,6 +138,7 @@
       <div class="t-callout text-2">Local + cloud multi-model coding agent.</div>
       <div class="group about-credits">
         <div class="row-item"><span class="label">Typeface</span><span class="t-callout text-2">Inter · SIL Open Font License</span></div>
+        <div class="row-item"><span class="label">Design intelligence</span><span class="t-callout text-2">UI/UX Pro Max · MIT License</span></div>
         <div class="row-item"><span class="label">Icons</span><span class="t-callout text-2">Lucide · ISC License</span></div>
         <div class="row-item"><span class="label">Rendering</span><span class="t-callout text-2">pywebview · Microsoft Edge WebView2</span></div></div></div>`;
   }

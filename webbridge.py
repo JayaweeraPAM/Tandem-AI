@@ -442,7 +442,28 @@ class Api:
                 presets.append({"name": name, "thumb": ""})
         return {"providers": provs, "wallpaper": S.wallpaper(), "presets": presets,
                 "ui": {k: v for k, v in S.data.get("ui", {}).items() if isinstance(v, (bool, int, float, str))},
-                "keep_alive": S.keep_alive, "workspace": self.ui.current_workspace_path}
+                "keep_alive": S.keep_alive, "workspace": self.ui.current_workspace_path,
+                "design": self._design_info()}
+
+    def _design_info(self) -> dict:
+        import design_intel
+        S = _settings.get()
+        info = {"uiux_on": bool(S.design.get("use_skill", True)), "uiux_installed": design_intel.is_installed(),
+                "reactbits_on": bool(S.design.get("use_reactbits", True)), "uiux_version": ""}
+        try:
+            from config import UIUX_SKILL_DIR
+            info["uiux_version"] = (Path(UIUX_SKILL_DIR) / "BUNDLED.txt").read_text(encoding="utf-8").split("\n")[0]
+        except OSError:
+            pass
+        return info
+
+    def set_design(self, key: str, value) -> dict:
+        """Settings > Design switches. uiux = UI/UX Pro Max design intelligence (on by default)."""
+        field = {"uiux": "use_skill", "reactbits": "use_reactbits"}.get(key)
+        if not field:
+            return {"ok": False}
+        _settings.get().set_design(**{field: bool(value)})
+        return {"ok": True, "design": self._design_info()}
 
     def set_provider(self, pid: str, enabled: Optional[bool] = None, base_url: Optional[str] = None) -> dict:
         fields = {}

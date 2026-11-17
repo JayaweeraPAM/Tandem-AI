@@ -469,7 +469,7 @@ class SettingsWindow(ctk.CTkToplevel):
                      text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=640,
                      justify="left").pack(anchor="w", padx=12, pady=(0, 6))
         self.use_skill_var = ctk.BooleanVar(value=bool(D.get("use_skill", True)))
-        ctk.CTkSwitch(tab, text="Use design skill", variable=self.use_skill_var,
+        ctk.CTkSwitch(tab, text="UI/UX Pro Max design intelligence (built in)", variable=self.use_skill_var,
                       command=lambda: self.S.set_design(use_skill=bool(self.use_skill_var.get()))
                       ).pack(anchor="w", padx=12, pady=4)
         ctk.CTkLabel(tab, text="Override file (optional; a .md file or a skill folder)",
