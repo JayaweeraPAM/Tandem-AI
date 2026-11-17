@@ -74,6 +74,8 @@ ROLE_STYLE = {
 }
 
 # ── Geometry ──────────────────────────────────────────────────────────────
+R_PANEL = 12     # floating glass panels
+GUTTER  = 8      # 8px grid: the gap between panels, where the wallpaper shows
 R_CARD  = 16
 R_INSET = 12
 R_PILL  = 11

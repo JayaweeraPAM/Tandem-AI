@@ -78,6 +78,9 @@ def default_settings() -> dict:
         "images": {"pexels": {"enabled": True}, "unsplash": {"enabled": True}, "pixabay": {"enabled": True},
                    "critique_rounds": 2},
         "design": {"use_skill": True, "use_reactbits": True, "skill_path": "",
+                   # wallpaper + glass (wallpaper.py): the image PATH only; never pixels or keys
+                   "wallpaper": {"path": "", "preset": "", "blur": 18, "dim": 0.55, "panel_alpha": 0.62,
+                                 "panel_blur": 16, "reduce_effects": False, "rev": 0},
                    "disabled_components": [], "max_heavy": 2},
         "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
         "replan_every_n": 0,          # Planner review after N clean steps; 0 = only on failure / milestones / final
@@ -246,6 +249,19 @@ class Settings:
     @property
     def design(self) -> dict:
         return self.data["design"]
+
+    def wallpaper(self) -> dict:
+        import wallpaper
+        return wallpaper.normalize(self.design.get("wallpaper"))
+
+    def set_wallpaper(self, **fields) -> dict:
+        import wallpaper
+        with self._lock:
+            cur = wallpaper.normalize(self.design.get("wallpaper"))
+            cur.update(fields)
+            self.data["design"]["wallpaper"] = wallpaper.normalize(cur)
+            self.save()
+            return dict(self.data["design"]["wallpaper"])
 
     def set_design(self, **fields) -> None:
         with self._lock:

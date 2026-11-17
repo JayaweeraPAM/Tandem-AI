@@ -184,8 +184,40 @@ class AgentGUI(AppShell, ctk.CTk):
         self.center_tabs.set("AI Agent Mode")      # default page on launch
         self._build_footer()
         self._install_shell()
+        self._init_wallpaper()
 
     # (the header row is now the custom title bar: titlebar.py / app_shell.py)
+
+    def _init_wallpaper(self):
+        """Wallpaper behind the UI + glass-tinted panels (wallpaper.py). Applied now and on every settings change."""
+        import wallpaper
+        self.backdrop = wallpaper.Backdrop(self, lambda: _settings.get().wallpaper())
+        bd = self.backdrop
+        bd.add_panel(self.sb_outer, T.BG_SIDE, "sidebar")
+        bd.add_panel(self.sidebar, T.BG_SIDE, "sidebar-scroll", like=self.sb_outer)
+        bd.add_panel(self.center_tabs, T.BG_APP, "workspace")
+        for name in ("ai_frame", "mm_frame", "diff_frame"):
+            w = getattr(self, name, None)
+            if w is not None:
+                bd.add_panel(w, T.BG_APP, name, like=self.center_tabs)
+        if getattr(self, "ai_feed", None) is not None:
+            bd.add_panel(self.ai_feed, T.BG_APP, "timeline", like=self.center_tabs)
+        bd.add_panel(self.right_panel, T.BG_SIDE, "right")
+        for name in ("files_pane", "plan_pane"):
+            w = getattr(self, name, None)
+            if w is not None:
+                bd.add_panel(w, T.BG_SIDE, name, like=self.right_panel)
+        self.after(200, self.apply_wallpaper)
+
+    def apply_wallpaper(self):
+        """Re-render the backdrop and recolour the panels; called by Settings > Design on every change."""
+        try:
+            self.backdrop.apply()
+            if hasattr(self, "composer"):
+                self.composer.set_reduced(bool(_settings.get().wallpaper()["reduce_effects"]))
+                self.after(100, self.composer.layout)        # re-bake the glass over the new backdrop
+        except Exception as e:                       # never let a cosmetic feature break the app
+            self.log_terminal(f"Wallpaper: {type(e).__name__}: {e}", tag="error")
 
     def agents_online(self):
         """Agents whose provider is enabled and passed its last connection check."""
@@ -221,8 +253,9 @@ class AgentGUI(AppShell, ctk.CTk):
     # ── Sidebar ───────────────────────────────────────────────────────────
     def _build_sidebar(self):
         # Outer fixed-width container
-        sb_outer = ctk.CTkFrame(self, width=SIDEBAR_W, corner_radius=0, fg_color=T.BG_SIDE)
-        sb_outer.grid(row=1, column=0, sticky="nsew")
+        sb_outer = ctk.CTkFrame(self, width=SIDEBAR_W, corner_radius=T.R_PANEL, fg_color=T.BG_SIDE,
+                                border_width=1, border_color=T.BORDER)
+        sb_outer.grid(row=1, column=0, sticky="nsew", padx=(T.GUTTER, T.GUTTER // 2), pady=(T.GUTTER, T.GUTTER // 2))
         sb_outer.grid_propagate(False)
         self.sb_outer = sb_outer
         sb_outer.grid_rowconfigure(0, weight=1)
@@ -431,7 +464,7 @@ class AgentGUI(AppShell, ctk.CTk):
                 family=T.ui_family(), size=12, weight="bold"))
         except Exception:
             pass
-        center.grid(row=1, column=1, sticky="nsew", padx=(8, 12), pady=(8, 4))
+        center.grid(row=1, column=1, sticky="nsew", padx=(T.GUTTER // 2, T.GUTTER // 2), pady=(T.GUTTER, T.GUTTER // 2))
         center.add("AI Agent Mode")      # default page
         center.add("Diff View")
         center.add("Model Monitor")
@@ -481,7 +514,7 @@ class AgentGUI(AppShell, ctk.CTk):
 
         # ── Model Monitor Tab ────────────────────────────────────────────
         # What each model receives and produces, live. Fed by monitor.bus.
-        mm_frame = center.tab("Model Monitor")
+        mm_frame = self.mm_frame = center.tab("Model Monitor")
         mm_frame.configure(fg_color=T.BG_APP)
         mm_frame.grid_rowconfigure(0, weight=1)
         mm_frame.grid_columnconfigure(0, weight=1)
@@ -495,7 +528,7 @@ class AgentGUI(AppShell, ctk.CTk):
         # ── AI Agent Mode Tab ────────────────────────────────────────────
         # Centre: chat feed with the composer docked under it. Right (340 px): the plan on
         # top, run settings below. Each pane scrolls on its own; the page itself never does.
-        ai_frame = center.tab("AI Agent Mode")
+        ai_frame = self.ai_frame = center.tab("AI Agent Mode")
         ai_frame.configure(fg_color=T.BG_APP)
         ai_frame.grid_rowconfigure(0, weight=1)
         ai_frame.grid_columnconfigure(0, weight=1)
@@ -564,7 +597,7 @@ class AgentGUI(AppShell, ctk.CTk):
 
         # ── Diff View Tab ────────────────────────────────────────────────
         # Live diff of every file the agent writes, with Accept / Reject.
-        diff_frame = center.tab("Diff View")
+        diff_frame = self.diff_frame = center.tab("Diff View")
         diff_frame.configure(fg_color=T.BG_APP)
         diff_frame.grid_rowconfigure(0, weight=1)
         diff_frame.grid_columnconfigure(0, weight=1)
@@ -727,8 +760,9 @@ class AgentGUI(AppShell, ctk.CTk):
 
     # ── right sidebar: files on top, execution plan below, draggable splitter ──────────────
     def _build_right_sidebar(self):
-        rs = ctk.CTkFrame(self, width=RIGHT_PANEL_W, fg_color=T.BG_SIDE, corner_radius=0)
-        rs.grid(row=1, column=2, sticky="nsew")
+        rs = ctk.CTkFrame(self, width=RIGHT_PANEL_W, fg_color=T.BG_SIDE, corner_radius=T.R_PANEL,
+                          border_width=1, border_color=T.BORDER)
+        rs.grid(row=1, column=2, sticky="nsew", padx=(T.GUTTER // 2, T.GUTTER), pady=(T.GUTTER, T.GUTTER // 2))
         rs.grid_propagate(False)
         rs.grid_columnconfigure(0, weight=1)
         rs.grid_rowconfigure(0, weight=1)
@@ -738,8 +772,8 @@ class AgentGUI(AppShell, ctk.CTk):
                             opaqueresize=True)
         pw.grid(row=0, column=0, sticky="nsew", padx=(1, 0))
         self.right_split = pw
-        files_pane = ctk.CTkFrame(pw, fg_color=T.BG_SIDE, corner_radius=0)
-        plan_pane = ctk.CTkFrame(pw, fg_color=T.BG_SIDE, corner_radius=0)
+        files_pane = self.files_pane = ctk.CTkFrame(pw, fg_color=T.BG_SIDE, corner_radius=0)
+        plan_pane = self.plan_pane = ctk.CTkFrame(pw, fg_color=T.BG_SIDE, corner_radius=0)
         pw.add(files_pane, minsize=150, stretch="always")
         pw.add(plan_pane, minsize=240, stretch="always")
 

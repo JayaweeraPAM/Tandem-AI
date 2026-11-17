@@ -146,11 +146,16 @@ class GlassComposer:
         w, h = self.band.winfo_width(), self.band.winfo_height()
         if w < 50 or h < 20 or not hasattr(self, "pill"):
             return
-        if cap is None or cap.size != (w, h):
+        bd = getattr(self.app, "backdrop", None)
+        wall = bd.region(self.band, T.BG_APP) if bd is not None and not getattr(self, "reduced", False) else None
+        if wall is not None and wall.size == (w, h):
+            base = wall                                          # glass over the wallpaper: deterministic, no grab
+        elif cap is None or cap.size != (w, h):
             base = Image.new("RGB", (w, h), self.bg)             # fallback: flat surface, still legible
         else:
             base = cap
-        img = bake(base, self.pill, FADE_H, self.bg)
+        fade = base.resize((1, 1), Image.BOX).getpixel((0, 0)) if wall is not None else self.bg
+        img = bake(base, self.pill, FADE_H, fade)
         # tone of the input area so the raw Text/Label widgets blend in with the glass
         cx, cy = self.pill[0] + self.pill[2] // 2, self.pill[1] + self.pill[3] // 2
         r, g, b = img.getpixel((min(cx, w - 1), min(cy, h - 1)))
@@ -160,10 +165,17 @@ class GlassComposer:
         self._img = ImageTk.PhotoImage(img)
         self.band.configure(image=self._img)
         self.band.lift()
-        for wdg in (self.text, self.hint, self.button):
+        kids = [self.text, self.hint, self.button] + ([self.chip] if self.chip.cget("text") else [])
+        for wdg in kids:                  # lower then lift: forces Windows to repaint the child over the new image
+            wdg.lower()
+        for wdg in kids:
             wdg.lift()
-        if self.chip.cget("text"):
-            self.chip.lift()
+        self.band.update_idletasks()
+        info = self.band.place_info()      # a re-map is what makes Windows repaint the children over the new image
+        self.band.place_forget()
+        self.band.update_idletasks()
+        self.band.place(x=info["x"], y=info["y"], width=info["width"], height=info["height"])
+        self.band.update_idletasks()
 
     # ── capture (the blur source) ───────────────────────────────────────────────────────
     def _foreground(self) -> bool:
@@ -176,8 +188,17 @@ class GlassComposer:
         except Exception:
             return True
 
+    def set_reduced(self, on: bool):
+        """Reduce effects: no screenshots, no blur re-baking: a flat solid surface (cheap on low-VRAM machines)."""
+        if on != getattr(self, "reduced", False):
+            self.reduced = on
+            self._capture = None
+            self.layout(rebake=False)
+
     def capture(self):
         """Hide the band for an instant, grab what is behind it, show it again, re-bake."""
+        if getattr(self, "reduced", False):
+            return
         if self._capturing or not self.band.winfo_ismapped() or not self._foreground():
             return
         self._capturing = True
