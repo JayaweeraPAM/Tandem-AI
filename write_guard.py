@@ -82,6 +82,9 @@ def truncation_problem(path: str, body: str) -> str:
     return ""
 
 
+EDIT_MARKER_RX = re.compile(r"^\s*(<<<\s*(?:EDIT|SEARCH)(?![A-Za-z])|<{5,7}\s*SEARCH|>{5,7}\s*REPLACE|<<<END>>>)", re.M)
+
+
 def check_write(path: str, body: str, before: Optional[str], verified: bool) -> str:
     """Returns '' when the write may proceed, else the refusal text for the model."""
     if not isinstance(body, str) or len(body.strip()) < MIN_CHARS:
@@ -92,6 +95,9 @@ def check_write(path: str, body: str, before: Optional[str], verified: bool) -> 
     if re.search(r"data:[\w/+.-]+;base64,[A-Za-z0-9+/=]{120,}", body) or re.search(r"[A-Za-z0-9+/=]{400,}", body):
         return ("The file contains a base64 / data: blob. Never embed base64 or data URIs: for an image placeholder use "
                 "a CSS gradient on a div, or a short inline <svg> (under 300 characters). The file on disk was NOT changed.")
+    if EDIT_MARKER_RX.search(body):
+        return ("The reply contains edit markers (<<<EDIT / <<<SEARCH / ===== / >>>>>>> REPLACE) instead of file "
+                "content. Write the actual file contents only. The file on disk was NOT changed.")
     m = PLACEHOLDER_RX.search(body)
     if m:
         return (f"The file contains a placeholder ({m.group(0).strip()!r}). Write the COMPLETE file with all "

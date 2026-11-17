@@ -239,7 +239,10 @@ def _write_file(data, ui_delegate, workspace) -> str:
         before = target.read_text(encoding="utf-8") if target.is_file() else None
     except (OSError, UnicodeDecodeError):
         before = None
-    problem = write_guard.check_write(rel, body, before, rel in verified_set)
+    # an edit APPLIED BY THE ENGINE (SEARCH/REPLACE on the current file) may remove code: the shrink guard is for
+    # models replacing a whole file with a stub, not for exact edits
+    engine_edit = bool(getattr(ui_delegate, "_engine_edit", False))
+    problem = write_guard.check_write(rel, body, before, rel in verified_set and not engine_edit)
     if problem:
         msg = "Refused to run write_file: " + problem
         if before is not None:

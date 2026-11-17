@@ -1484,8 +1484,12 @@ def _make_fixer(ui, step, files, st, check):
     import fixer
     ws = ui.current_workspace_path
 
-    def write(rel, text):
-        return _write_through_tools(ui, rel, text, False).startswith("Written ->")
+    def write(rel, text, engine_edit=False):
+        ui._engine_edit = engine_edit
+        try:
+            return _write_through_tools(ui, rel, text, False).startswith("Written ->")
+        finally:
+            ui._engine_edit = False
 
     def coder(msgs, max_tokens):
         st.tool_calls += 1

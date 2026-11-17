@@ -74,7 +74,7 @@ class Rig:
         css = (self.ws / "style.css").read_text(encoding="utf-8")
         return [] if ".menu-grid" in css else ["style.css: classes used in index.html but not defined: menu-grid"]
 
-    def write(self, rel, text):
+    def write(self, rel, text, engine_edit=False):
         (self.ws / rel).write_text(text, encoding="utf-8")
         return True
 
@@ -163,3 +163,10 @@ if verifier.dom_eval(ws, "index.html", "() => 1") == 1:
 else:
     print("browser replay checks SKIPPED: Playwright is not available")
 print("fix efficiency tests passed")
+
+# the real run: gpt-oss answered a file step with edit blocks; that text must never become the file
+import write_guard  # noqa: E402
+assert "edit markers" in write_guard.check_write(
+    "script.js", "<<<EDIT script.js>>>\n<<<SEARCH\nx\n===\ny\n>>>\nconst a = 1; const b = 2; console.log(a + b);\n", None, False)
+assert write_guard.check_write("script.js", "const a = '<<<';\nconst b = 2;\nconsole.log(a, b, a + b);\n", None, False) == ""
+print("edit-marker guard passed")

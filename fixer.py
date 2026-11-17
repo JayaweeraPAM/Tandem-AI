@@ -177,10 +177,11 @@ class Fixer:
             self.log(f"{who}: no change to {rel} (identical) - rejected, not saved")
             return False
         before_err = self._errors(rel)
-        if not self.write(rel, new):
+        exact_edit = who != "Coder rewrite"            # engine-applied edits may remove code; rewrites may not
+        if not self.write(rel, new, exact_edit):
             return False
         if self._errors(rel) > before_err:
-            self.write(rel, cur)
+            self.write(rel, cur, True)
             self._bump("edits_reverted")
             self.log(f"{who}: the edit to {rel} added lint errors - reverted")
             return False
