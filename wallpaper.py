@@ -13,9 +13,7 @@ survives the original moving) and downscaled to <= 1920 px wide. Only the PATH i
 from __future__ import annotations
 
 import math
-import os
 import shutil
-import time
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -199,7 +197,7 @@ class Backdrop:
         bd.apply()                                          # after any setting changed
     """
 
-    def __init__(self, root, get_cfg: Callable[[], dict], panel_widget_of=None):
+    def __init__(self, root, get_cfg: Callable[[], dict]):
         import tkinter as tk
         from PIL import ImageTk
         self._ImageTk = ImageTk
