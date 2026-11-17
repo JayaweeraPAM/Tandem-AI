@@ -214,8 +214,13 @@ def check_step(workspace, step, goal: str = "", plan=None) -> Tuple[bool, List[s
         fails += [m if m.startswith(rel + ":") else f"{rel}: {m}" for m in mine]
     # cross-file consistency lint (code, no model): only findings that must be fixed in this step's files
     if not fails:
-        for f in lint.lint_project(ws, only_files=files):
-            if f.sev == "error" and not (f.code in COVERAGE_CODES and f.file in later):
+        for f in lint.lint_project(ws):
+            if f.sev != "error" or (f.code in COVERAGE_CODES and f.file in later):
+                continue
+            # a finding CAUSED by this step's file but FIXED in another one (e.g. script.js toggles a class the
+            # stylesheet lacks) is part of this step - unless a later step writes that other file anyway
+            caused_here = any(f"{sf}:" in f.msg for sf in files)
+            if f.file in files or (caused_here and f.file not in later):
                 fails.append(f.text())
     return (not fails), fails, files
 

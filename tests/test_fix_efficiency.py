@@ -188,3 +188,25 @@ try:
 except ProviderError as e:
     assert e.kind == "connection" and e.retryable, e
 print("cut stream becomes a retryable provider error")
+
+# third real run: script.js toggles '.visible', style.css has no rule. The fix belongs in style.css.
+from plan import Plan as _Plan  # noqa: E402
+w = ws_with(".primary-nav{display:flex}\n.hamburger{display:none}\n",
+            "const b = document.querySelector('.menu-toggle');\nconst nav = document.getElementById('nav-menu');\n"
+            "b.addEventListener('click', () => {\n  nav.classList.toggle('visible');\n});\n")
+pl = _Plan.from_data({"complexity": "low", "reasoning": "r", "steps": [
+    {"id": "s6", "title": "style", "instruction": "styles", "files": ["style.css"]},
+    {"id": "s7", "title": "Write script.js", "instruction": "menu toggle", "files": ["script.js"]}]})
+pl.steps[0].status = "done"
+ok7, f7, _ = step_check.check_step(w, pl.steps[1], "landing", plan=pl)
+assert not ok7 and any(x.startswith("style.css:") and "script.js:4 toggles class 'visible'" in x for x in f7), f7
+assert fixer.group_by_file(f7, ["script.js", "style.css", "index.html"]).keys() == {"style.css"}, "routed to the stylesheet"
+reply = ("<<<EDIT style.css>>>\n<<<SEARCH\n\n===\n#nav-menu.visible { display: block; }\n>>>")
+logs, eff = [], {}
+fx = fixer.Fixer(w, ["script.js", "style.css", "index.html"],
+                 lambda: step_check.check_step(w, pl.steps[1], "landing", plan=pl)[1],
+                 lambda rel, text, e=False: (w / rel).write_text(text, encoding="utf-8") or True,
+                 lambda msgs, mt: {"response": reply}, None, logs.append, eff)
+ok, left = fx.run(f7)
+assert ok and "#nav-menu.visible" in (w / "style.css").read_text(encoding="utf-8"), (left, logs)
+print("cross-file fix routed to style.css")

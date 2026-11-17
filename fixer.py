@@ -111,6 +111,16 @@ def parse_edits(reply: str, rel: str) -> List[Tuple[str, str]]:
     return edits
 
 
+def parse_edits_all(reply: str) -> Dict[str, List[Tuple[str, str]]]:
+    """Edit blocks grouped by the file they name."""
+    out: Dict[str, List[Tuple[str, str]]] = {}
+    for f, body in EDIT_RX.findall(reply or ""):
+        name = f.strip().strip("`'\"")
+        for s_, r_ in BLOCK_RX.findall(body) + GIT_RX.findall(body):
+            out.setdefault(name, []).append((LINE_NO.sub("", s_), LINE_NO.sub("", r_)))
+    return out
+
+
 def apply_edits(text: str, edits: List[Tuple[str, str]]) -> Tuple[str, int]:
     applied = 0
     for search, repl in edits:
@@ -201,6 +211,13 @@ class Fixer:
             return False
         reply = data.get("response") or ""
         edits = parse_edits(reply, rel)
+        if not edits:                                  # the edit names ANOTHER file (the right place for the fix)
+            for other, oe in parse_edits_all(reply).items():
+                target = next((f for f in self.files if f == other or Path(f).name == other), None)
+                if target and target != rel and oe:
+                    new, n = apply_edits(self._read(target), oe)
+                    self.log(f"Coder edit (for {target}, where this fix belongs): {n}/{len(oe)} block(s) applied")
+                    return n > 0 and self._apply(target, new, "Coder edit")
         if edits:
             new, n = apply_edits(text, edits)
             self.log(f"Coder edit for {rel}: {n}/{len(edits)} block(s) applied")

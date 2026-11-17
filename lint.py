@@ -578,10 +578,16 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                             continue
                         seen.add(cls)
                         nots = sorted(set(re.findall(r":not\(\.([\w-]+)\)", all_css)))
-                        hint = (f"CSS uses :not(.{nots[0]}) for this state: toggle '{nots[0]}' in JS, or add a .{cls} rule"
-                                if nots else f"add a .{cls} {{ ... }} rule in {sorted(css_text)[0]}")
-                        out.append(Finding(name, i, f"toggles class '{cls}' but no CSS rule uses .{cls}", hint,
-                                           code="js-class-unused"))
+                        if nots:                     # the CSS already has a state convention: the JS is wrong
+                            out.append(Finding(name, i, f"toggles class '{cls}' but no CSS rule uses .{cls}",
+                                               f"CSS uses :not(.{nots[0]}) for this state: toggle '{nots[0]}' in JS",
+                                               code="js-class-unused"))
+                        else:                        # the fix is a missing CSS rule: route it to the stylesheet
+                            css_name = sorted(css_text)[0]
+                            out.append(Finding(css_name, css_text[css_name].count("\n") + 1,
+                                               f"{name}:{i} toggles class '{cls}' but {css_name} has no .{cls} rule",
+                                               f"append a rule that styles the open/active state, e.g. "
+                                               f"`<the element>.{cls} {{ display: block }}`", code="js-class-unused"))
 
     # visual consistency from the CSS alone
     if css_text:

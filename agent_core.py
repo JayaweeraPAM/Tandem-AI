@@ -1486,10 +1486,16 @@ def _make_fixer(ui, step, files, st, check):
 
     def write(rel, text, engine_edit=False):
         ui._engine_edit = engine_edit
+        if not isinstance(getattr(ui, "unlocked_files", None), set):
+            ui.unlocked_files = set()
+        was_unlocked = rel in ui.unlocked_files
+        ui.unlocked_files.add(rel)                 # the engine routed this fix here: allow it for this write only
         try:
             return _write_through_tools(ui, rel, text, False).startswith("Written ->")
         finally:
             ui._engine_edit = False
+            if not was_unlocked:
+                ui.unlocked_files.discard(rel)
 
     def coder(msgs, max_tokens):
         st.tool_calls += 1
@@ -1525,7 +1531,10 @@ def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
     okc, fails, files = step_check.check_step(ws, step, goal, plan=plan_)
     if not okc:
         ui.log_terminal(step_check.format_failures(fails), tag="error")
-        fx = _make_fixer(ui, step, files, st, lambda: step_check.check_step(ws, step, goal, plan=plan_)[1])
+        code_files = sorted(p.name for p in Path(ws).iterdir()
+                            if p.is_file() and p.suffix.lower() in (".html", ".htm", ".css", ".js", ".mjs"))
+        fix_files = list(dict.fromkeys(list(files) + code_files))     # a fix may belong in another file
+        fx = _make_fixer(ui, step, fix_files, st, lambda: step_check.check_step(ws, step, goal, plan=plan_)[1])
         okc, fails = fx.run(fails)
         files = step_check.check_step(ws, step, goal, plan=plan_)[2] if okc else files
     if okc:
