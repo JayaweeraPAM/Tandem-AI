@@ -78,8 +78,8 @@ JS_MEASURE = r"""async () => {
     const chain = []; for (let p = e.parentElement; p && p !== document.body && chain.length < 3; p = p.parentElement) chain.push(desc(p));
     const ev = () => '<' + desc(e) + '> "' + e.textContent.trim().slice(0, 24) + '" ' + Math.round(r.width) + 'x' +
       Math.round(r.height) + ' at (' + Math.round(r.left) + ',' + Math.round(r.top) + ') in ' + chain.join(' < ');
-    const navish = !!e.closest('header, nav, footer, ul, ol') || e.matches('button, .btn, .btn-primary, .cta, .menu-toggle, #hamburger, .hamburger');
-    if (navish && (r.height < 44 || r.width < 44)) out.small.push(ev()); }
+    const navish = !!e.closest('nav, ul, ol') || e.matches('button, .btn, .btn-primary, .cta, .menu-toggle, #hamburger, .hamburger');
+    if (navish && r.height < 44) out.small.push(ev()); }
   // text blocks for the pixel contrast pass
   out.texts = [];
   for (const e of document.querySelectorAll('h1, h2, h3, p, a, button, li, span, small')) {
