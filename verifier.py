@@ -31,6 +31,7 @@ class Row:
     detail: str = ""
     file: str = ""                      # the file that most likely owns a failure
     line: int = 0
+    advisory: bool = False              # reported (WARN) but does not block VERIFIED (design lint in Simple tier)
 
 
 @dataclass
@@ -41,20 +42,25 @@ class Report:
 
     @property
     def passed(self) -> bool:
-        return not self.error and bool(self.rows) and all(r.ok for r in self.rows)
+        return not self.error and bool(self.rows) and all(r.ok or r.advisory for r in self.rows)
 
     def table(self) -> str:
         if self.error:
             return "VERIFICATION COULD NOT RUN: " + self.error
         out = [f"{'':2}{'px':>5}  {'check':<44} detail"]
         for r in self.rows:
-            out.append(f"{'PASS' if r.ok else 'FAIL':<4}{r.viewport:>5}  {r.check:<44} {r.detail[:110]}")
-        bad = sum(1 for r in self.rows if not r.ok)
-        out.append(f"\n{'VERIFIED: all %d checks passed' % len(self.rows) if self.passed else 'NOT VERIFIED: %d of %d checks failed' % (bad, len(self.rows))}")
+            out.append(f"{'PASS' if r.ok else ('WARN' if r.advisory else 'FAIL'):<4}{r.viewport:>5}  {r.check:<44} {r.detail[:110]}")
+        bad = len(self.failures())
+        warn = sum(1 for r in self.rows if not r.ok and r.advisory)
+        out.append(f"\n{'VERIFIED: all %d blocking checks passed' % (len(self.rows) - warn) if self.passed else 'NOT VERIFIED: %d of %d checks failed' % (bad, len(self.rows))}"
+                   + (f" ({warn} design warning(s))" if warn else ""))
         return "\n".join(out)
 
     def failures(self) -> List[Row]:
-        return [r for r in self.rows if not r.ok]
+        return [r for r in self.rows if not r.ok and not r.advisory]
+
+    def warnings(self) -> List[Row]:
+        return [r for r in self.rows if not r.ok and r.advisory]
 
 
 def _free_port() -> int:
@@ -75,7 +81,35 @@ def _serve(ws: Path):
     return srv, port
 
 
-JS_VISIBLE = """(sel) => { const e = document.querySelector(sel); if (!e) return {found:false};
+def screenshots(ws, widths=(375, 1440), max_height: int = 6000) -> List[bytes]:
+    """Full-page PNG screenshots (for the Vision critique). [] when Playwright is missing or the page fails."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return []
+    srv, port = _serve(Path(ws))
+    out: List[bytes] = []
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(headless=True)
+            try:
+                for w in widths:
+                    page = b.new_page(viewport={"width": w, "height": 900})
+                    page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load", timeout=20000)
+                    page.wait_for_timeout(400)
+                    h = min(max_height, page.evaluate("document.documentElement.scrollHeight"))
+                    out.append(page.screenshot(clip={"x": 0, "y": 0, "width": w, "height": h}, full_page=True))
+                    page.close()
+            finally:
+                b.close()
+    except Exception:
+        return []
+    finally:
+        srv.shutdown()
+    return out
+
+
+JS_VISIBLE ="""(sel) => { const e = document.querySelector(sel); if (!e) return {found:false};
   const r = e.getBoundingClientRect(), cs = getComputedStyle(e);
   return {found:true, visible: r.width>0 && r.height>0 && cs.display!=='none' && cs.visibility!=='hidden' && cs.opacity!=='0',
           left:r.left, right:r.right, top:r.top, bottom:r.bottom, vw: innerWidth, vh: innerHeight}; }"""
@@ -118,7 +152,9 @@ def _parse_stack(stack: str, port: int):
     return "", 0, 0
 
 
-def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] = lambda s: None) -> Report:
+def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] = lambda s: None,
+           design: bool = False, image_needs=None, tier: str = "") -> Report:
+    """design=True adds the design lint (design_lint.py) at every viewport; blocking unless tier == 'simple'."""
     ws = Path(ws)
     rep = Report()
     if not (ws / "index.html").is_file():
@@ -191,6 +227,13 @@ def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] =
                                 detail = diag[:160]
                     rep.rows.append(Row(w, "no console errors / failed requests", ok_err, detail,
                                         file=(findings[-1].file if findings else "script.js")))
+                    if design:
+                        try:
+                            import design_lint
+                            rep.rows += design_lint.check(page, w, image_needs, tier or "normal")
+                        except Exception as e:          # a lint bug must never hide the functional results
+                            rep.rows.append(Row(w, "design lint ran", False, f"{type(e).__name__}: {str(e)[:120]}",
+                                                "style.css", advisory=True))
                     if w in (375, 1440):
                         bad = page.evaluate(JS_CONTRAST)
                         rep.rows.append(Row(w, "text contrast >= 4.5:1 (computed)", not bad, ", ".join(bad), "style.css"))

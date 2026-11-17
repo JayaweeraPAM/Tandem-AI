@@ -194,6 +194,8 @@ assert ".close-btn" in fix_prompt and "CURRENT script.js" in fix_prompt and "con
 assert "read_file" not in fix_prompt
 
 # ── 6. engine verification gate: lint -> route to the owner of script.js -> real 4-viewport table ──────────────────────
+# (this section tests the FUNCTIONAL gate; the design lint is advisory in Simple and is covered by test_design_lint.py)
+settings.get().data["ui"]["tier"] = "simple"
 ui = UI({"script.js": BAD_JS})
 ws = Path(ui.current_workspace_path)
 (ws / "style.css").write_text(CSS, encoding="utf-8")

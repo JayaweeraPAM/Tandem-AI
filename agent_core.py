@@ -1140,11 +1140,45 @@ def _route_fixes(ui, goal, plan, step, findings, st) -> bool:
     return True
 
 
+def _critique(ui, ws) -> list:
+    """Screenshot critique (Vision model): full-page 375 + 1440 with the brief and playbook, scored on the rubric.
+    Returns lint Findings for style.css (empty when skipped or nothing to fix)."""
+    import vision
+    if not vision.configured():
+        if not getattr(ui, "_critique_skip_logged", False):
+            ui.log_terminal("Design critique " + vision.SKIPPED + "; the code design lint ran instead.", tag="info")
+            ui._critique_skip_logged = True
+        return []
+    shots = verifier.screenshots(ws, (375, 1440))
+    if not shots:
+        ui.log_terminal("Design critique skipped: screenshots could not be taken", tag="error")
+        return []
+    b = getattr(ui, "design_brief", None) or {}
+    res, err = vision.critique(shots, json.dumps({k: b.get(k) for k in ("fonts", "palette", "hero", "cta", "card")}),
+                               design_skill.skill_text())
+    if err:
+        ui.log_terminal("Design critique: " + err, tag="error")
+        return []
+    scores = res.get("scores") or {}
+    ui.log_terminal("Design critique scores: " + ", ".join(f"{k} {v}" for k, v in scores.items()), tag="tool")
+    out = []
+    for f in res.get("fixes") or []:
+        msg = f"design critique: {f['selector']} {{ {f['property']}: {f.get('value', '')} }}  ({f.get('why', '')[:100]})"
+        out.append(lint.Finding("style.css", 1, msg, code="critique"))
+    if out:
+        ui.log_terminal(f"Design critique: {len(out)} fix(es) sent to style.css", tag="tool")
+    return out
+
+
 def _run_verify_step(ui, goal, goal_type, plan, step, st) -> dict:
     """Engine gate: lint, then the 4-viewport browser table. Failures are routed to the files' owners."""
     ws = ui.current_workspace_path
     last = ""
-    for rnd in range(MAX_VERIFY_FIX_ROUNDS + 1):
+    visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual")) or _is_visual(goal_type, goal)
+    tier = _settings.get().tier
+    critique_rounds = int(((_settings.get().data.get("images") or {}).get("critique_rounds", 2)) or 0)
+    critiqued = 0
+    for rnd in range(MAX_VERIFY_FIX_ROUNDS + critique_rounds + 1):
         if ui._stop_requested:
             raise RunStopped("stopped by user")
         findings = [f for f in lint.lint_project(ws, final=True) if f.sev == "error"]
@@ -1152,15 +1186,23 @@ def _run_verify_step(ui, goal, goal_type, plan, step, st) -> dict:
             last = lint.format_findings(findings)
             ui.log_terminal(last, tag="error")
         else:
-            ui.log_terminal("Engine verification at 375 / 768 / 1024 / 1440 px ...")
-            rep = verifier.verify(ws, goal, log=ui.log_terminal)
+            ui.log_terminal("Engine verification at 375 / 768 / 1024 / 1440 px"
+                            + (" + design lint" if visual else "") + " ...")
+            rep = verifier.verify(ws, goal, log=ui.log_terminal, design=visual,
+                                  image_needs=getattr(ui, "image_needs", None), tier=tier)
             ui.log_terminal(rep.table(), tag="info" if rep.passed else "error")
             if rep.error:
                 return {"ok": False, "reason": rep.error, "tail": [], "written": [], "milestone": "", "no_retry": True}
             if rep.passed:
+                crit = _critique(ui, ws) if (visual and critiqued < critique_rounds) else []
+                if crit:
+                    critiqued += 1
+                    if _route_fixes(ui, goal, plan, step, crit, st):
+                        continue                     # re-verify after the critique fixes
                 state = _verify_state(ui)
                 state["ok"], state["errors"] = True, []
-                ui.log_terminal("✔ VERIFIED: the full table passed")
+                ui.log_terminal("✔ VERIFIED: the full table passed"
+                                + (f" ({len(rep.warnings())} design warning(s), Simple tier)" if rep.warnings() else ""))
                 return {"ok": True, "message": "engine verification passed (all viewports)", "tail": [],
                         "written": [], "milestone": "browser check passed"}
             findings = list(rep.findings)
