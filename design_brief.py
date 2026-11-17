@@ -171,6 +171,10 @@ def coder_block(brief: dict, image_result: dict, rel: str) -> str:
 
 
 ROOT_RX = re.compile(r":root\s*\{[^{}]*\}\s*", re.S)
+# @charset / @import up to the ';' that ENDS the rule: a Google Fonts URL has ';' inside it
+# (css2?family=Work+Sans:wght@400;600;700), so quoted strings and url(...) are taken as a whole
+HEAD_RX = re.compile(r"""@(?:charset|import)\s+(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')[^;{}]*;[ \t]*\n?""",
+                     re.I)
 
 
 def apply_tokens(css: str, brief: dict, image_result: dict = None) -> str:
@@ -178,13 +182,15 @@ def apply_tokens(css: str, brief: dict, image_result: dict = None) -> str:
     (after @charset / @import, which must stay first). Values can never drift between rewrites."""
     body = ROOT_RX.sub("", css)
     body = re.sub(r"/\* design tokens: written by the engine[^*]*\*/\s*", "", body)
-    head = []
-    for rx in (r"@charset[^;]+;\s*", r"@import[^;]+;\s*"):
-        for m in re.findall(rx, body):
-            head.append(m.strip())
-            body = body.replace(m, "", 1)
-    return ("\n".join(head) + ("\n" if head else "") + "/* design tokens: written by the engine from the design "
-            "brief - do not edit */\n" + root_css(brief, image_result) + "\n\n" + body.lstrip())
+    head = [m.group(0).strip() for m in HEAD_RX.finditer(body)]
+    head.sort(key=lambda h: not h.lower().startswith("@charset"))          # @charset must come first
+    body = HEAD_RX.sub("", body)
+    out = ("\n".join(head) + ("\n" if head else "") + "/* design tokens: written by the engine from the design "
+           "brief - do not edit */\n" + root_css(brief, image_result) + "\n\n" + body.lstrip())
+    import write_guard                                  # never turn a complete file into a "cut off" one
+    if write_guard.truncation_problem("style.css", out) and not write_guard.truncation_problem("style.css", css):
+        return css
+    return out
 
 
 def token_names(brief: dict, image_result: dict = None) -> str:

@@ -88,7 +88,9 @@ def fix_css(css: str, supports: Optional[Callable[[List[Tuple[str, str]]], Optio
     if n:
         notes.append(f"removed {n} invisible character(s) (soft/non-breaking hyphens, zero-width)")
     # @import must come first (after @charset) or the browser ignores it
-    imports = re.findall(r"@import[^;]+;", css)
+    # whole rules: a Google Fonts URL has ';' inside it (wght@400;600;700), so quoted / url(...) parts are kept whole
+    imports = [m.group(0) for m in re.finditer(
+        r"""@import\s+(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')[^;{}]*;""", css, re.I)]
     if imports:
         first_rule = re.search(r"[^\s/][^{;]*\{", re.sub(r"/\*.*?\*/", lambda m: " " * len(m.group(0)), css, flags=re.S))
         misplaced = first_rule is not None and any(css.find(i) > first_rule.start() for i in imports)

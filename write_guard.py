@@ -69,7 +69,9 @@ def truncation_problem(path: str, body: str) -> str:
         if re.search(r"<style[^>]*>", low) and "</style>" not in low:
             return "an inline <style> block is never closed"
     elif ext == ".css":
-        if not _balanced(re.sub(r"/\*.*?\*/", "", body, flags=re.S), "{}()"):
+        # CSS has no // comments: blank url(...) contents first, or "url(https://...)" hides its own ")"
+        css = re.sub(r"url\(\s*(?:\"[^\"]*\"|'[^']*'|[^)]*)\s*\)", "url()", re.sub(r"/\*.*?\*/", "", body, flags=re.S))
+        if not _balanced(css, "{}()"):
             return "the CSS has unbalanced braces; the file was cut off"
     elif ext in (".js", ".mjs", ".ts", ".tsx", ".jsx"):
         if not _balanced(body, "{}()[]"):
