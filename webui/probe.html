@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Glass probe</title>
+<link rel="stylesheet" href="css/tokens.css"><link rel="stylesheet" href="css/base.css"><link rel="stylesheet" href="css/components.css">
+<style>
+  .lay { position: relative; z-index: 1; display: flex; gap: var(--gutter); padding: var(--gutter); height: 100%; }
+  .side { width: 280px; border-radius: var(--r-panel); padding: var(--s-6) var(--s-4); }
+  .col { width: 420px; border-radius: var(--r-panel); padding: var(--s-4); display: flex; flex-direction: column; gap: var(--s-3); }
+  .log { flex: 1; border-radius: var(--r-card); padding: var(--s-3); overflow: auto; font: var(--t-mono); color: var(--text-1); }
+  .agent { display: flex; gap: var(--s-2); align-items: center; padding: 6px 0; }
+</style></head>
+<body><div class="backdrop"></div><div class="backdrop-dim"></div>
+<div class="lay">
+  <aside class="side mat-regular">
+    <div class="t-headline" style="margin-bottom:var(--s-3)">Agents</div>
+    <div class="agent"><span class="dot planner"></span><div><div class="t-body-strong" style="font:var(--t-body-strong)">Planner</div><div class="t-callout text-2">Groq · gpt-oss-120b</div></div></div>
+    <div class="agent"><span class="dot coder"></span><div><div style="font:var(--t-body-strong)">Coder</div><div class="t-callout text-2">Ollama · gpt-oss:20b</div></div><span class="badge warn" style="margin-left:auto">!</span></div>
+    <div class="agent"><span class="dot reviewer"></span><div><div style="font:var(--t-body-strong)">Reviewer</div><div class="t-callout text-2">NVIDIA NIM · nemotron</div></div></div>
+  </aside>
+  <section class="col mat-regular">
+    <div><div class="t-title">Coder</div><div class="t-callout text-2">Ollama · gpt-oss:20b · in 1,320 · out 2,065 · 24 tok/s</div></div>
+    <div class="segmented sm" id="seg"><button data-value="p" aria-selected="true">Pretty</button><button data-value="r">Raw</button>
+      <button data-value="a">All</button><button data-value="o">Output</button><button data-value="t">Tools</button><button data-value="e">Errors</button></div>
+    <div class="log mat-ultrathin selectable" id="log"></div>
+  </section>
+</div>
+<script src="js/ui.js"></script>
+<script>
+  UI.segmented(document.getElementById("seg"));
+  document.getElementById("log").innerHTML = Array.from({length: 30}, (_, i) =>
+    `<div><span class="text-3">[15:20:${String(i).padStart(2, "0")}]</span> write_file style.css <span class="text-2">-&gt;</span> verified</div>`).join("");
+</script></body></html>
