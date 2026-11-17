@@ -85,7 +85,13 @@ def check_html(ws: Path, rel: str, spec_text: str) -> List[str]:
         if re.search(rf"\b{words}\b", low) and not d.tags.get(tag):
             fails.append(f"missing <{tag}>")
     if re.search(r"hamburger|nav button|menu button", low) and not d.nav_buttons:
-        fails.append("missing a <button> for the mobile nav (hamburger)")
+        # a static guess never overrides the browser: ask the real DOM whether the menu toggle is a <button>
+        import verifier
+        dom = verifier.dom_eval(ws, rel, "() => { const e = document.querySelector(" + repr(verifier.HAMBURGER_SEL + ", .menu-toggle, .nav-toggle")
+                                + "); return e ? e.tagName : ''; }")
+        if dom is None or dom != "BUTTON":
+            fails.append(f"missing a <button> for the mobile nav (hamburger)"
+                         + (f": the toggle in the page is a <{dom.lower()}>" if dom else ""))
     n = _count_hint(spec_text, "cards?")
     if n:
         found = d.tags.get("article", 0) or sum(1 for c in d.classes if "card" in c)

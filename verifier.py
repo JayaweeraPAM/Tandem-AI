@@ -81,6 +81,29 @@ def _serve(ws: Path):
     return srv, port
 
 
+def dom_eval(ws, page_rel: str, js: str, width: int = 375):
+    """Evaluate `js` in the real page (served like the verifier does). None when Playwright is unavailable or the
+    page fails to load, so callers can fall back to a static check."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return None
+    srv, port = _serve(Path(ws))
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(headless=True)
+            try:
+                page = b.new_page(viewport={"width": width, "height": 800})
+                page.goto(f"http://127.0.0.1:{port}/{page_rel}", wait_until="load", timeout=15000)
+                return page.evaluate(js)
+            finally:
+                b.close()
+    except Exception:
+        return None
+    finally:
+        srv.shutdown()
+
+
 def screenshots(ws, widths=(375, 1440), max_height: int = 6000) -> List[bytes]:
     """Full-page PNG screenshots (for the Vision critique). [] when Playwright is missing or the page fails."""
     try:

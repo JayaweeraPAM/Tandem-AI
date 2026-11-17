@@ -74,8 +74,12 @@ JS_MEASURE = r"""async () => {
   // 10. tap targets
   out.small = [];
   for (const e of document.querySelectorAll('a, button, [role=button], input, select')) { if (!vis(e) || e.closest('p, li p')) continue;
-    const r = e.getBoundingClientRect(); if (r.height < 44 && r.width < 44) out.small.push(desc(e) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
-    else if (r.height < 44 && e.matches('button, .btn, .btn-primary, .cta, #hamburger, .hamburger')) out.small.push(desc(e) + ' height ' + Math.round(r.height)); }
+    const r = e.getBoundingClientRect();
+    const chain = []; for (let p = e.parentElement; p && p !== document.body && chain.length < 3; p = p.parentElement) chain.push(desc(p));
+    const ev = () => '<' + desc(e) + '> "' + e.textContent.trim().slice(0, 24) + '" ' + Math.round(r.width) + 'x' +
+      Math.round(r.height) + ' at (' + Math.round(r.left) + ',' + Math.round(r.top) + ') in ' + chain.join(' < ');
+    const navish = !!e.closest('header, nav, footer, ul, ol') || e.matches('button, .btn, .btn-primary, .cta, .menu-toggle, #hamburger, .hamburger');
+    if (navish && (r.height < 44 || r.width < 44)) out.small.push(ev()); }
   // text blocks for the pixel contrast pass
   out.texts = [];
   for (const e of document.querySelectorAll('h1, h2, h3, p, a, button, li, span, small')) {
@@ -129,7 +133,12 @@ def _pixel_contrast(page, texts) -> List[str]:
         ratio = images.contrast(fg, bg)
         need = 3.0 if t["large"] else 4.5
         if ratio < need:
-            bad.append(f"{t['sel']} {ratio:.1f}:1 (needs {need}:1; text rgb{fg} on rgb{bg})")
+            # the token follows the MEASURED background: dark background -> light text token; light -> dark token.
+            # (on-accent is only for text on accent-filled surfaces, never for text over a dark photo overlay)
+            token = "var(--text)" if images.luminance(bg) < 0.4 else "var(--bg)"
+            bad.append(f"{t['sel']} {ratio:.1f}:1 (needs {need}:1; text rgb{fg} on rgb{bg}) -> "
+                       f"{t['sel'].split('.', 1)[-1] and '.' + t['sel'].split('.', 1)[-1] if '.' in t['sel'] else t['sel']}"
+                       f" {{ color: {token} }}")
     return bad
 
 
@@ -162,7 +171,7 @@ def check(page, w: int, image_needs: Optional[list] = None, tier: str = "normal"
               "color:var(--on-accent); text-decoration:none }")
     bad = _pixel_contrast(page, m.get("texts") or [])
     add("text contrast vs actual pixels (incl. over images)", not bad,
-        "; ".join(bad[:4]) + " -> darken the overlay / use the on-accent token")
+        "; ".join(bad[:4]))
     f = m.get("fonts") or {}
     loaded = {x.lower() for x in f.get("loaded") or []}
     unloaded = list(dict.fromkeys(x for x in (f.get("heading"), f.get("body")) if x and x.lower() not in GENERIC_FONTS
