@@ -18,9 +18,51 @@ VAR_MATH = re.compile(r"var\([^()]*\)\s*[*/]\s*[\d.]+|[\d.]+\s*[*/]\s*var\(")
 CODE_EXT = (".css", ".js", ".mjs", ".html", ".htm", ".json", ".ts", ".tsx", ".jsx", ".py")
 
 
+HYPHENS = re.compile("[‐‑]")          # hyphen / non-breaking hyphen: a real '-', never deleted
+
+
 def sanitize(text: str) -> Tuple[str, int]:
+    text, h = HYPHENS.subn("-", text)           # "self‑discipline" -> "self-discipline", not "selfdiscipline"
     out, n = INVISIBLE.subn("", text)
-    return out, n
+    return out, n + h
+
+
+SCRIPT_SRC = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]""", re.I)
+# an inline <script> holding nothing but comments / whitespace / console.log - a placeholder, not code
+EMPTY_SCRIPT = re.compile(r"""[ \t]*<script\b(?![^>]*\bsrc)[^>]*>(?:\s|//[^\n]*|/\*.*?\*/|console\.log\([^()]*\);?)*"""
+                          r"""</script>[ \t]*\n?""", re.I | re.S)
+NOT_PAGE_JS = ("vite.config.js", "eslint.config.js", "postcss.config.js", "tailwind.config.js", "webpack.config.js")
+
+
+def wire_scripts(ws, html_name: str = "index.html") -> List[str]:
+    """A static site's own .js files must be loaded by its page. Adds the missing <script src> tags (module when the
+    file uses import/export) and drops empty placeholder <script>s. Bundler projects (package.json) are left alone."""
+    ws = Path(ws)
+    page = ws / html_name
+    if not page.is_file() or (ws / "package.json").is_file():
+        return []
+    html = page.read_text(encoding="utf-8", errors="replace")
+    loaded = {Path(s.split("?")[0].split("#")[0]).name for s in SCRIPT_SRC.findall(html)}
+    js = [p for p in sorted(ws.glob("*.js")) if p.name not in NOT_PAGE_JS and not p.name.endswith(".min.js")
+          and p.name not in loaded]
+    notes, new = [], html
+    new, n_empty = EMPTY_SCRIPT.subn("", new)
+    if n_empty:
+        notes.append(f"removed {n_empty} empty placeholder <script> block(s) from {html_name}")
+    if js:
+        tags = ""
+        for p in js:
+            src = p.read_text(encoding="utf-8", errors="replace")
+            module = bool(re.search(r"^\s*(import\s[^(]|export\s)", src, re.M))
+            tags += f'<script src="{p.name}"' + (' type="module"' if module else " defer") + "></script>\n"
+        m = re.search(r"</body\s*>", new, re.I)
+        new = new[:m.start()] + tags + new[m.start():] if m else new.rstrip() + "\n" + tags
+        notes.append(f"{html_name} never loaded {', '.join(p.name for p in js)}: added the <script> tag(s)")
+    if new != html:
+        import write_guard
+        write_guard.backup(ws, page)
+        write_guard.atomic_write(page, new)
+    return notes
 
 
 def sanitize_file_body(path: str, body: str) -> str:
@@ -160,6 +202,17 @@ def fix_file(ws, rel: str, supports=browser_supports) -> List[str]:
     if not p.is_file():
         return []
     text = p.read_text(encoding="utf-8", errors="replace")
+    if rel.lower().endswith((".html", ".htm")) and Path(rel).name == rel:
+        notes = wire_scripts(ws, rel)
+        if notes:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        new, n = sanitize(text)
+        if n:
+            notes.append(f"removed {n} invisible character(s)")
+        if new != text:
+            import write_guard
+            write_guard.atomic_write(p, new)
+        return notes
     if rel.lower().endswith(".css"):
         new, notes = fix_css(text, supports)
     else:

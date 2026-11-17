@@ -654,6 +654,35 @@ def validate_components(plan: Plan, ctx: dict) -> None:
                         f"{b['max_heavy']} are allowed")
 
 
+def _planner_content(ui, goal: str, plan, design: str) -> dict:
+    """The plan came back without "content": one short, single-purpose Planner call writes it (site copy + every
+    item with its full text), so the Coder lays out real content instead of inventing thin filler. {} on failure:
+    the build continues, the Coder then writes the copy itself."""
+    files = list(dict.fromkeys(f for st in plan.steps for f in st.files)) or ["index.html"]
+    ui.log_terminal("Planner: writing the site content (copy and items)...", tag="info")
+    bus.set_step("content", "Content", "planning")
+    try:
+        data = call_role("planner", design_brief.content_prompt(goal, files, design),
+                         notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+    except Exception as e:                      # a content call is an improvement, never a reason to fail the run
+        ui.log_terminal(f"Content call failed ({e}); the Coder writes the copy", tag="info")
+        return {}
+    ui.planner_calls = getattr(ui, "planner_calls", 0) + 1
+    ui._increment_tokens(int(data.get("eval_count") or 0))
+    if "error" in data:
+        ui.log_terminal(f"Content call failed ({str(data['error'])[:120]}); the Coder writes the copy", tag="info")
+        return {}
+    try:
+        got = extract_json(data.get("response") or "")
+    except Exception:
+        got = {}
+    content = got.get("content") if isinstance(got.get("content"), dict) else (got if "site_name" in got else {})
+    if not isinstance(content, dict) or not (content.get("items") or content.get("blocks") or content.get("tagline")):
+        ui.log_terminal("The content reply had no usable content; the Coder writes the copy", tag="info")
+        return {}
+    return content
+
+
 def parse_plan_reply(text: str, ctx: dict) -> Plan:
     data = extract_json(text)
     plan = Plan.from_data(data)
@@ -777,7 +806,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
         b, needs, notes = design_brief.validate(getattr(plan, "design_brief_raw", None),
                                                 getattr(plan, "image_needs_raw", None), design or "")
         ui_delegate.design_brief, ui_delegate.image_needs = b, needs
-        content = getattr(plan, "content_raw", None)
+        content = getattr(plan, "content_raw", None) or _planner_content(ui_delegate, goal, plan, design or "")
         if content:
             ui_delegate.site_content = content
             n_items = len(content.get("items") or []) if isinstance(content.get("items"), list) else 0
@@ -1313,6 +1342,14 @@ def _write_through_tools(ui, rel: str, content: str, append: bool) -> str:
     if result.startswith("Written ->"):
         wpf = _eff(ui).setdefault("writes_per_file", {})
         wpf[rel] = wpf.get(rel, 0) + 1
+        if rel.lower().endswith((".js", ".html", ".htm")) and "/" not in rel.replace("\\", "/"):
+            try:                                   # a static page must load its own scripts (engine, not the model)
+                import autofix
+                for note in autofix.wire_scripts(ws):
+                    ui.log_terminal("Engine fix: " + note, tag="tool")
+                    bus.guard("coder", "engine_fix", "index.html", note)
+            except Exception as e:                 # never let a convenience fix break a write
+                ui.log_terminal(f"script wiring skipped: {e}", tag="info")
     _record_write(ui, j, result)
     ui.log_ai_result(result.startswith("Written ->"), result)
     return result

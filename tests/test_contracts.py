@@ -1,0 +1,71 @@
+"""Cross-file contracts from the 'modern blog' build: the page never loaded app.js, tabs did not match the data,
+script-built classes had no CSS, the modal waited for a class nobody set, random photos, glued hyphenated words.
+Run: python tests/test_contracts.py"""
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import autofix  # noqa: E402
+import lint  # noqa: E402
+import step_check  # noqa: E402
+import write_guard  # noqa: E402
+
+ws = Path(tempfile.mkdtemp())
+(ws / "index.html").write_text("""<!DOCTYPE html><html lang="en"><head><title>B</title>
+<link rel="stylesheet" href="style.css"></head><body>
+<nav class="tabs"><a href="#" data-filter="all" class="tab active">All</a><a href="#" data-filter="tech" class="tab">Tech</a></nav>
+<section id="posts" class="posts-grid"></section>
+<div id="modal" class="modal hidden"><div class="modal-content"></div></div>
+<script>
+// Placeholder JavaScript for future functionality
+console.log('App script placeholder');
+</script>
+</body></html>""", encoding="utf-8")
+(ws / "style.css").write_text("""@import url('https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;600&display=swap');
+.tabs { display: flex; } .tab { padding: 8px; } .tab.active { color: red; } .posts-grid { display: grid; }
+.modal { position: fixed; } .modal.hidden { opacity: 0; } .modal-content { opacity: 0; }
+.modal.show .modal-content { opacity: 1; }
+""", encoding="utf-8")
+(ws / "app.js").write_text("""const posts = [{ title: "A", category: "Technology", snippet: "x" }];
+const grid = document.getElementById("posts");
+const modal = document.getElementById("modal");
+function card(p) { const el = document.createElement("article"); el.className = "post-card"; return el; }
+function open(p) { modal.innerHTML = `<div class="article-body">${p.title}</div>`; modal.classList.remove("hidden"); }
+const img = "https://picsum.photos/seed/a/400/300";
+""", encoding="utf-8")
+
+codes = {}
+for f in lint.lint_project(ws):
+    codes.setdefault(f.code, []).append(f)
+assert codes["js-not-loaded"][0].file == "index.html" and "app.js:" in codes["js-not-loaded"][0].msg
+assert {f.msg.split("'")[1] for f in codes["css-missing-class"] if "builds elements" in f.msg} >= {"post-card", "article-body"}
+assert any("'.modal.show'" in f.msg and f.file == "app.js" for f in codes["js-state-missing"])
+assert not any("googleapis" in f.msg for f in codes.get("js-state-missing", []))      # URLs are not selectors
+assert [f.msg.split("'")[1] for f in codes["filter-data"]] == ["tech"] and "app.js:" in codes["filter-data"][0].msg
+assert codes["random-image"][0].file == "app.js"
+# the step that wrote app.js now fails on what it broke elsewhere
+class Step:  # minimal stand-in
+    id, title, files, instruction, acceptance_check = "s3", "Write app.js", ["app.js"], "", ""
+ok, fails, _ = step_check.check_step(ws, Step(), "a blog")
+assert not ok and any("never loaded" in f for f in fails) and any("post-card" in f for f in fails), fails
+
+# placeholder script is refused at write time, and the engine wires the real script in
+assert write_guard.PLACEHOLDER_RX.search((ws / "index.html").read_text(encoding="utf-8"))
+notes = autofix.wire_scripts(ws)
+html = (ws / "index.html").read_text(encoding="utf-8")
+assert '<script src="app.js" defer></script>' in html and "placeholder" not in html.lower(), html
+assert not [f for f in lint.lint_project(ws) if f.code == "js-not-loaded"] and len(notes) == 2
+assert autofix.wire_scripts(ws) == []                                                    # idempotent
+(ws / "mod.js").write_text("export const x = 1;\n", encoding="utf-8")
+autofix.wire_scripts(ws)
+assert '<script src="mod.js" type="module"></script>' in (ws / "index.html").read_text(encoding="utf-8")
+(ws / "package.json").write_text("{}", encoding="utf-8")                                 # bundler: hands off
+(ws / "other.js").write_text("1;\n", encoding="utf-8")
+assert autofix.wire_scripts(ws) == []
+
+# non-breaking hyphens become real hyphens, not glued words
+assert autofix.sanitize("self‑discipline, heart‑healthy, eco­friendly")[0] == \
+    "self-discipline, heart-healthy, ecofriendly"
+print("cross-file contract tests passed")

@@ -18,7 +18,9 @@ BACKUP_DIR = Path(".tandem") / "backups"
 PLACEHOLDER_RX = re.compile(
     r"(add (two|three|four|\d+|more|the rest)\b[^\n]{0,60}\b(here|below|above)|\bTODO\b|\bFIXME\b|"
     r"\.\.\.\s*rest of|rest of (the )?(file|code|page)|your code here|\.\.\.\s*omitted|"
-    r"<!--\s*\.\.\.\s*-->|//\s*\.\.\.\s*$|/\*\s*\.\.\.\s*\*/|\blorem ipsum\b)", re.IGNORECASE | re.MULTILINE)
+    r"<!--\s*\.\.\.\s*-->|//\s*\.\.\.\s*$|/\*\s*\.\.\.\s*\*/|\blorem ipsum\b|"
+    r"\bplaceholder (?:javascript|js|script|code|logic)\b|\bfor future functionality\b|\bimplement(?:ation)? (?:goes|will go) here\b)",
+    re.IGNORECASE | re.MULTILINE)
 
 CUT_MSG = "Your reply was cut off or empty. Resend the complete file."
 

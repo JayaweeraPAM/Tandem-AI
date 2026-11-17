@@ -430,6 +430,88 @@ def _nested_lookup_checks(name: str, src: str, html_text: str) -> List[Finding]:
     return out
 
 
+RANDOM_IMG = re.compile(r"(?:picsum\.photos|source\.unsplash\.com|loremflickr\.com|placekitten\.com|placeimg\.com|"
+                        r"dummyimage\.com|via\.placeholder\.com|placehold\.co)", re.I)
+SCRIPT_SRC_RX = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]""", re.I)
+FILTER_ATTR = re.compile(r"""data-(?:filter|category|cat)\s*=\s*['"]([^'"]+)['"]""", re.I)
+CATEGORY_FIELD = re.compile(r"""\bcategory\s*:\s*['"`]([^'"`]{1,40})['"`]""")
+COMPOUND = re.compile(r"\.([A-Za-z_][\w-]*)\.([A-Za-z_][\w-]*)")
+STATE_ONLY = re.compile(r"(?:js|is|has)-[\w-]+|hidden|active|open|show|shown|visible|selected|expanded")
+
+
+def _contract_checks(ws: Path, html_text: str, h, css_text: Dict[str, str], js_text: Dict[str, str]) -> List[Finding]:
+    """The contracts BETWEEN files that a per-file check cannot see (each one broke a real build): the page loads
+    its scripts; classes the script builds are styled; state classes the CSS waits for are set by the script;
+    filter tabs match the data's categories; no random photo services."""
+    out: List[Finding] = []
+    all_css = "\n".join(css_text.values())
+    js_all = "\n".join(js_text.values())
+    css_name = sorted(css_text)[0] if css_text else ""
+    bundled = (ws / "package.json").is_file()
+    # 1. every page script is loaded
+    if h is not None and js_text and not bundled:
+        loaded = {Path(s.split("?")[0]).name for s in SCRIPT_SRC_RX.findall(html_text)}
+        for name in sorted(js_text):
+            if name.endswith((".min.js", ".config.js")) or name in loaded:
+                continue
+            out.append(Finding("index.html", 1, f"{name}: never loaded - index.html has no <script src=\"{name}\">, "
+                               "so none of its features run", f'add <script src="{name}" defer></script> before </body>',
+                               code="js-not-loaded"))
+    # 2. classes the script builds (className =, class="..." in templates, classList.add) are styled
+    if css_text and js_text:
+        html_classes = set(h.classes) if h is not None else set()
+        missing: List[Tuple[str, str]] = []
+        for name, src in js_text.items():
+            for cls in sorted(_created_classes(src)):
+                if cls in html_classes or STATE_ONLY.fullmatch(cls) or any(c == cls for c, _ in missing) \
+                        or re.match(r"(?:language|lang|hljs|token)-", cls) \
+                        or re.search(rf"\.{re.escape(cls)}(?![\w-])", all_css):
+                    continue
+                missing.append((cls, name))
+        for cls, name in missing[:10]:
+            out.append(Finding(css_name, css_text[css_name].count("\n") + 1,
+                               f"{name}: builds elements with class '{cls}' but {css_name} has no .{cls} rule "
+                               "(they render unstyled)", f"append .{cls} {{ ... }} matching the design",
+                               code="css-missing-class"))
+    # 3. state classes the CSS depends on are actually set by the script
+    if css_text and js_text:
+        reported = set()
+        bare = re.sub(r"/\*.*?\*/|@import[^;]*;|url\([^)]*\)|\"[^\"\n]*\"|'[^'\n]*'", "", all_css, flags=re.S)
+        selectors = " , ".join(s for s in re.findall(r"([^{};]+)\{", bare) if not s.strip().startswith("@"))
+        for m in COMPOUND.finditer(selectors):
+            base, state = m.group(1), m.group(2)
+            if state in reported or (h is not None and state in h.classes) or re.fullmatch(r"\d.*", state):
+                continue
+            if re.search(rf"""['"`\s.]{re.escape(state)}['"`\s]""", js_all):
+                continue
+            reported.add(state)
+            out.append(Finding(sorted(js_text)[0], 1, f"{css_name} styles '.{base}.{state}', but no script ever adds "
+                               f"the class '{state}', so that state (e.g. an open modal) never appears",
+                               f"add el.classList.add('{state}') where it opens and remove it where it closes",
+                               code="js-state-missing"))
+    # 4. filter tabs match the data's categories (compared the way pages filter: case-insensitive equality)
+    if html_text and js_all:
+        cats = {c.strip().lower() for c in CATEGORY_FIELD.findall(js_all)}
+        cat_file = next((n for n, src in js_text.items() if CATEGORY_FIELD.search(src)), "the script")
+        if cats:
+            for m in FILTER_ATTR.finditer(html_text):
+                val = m.group(1).strip().lower()
+                if val in ("all", "*", "") or val in cats:
+                    continue
+                out.append(Finding("index.html", html_text[:m.start()].count("\n") + 1,
+                                   f"filter '{m.group(1)}' matches none of the categories in "
+                                   f"{cat_file}: ({', '.join(sorted(cats))}), so that tab always shows an empty list",
+                                   "use exactly the categories in the data for the tabs", code="filter-data"))
+    # 5. no random photo services (an unrelated picture on every load)
+    for name, src in [("index.html", html_text)] + list(js_text.items()) + list(css_text.items()):
+        mm = RANDOM_IMG.search(src or "")
+        if mm:
+            out.append(Finding(name, src[:mm.start()].count("\n") + 1,
+                               f"uses a random photo service ({mm.group(0)}): it shows an unrelated picture",
+                               "use a CSS gradient in the palette (or the engine's images) instead", code="random-image"))
+    return out
+
+
 def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False) -> List[Finding]:
     """Lint index.html + *.css + *.js in `ws`. `only_files` keeps findings that must be fixed in those files.
     `final=True` also reports references to files that do not exist yet (use after all files are written)."""
@@ -588,6 +670,8 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                                                f"{name}:{i} toggles class '{cls}' but {css_name} has no .{cls} rule",
                                                f"append a rule that styles the open/active state, e.g. "
                                                f"`<the element>.{cls} {{ display: block }}`", code="js-class-unused"))
+
+    out += _contract_checks(ws, html_text, h, css_text, js_text)
 
     # visual consistency from the CSS alone
     if css_text:

@@ -88,3 +88,51 @@ reply = json.dumps({"complexity": "medium", "reasoning": "Three files then a che
 plan = agent_core.parse_plan_reply(reply, ctx)
 assert plan.content_raw["site_name"] == "Margin Notes" and len(plan.content_raw["items"]) == 6
 print("design content tests passed")
+
+# a plan WITHOUT content triggers one focused content call; its items reach the Coder; a failed call is harmless
+import os as _os, tempfile as _tf  # noqa: E401,E402
+_os.environ["APPDATA"] = _tf.mkdtemp()
+
+
+class UI:
+    def __init__(self):
+        self.current_workspace_path, self._stop_requested, self.logs = _tf.mkdtemp(), False, []
+        self.planner_calls, self.session_history, self.current_turns = 0, [], []
+
+    def log_terminal(self, m, tag="info"):
+        self.logs.append(m)
+
+    def log_ai_status(self, *a):
+        pass
+
+    def _increment_tokens(self, n):
+        pass
+
+
+PLAN = json.dumps({"complexity": "medium", "reasoning": "Three files, then a check.",
+                   "steps": [{"id": "s1", "title": "Write app.js", "instruction": "x", "files": ["app.js"]}]})
+calls = []
+
+
+def fake_role(role, prompt, **kw):
+    calls.append(prompt)
+    if "content writer" in prompt:
+        return {"response": json.dumps({"content": content}), "eval_count": 10}
+    return {"response": PLAN, "eval_count": 10}
+
+
+agent_core.call_role = fake_role
+agent_core.design_intel.is_available = lambda: False
+ui = UI()
+plan, _ = agent_core.generate_plan(ui, "Build a modern blog web app with posts, search and category tabs",
+                                   "Web Design", "")
+assert any("content writer" in c for c in calls) and ui.site_content["site_name"] == "Margin Notes", ui.logs
+assert any("Content from the Planner: Margin Notes, 6 items" in m for m in ui.logs), ui.logs
+
+calls.clear()
+agent_core.call_role = lambda role, prompt, **kw: ({"error": "503"} if "content writer" in prompt
+                                                   else {"response": PLAN, "eval_count": 1})
+ui = UI()
+plan, _ = agent_core.generate_plan(ui, "Build a modern blog web app", "Web Design", "")
+assert ui.site_content is None and len(plan.steps) == 1                                  # the run goes on
+print("content call tests passed")

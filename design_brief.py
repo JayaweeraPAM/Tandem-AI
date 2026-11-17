@@ -12,6 +12,18 @@ from typing import List
 
 import images
 
+CONTENT_SPEC = """"content": {
+  "site_name": "<a real, specific name>", "tagline": "<one line>", "nav": ["<labels>"],
+  "blocks": [{"id": "<about|features|...>", "heading": "<real heading>", "text": "<1-3 real sentences>"}],
+  "items": [ {<one object per thing the page lists, with EVERY field the goal names>} ]
+}
+YOU write the content; the Coder only lays it out. It must be real, specific and publishable for THIS goal (a reader
+should not be able to tell it was generated): concrete names, numbers, dates, details. Never lorem ipsum, never
+"Article 1". When the page lists things (blog posts, products, projects, team, testimonials, FAQs) give 6-9 items;
+when an item opens a detail view, its full body is 3-5 real paragraphs as HTML (<p>, <h3>, <ul>, <blockquote>).
+Every item has a "category"; "nav"/filter labels are exactly those categories (plus "All"). Plain ASCII hyphens.
+Keep the whole "content" under ~14,000 characters."""
+
 PLANNER_BLOCK = """
 DESIGN BRIEF + CONTENT + IMAGES (visual build): add three more keys to the JSON object.
 "design_brief": {
@@ -29,20 +41,25 @@ DESIGN BRIEF + CONTENT + IMAGES (visual build): add three more keys to the JSON 
 "image_needs": [ {"id": "hero", "purpose": "hero|card|about|gallery|background", "query": "<specific photo search,
   e.g. 'espresso pour close-up dark moody'>", "orientation": "landscape|portrait|square", "min_width": 1600,
   "mood": "<warm, low-key>", "text_overlay": true, "alt_hint": "<what the photo shows>"} ]
-"content": {
-  "site_name": "<a real, specific name>", "tagline": "<one line>", "nav": ["<labels>"],
-  "blocks": [{"id": "<about|features|...>", "heading": "<real heading>", "text": "<1-3 real sentences>"}],
-  "items": [ {<one object per thing the page lists, with EVERY field the goal names>} ]
-}
-YOU write the content; the Coder only lays it out. It must be real, specific and publishable for THIS goal (a reader
-should not be able to tell it was generated): concrete names, numbers, dates, details. Never lorem ipsum, never
-"Article 1". When the page lists things (blog posts, products, projects, team, testimonials, FAQs) give 6-9 items;
-when an item opens a detail view, its full body is 3-5 real paragraphs as HTML (<p>, <h3>, <ul>, <blockquote>).
-Categories in items must match the filter tabs exactly. Keep the whole "content" under ~14,000 characters.
+""" + "{CONTENT_SPEC}" + """
 Give 3-8 image_needs with SPECIFIC queries (never just "coffee"). Never write image URLs or file names: the engine
 fetches licensed photos and gives the coder exact local paths. Markup steps must use real <img> elements for every
 image need, not gradient placeholders.
 """
+
+PLANNER_BLOCK = PLANNER_BLOCK.replace("{CONTENT_SPEC}", CONTENT_SPEC)
+
+
+def content_prompt(goal: str, files, design_system: str = "") -> str:
+    """A short, single-purpose Planner call for the site's content (used when the plan came back without it:
+    an optional key at the end of a long planning prompt is easy for a model to skip)."""
+    ds = from_design_system(design_system)
+    look = (f"Look: {ds['fonts']['display']} + {ds['fonts']['body']}, accent {ds['palette']['accent']}.\n"
+            if ds.get("fonts") and ds.get("palette") else "")
+    return ("You are the content writer for a website build. Write ONLY the content; the code is written by "
+            "someone else.\n\nGOAL:\n" + goal.strip()[:3000] + "\n\nFILES BEING BUILT: " + ", ".join(files) + "\n"
+            + look + "\nReply with ONLY a JSON object with one key:\n{" + CONTENT_SPEC + "}\n")
+
 
 # last resort only (no design system and no Planner brief): neutral, not tied to any one kind of site
 DEFAULT_BRIEF = {"fonts": {"display": "Plus Jakarta Sans", "body": "Inter"},

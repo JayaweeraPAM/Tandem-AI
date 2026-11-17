@@ -48,6 +48,8 @@ prompts, replies = [], []
 
 
 def fake_call_role(role, prompt, notify=None, stop=None):
+    if "content writer" in prompt:                 # the separate content call: not what this test inspects
+        return {"error": "skipped in this test"}
     prompts.append(prompt)
     return {"response": replies.pop(0), "eval_count": 1}
 
