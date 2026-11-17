@@ -48,7 +48,75 @@
     <div class="mat mat-regular">Regular</div>
     <div class="mat mat-thick">Thick</div>
   </section>
+  <section class="mat-regular">
+    <h2>Segmented control</h2>
+    <div class="segmented" id="seg">
+      <button data-value="agent" aria-selected="true"><svg class="icon sm"><use href="assets/icons/lucide-sprite.svg#sparkles"/></svg>Agent</button>
+      <button data-value="diff"><svg class="icon sm"><use href="assets/icons/lucide-sprite.svg#git-compare"/></svg>Diff</button>
+      <button data-value="monitor"><svg class="icon sm"><use href="assets/icons/lucide-sprite.svg#activity"/></svg>Monitor</button>
+      <button data-value="editor"><svg class="icon sm"><use href="assets/icons/lucide-sprite.svg#code-xml"/></svg>Editor</button>
+      <button data-value="terminal"><svg class="icon sm"><use href="assets/icons/lucide-sprite.svg#square-terminal"/></svg>Terminal</button>
+    </div>
+    <div class="segmented sm" id="seg2">
+      <button data-value="pretty" aria-selected="true">Pretty</button><button data-value="raw">Raw</button>
+      <button data-value="all">All</button><button data-value="out">Output</button><button data-value="tools">Tools</button>
+      <button data-value="err">Errors</button>
+    </div>
+  </section>
+  <section class="mat-regular">
+    <h2>Buttons</h2>
+    <div class="row">
+      <button class="btn primary">Run</button><button class="btn secondary">Secondary</button>
+      <button class="btn">Default</button><button class="btn plain">Plain</button>
+      <button class="btn destructive">Reject</button>
+    </div>
+    <div class="row">
+      <button class="btn lg primary">Open Folder</button>
+      <button class="btn icon-btn" data-tip="Copy"><svg class="icon"><use href="assets/icons/lucide-sprite.svg#copy"/></svg></button>
+      <button class="btn icon-btn" data-tip="Pause"><svg class="icon"><use href="assets/icons/lucide-sprite.svg#pause"/></svg></button>
+      <button class="btn primary round-btn" aria-label="Run"><svg class="icon"><use href="assets/icons/lucide-sprite.svg#arrow-up"/></svg></button>
+      <button class="btn round-btn destructive" aria-label="Stop"><svg class="icon"><use href="assets/icons/lucide-sprite.svg#square"/></svg></button>
+    </div>
+  </section>
+  <section class="mat-regular">
+    <h2>Fields, selects, chips</h2>
+    <input class="field" placeholder="Context: e.g. plain HTML/CSS/JS">
+    <div class="row"><button class="select" id="sel" style="width:180px"></button>
+      <span class="chip"><span class="dot planner"></span>Planner</span>
+      <span class="chip tint-coder">Coder</span><span class="badge warn">VRAM</span><span class="badge ok">Verified</span>
+      <span class="kbd">Ctrl</span><span class="kbd">K</span></div>
+  </section>
+  <section class="mat-regular">
+    <h2>Switch, slider, rings</h2>
+    <div class="row"><button class="switch" id="sw"></button><span class="t-body">Reduce effects</span></div>
+    <div class="slider" id="sl"><input type="range" min="0" max="40" value="18"><output></output></div>
+    <div class="row">
+      <div class="ring" style="--v:42;--ring-c:var(--blue)"><span>42</span></div>
+      <div class="ring" style="--v:76;--ring-c:var(--purple)"><span>76</span></div>
+      <div class="ring" style="--v:63;--ring-c:var(--orange)"><span>63</span></div>
+      <div class="ring" style="--v:31;--ring-c:var(--teal)"><span>31</span></div>
+    </div>
+  </section>
+  <section class="mat-regular" style="padding:var(--s-4)">
+    <h2 style="padding:0 var(--s-2)">Inset grouped list</h2>
+    <div class="group">
+      <div class="row-item clickable"><span class="dot planner"></span><div class="label">Planner<div class="sub">NVIDIA NIM · nemotron-3-ultra</div></div><span class="dot ok"></span></div>
+      <div class="row-item clickable"><span class="dot coder"></span><div class="label">Coder<div class="sub">Ollama · qwen2.5-coder:7b</div></div><span class="badge warn">!</span></div>
+      <div class="row-item clickable"><span class="dot reviewer"></span><div class="label">Reviewer<div class="sub">Same as Planner</div></div><span class="dot ok"></span></div>
+    </div>
+    <div class="group-foot">Click an agent to change its provider and model.</div>
+  </section>
 </main>
+<script>
+  addEventListener("DOMContentLoaded", () => {
+    UI.segmented(document.getElementById("seg"));
+    UI.segmented(document.getElementById("seg2"));
+    UI.select(document.getElementById("sel"), [{label: "Write code", value: "code"}, {label: "Web Design", value: "web"},
+      {label: "Fix bug", value: "fix"}], "web");
+    UI.switch(document.getElementById("sw"), true);
+    UI.slider(document.getElementById("sl"), (v) => v + "px");
+  });
+</script>
 <script src="js/ui.js"></script>
 </body>
 </html>
