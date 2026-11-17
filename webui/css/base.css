@@ -45,3 +45,7 @@ h1, h2, h3 { margin: 0; letter-spacing: var(--tracking-title); }
 /* focus ring: 2px accent at 60%, 2px offset, keyboard only */
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+
+/* element resets: classes in components.css restyle on top */
+button { background: none; border: 0; font: inherit; color: inherit; padding: 0; cursor: pointer; }
+[hidden] { display: none !important; }

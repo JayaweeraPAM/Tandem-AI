@@ -23,6 +23,7 @@ from config import WORKSPACE_ROOT
 GOAL_TYPES = ["Write code", "Fix bug", "Refactor", "Research", "Web Design"]
 RUN_MODES = {"review": "Review plan then run", "auto": "Auto-run"}
 ENGINES = {"solo": "Solo", "trio": "Trio", "team": "Team"}
+RECOMMENDED_CODER = "qwen2.5-coder:7b-instruct-q4_K_M"
 
 
 def new_build_workspace() -> Path:
@@ -258,8 +259,78 @@ class Api:
             pid = eff.get("provider", "")
             out.append({"role": role, "same_as_planner": bool(same), "provider": pid,
                         "provider_name": cfgs[pid].name if pid in cfgs else pid, "model": eff.get("model", ""),
-                        "online": llm.status.get(pid, ("",))[0] == "ok"})
+                        "online": llm.status.get(pid, ("",))[0] == "ok",
+                        "warning": self._warning(role, eff, cfgs.get(pid)),
+                        "fix": role == "coder" and bool(self._warning(role, eff, cfgs.get(pid)))
+                        and eff.get("model") != RECOMMENDED_CODER})
         return out
+
+    @staticmethod
+    def _warning(role, eff, cfg) -> str:
+        """VRAM / reasoning-model warning for a local agent ('' when fine)."""
+        if not cfg or not cfg.local:
+            return ""
+        import vram
+        msgs = []
+        w = vram.warning(eff.get("model", ""), eff.get("num_ctx") or 0, 8.0)
+        if w:
+            msgs.append(w)
+        m = (eff.get("model") or "").lower()
+        if role == "coder" and (llm.is_thinking_model(m) or "gpt-oss" in m):
+            msgs.append(f"{eff.get('model')} is a reasoning model: as the local Coder it spends time and tokens "
+                        f"thinking before each file.")
+        return " ".join(msgs)
+
+    def providers(self) -> List[dict]:
+        return [{"id": pid, "name": c.name} for pid, c in llm.configs().items() if c.enabled]
+
+    def models(self, pid: str) -> List[str]:
+        models = llm.models_for(pid)
+        if not models:
+            try:
+                models = llm.fetch_models(pid)
+            except Exception:
+                models = []
+        return models[:300]
+
+    def set_role(self, role: str, provider: str = "", model: str = "", same_as_planner: bool = False) -> dict:
+        if role not in _settings.ROLES:
+            return {"ok": False}
+        S = _settings.get()
+        if role == "reviewer" and same_as_planner:
+            S.set_role(role, use_planner=True)
+        else:
+            fields = {"use_planner": False}
+            if provider:
+                fields["provider"] = provider
+            if model:
+                fields["model"] = model
+            S.set_role(role, **fields)
+        return {"ok": True, "agents": self.agents()}
+
+    def use_recommended_coder(self) -> dict:
+        return self.set_role("coder", "ollama", RECOMMENDED_CODER)
+
+    def perf(self) -> dict:
+        """CPU / GPU / VRAM / RAM % plus temperatures and power (nvidia-smi can take ~1 s: called on a timer)."""
+        import psutil
+        from telemetry import cpu_power_estimate, cpu_temperature, gpu_snapshot
+        try:
+            cpu_pw, cpu_pct = cpu_power_estimate()
+        except Exception:
+            cpu_pw, cpu_pct = 0.0, psutil.cpu_percent()
+        g = gpu_snapshot()
+        vram_pct = round(100 * g["vram_used"] / g["vram_total"]) if g["vram_total"] else None
+        return {"cpu": round(cpu_pct), "gpu": g["util"], "vram": vram_pct, "ram": round(psutil.virtual_memory().percent),
+                "vram_text": f"{g['vram_used'] / 1024:.1f} / {g['vram_total'] / 1024:.0f} GB" if g["vram_total"] else "n/a",
+                "gpu_temp": g["temp"], "cpu_temp": cpu_temperature(), "power": round(cpu_pw + g["power"], 1)}
+
+    def memory(self) -> dict:
+        from memory import load_memory
+        m = load_memory(self.ui.current_workspace_path)
+        last = (m["sessions"][-1].get("goal", "") if m["sessions"] and isinstance(m["sessions"][-1], dict) else "")
+        return {"sessions": len(m["sessions"]), "files": len(m["files_created"]), "facts": list(m["facts"])[-20:],
+                "last_goal": redact.redact(str(last))[:200]}
 
     def events(self) -> dict:
         ui = self.ui

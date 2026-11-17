@@ -25,6 +25,13 @@
     async answer() { return { ok: true }; }, async set_option() { return { ok: true }; },
     async window_action() { return { ok: true }; }, async backdrop() { return null; },
     async probe_agents() { return { ok: true }; },
+    async agents() { return (await this.init()).agents; },
+    async providers() { return [{ id: "ollama", name: "Ollama" }, { id: "groq", name: "Groq" }, { id: "nim", name: "NVIDIA NIM" }, { id: "opencode", name: "OpenCode Zen" }]; },
+    async models() { return ["qwen2.5-coder:7b-instruct-q4_K_M", "gpt-oss:20b", "llama3.1:8b"]; },
+    async set_role() { return { ok: true, agents: await this.agents() }; },
+    async use_recommended_coder() { const a = await this.agents(); a[1].model = "qwen2.5-coder:7b-instruct-q4_K_M"; delete a[1].warning; return { ok: true, agents: a }; },
+    async perf() { return { cpu: 14, gpu: 62, vram: 71, ram: 44, vram_text: "5.7 / 8 GB", gpu_temp: 61, cpu_temp: null, power: 112.4 }; },
+    async memory() { return { sessions: 3, files: 12, facts: ["Uses Inter"], last_goal: "Kiln coffee landing page" }; },
   };
 
   let api = null;
@@ -33,7 +40,7 @@
     let done = false;
     window.addEventListener("pywebviewready", () => { if (!done) { done = true; api = window.pywebview.api; resolve(); } });
     // the mock is used ONLY when asked for (?mock=1: screenshots / design work), never as a silent fallback
-    if (/[?&]mock=1/.test(location.search)) { done = true; api = window.TANDEM_MOCK || MOCK; window.TANDEM_IS_MOCK = true; resolve(); }
+    if (/[?&]mock=1(?![0-9])/.test(location.search)) { done = true; api = window.TANDEM_MOCK || MOCK; window.TANDEM_IS_MOCK = true; resolve(); }
     else setTimeout(() => { if (!done) console.error("pywebview bridge not ready after 10 s"); }, 10000);
   });
 

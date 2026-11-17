@@ -95,4 +95,16 @@ assert box.get("a") == "Stop"
 assert api.set_option("tier", "premium")["ok"] and settings.get().tier == "premium"
 assert api.set_option("engine", "trio")["ok"] and settings.get().orchestration()["engine"] == "trio"
 assert api.set_option("tier", "nonsense")["ok"] is False
+# sidebar APIs: shapes, and no key material in anything the page can read
+import json  # noqa: E402
+provs = api.providers()
+assert provs and all({"id", "name"} <= set(p) for p in provs)
+perf = api.perf()
+assert {"cpu", "gpu", "vram", "ram", "vram_text"} <= set(perf)
+mem = api.memory()
+assert {"sessions", "files", "facts", "last_goal"} <= set(mem)
+blob = json.dumps([provs, api.agents(), st]).lower()
+assert "api_key" not in blob and "sk-" not in blob
+r = api.set_role("reviewer", "", "", True)
+assert r["ok"] and [a for a in r["agents"] if a["role"] == "reviewer"][0]["same_as_planner"]
 print("web bridge tests passed")
