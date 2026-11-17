@@ -78,7 +78,7 @@ S.set_ui(tier="premium")
 replies[:] = [plan_json(PREMIUM_OK)]
 ui, plan = make_plan()
 p = prompts[-1]
-assert "DESIGN PLAYBOOK" in p and "Anti-patterns" in p                    # the skill text
+assert "DESIGN PLAYBOOK" in p and "ANTI-PATTERNS" in p                    # the skill text
 assert "REACT BITS COMPONENT LIBRARY" in p and "- SplitText [medium]:" in p and "- Aurora [heavy]:" in p
 assert "between 6 and 10" in p and "at most 2" in p and "Premium" in p
 assert "usage_snippet" not in p and "import SplitText" not in p and "<SplitText" not in p   # summary only
@@ -176,9 +176,10 @@ replies[:] = [plan_json(PREMIUM_OK)]
 ui, plan = make_plan()
 cp = agent_core.build_system_prompt(ui, "Web Design", GOAL, plan, "")
 for must in ("REACT BITS RULES", "NEVER hand-write", "lazy(() =>", "MotionGate", "prefers-reduced-motion",
-             "fallback", "npm run build", "no console errors", "COMPONENTS FOR THIS BUILD", "hero: Aurora, SplitText, Magnet",
-             "import Aurora from './components/reactbits/Aurora'", "DESIGN PLAYBOOK"):
+             "fallback", "npm run build", "COMPONENTS FOR THIS BUILD", "hero: Aurora, SplitText, Magnet",
+             "import Aurora from './components/reactbits/Aurora'", "DESIGN VALUES", "--font-display"):
     assert must in cp, must
+assert "DESIGN PLAYBOOK" not in cp and "ANTI-PATTERNS" not in cp, "the Coder gets extracted values, never the playbook"
 assert "Orb:" not in cp and "Dock (" not in cp                     # unplanned components stay out of context
 assert '"tool":"add_component"' in agent_core.tools_block(ui) and "add_component" in agent_core.tool_reminder(ui)
 

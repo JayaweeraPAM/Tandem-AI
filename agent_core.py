@@ -11,6 +11,8 @@ from tools import execute_tool, parse_tool_call
 import design_intel
 from monitor import bus
 import design_skill
+import design_brief
+import images
 import coder_assist
 import llm
 import file_mode
@@ -345,7 +347,12 @@ def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
     # Design skill + React Bits (only for visual goals, and only when switched on)
     ctx = getattr(ui_delegate, "design_ctx", None) or {}
     design_extra = ""
-    if ctx.get("use_skill"):
+    brief_values = getattr(ui_delegate, "design_brief", None)
+    if brief_values:      # the Coder gets the extracted VALUES, never the playbook prose
+        design_extra += ("DESIGN VALUES (use exactly):\n" + design_brief.root_css(
+            brief_values, getattr(ui_delegate, "image_result", None)) + "\n" + design_brief.COMPONENT_VALUES + "\n"
+            + images.markup_block(getattr(ui_delegate, "image_result", None) or {}) + "\n\n")
+    elif ctx.get("use_skill"):
         design_extra += "DESIGN PLAYBOOK (follow it):\n" + design_skill.skill_text() + "\n\n"
     if ctx.get("use_rb") and plan is not None and getattr(plan, "sections", None):
         design_extra += ("REACT BITS (these rules override STEP 0 and OPTION B above for this build):\n"
@@ -650,6 +657,8 @@ def validate_components(plan: Plan, ctx: dict) -> None:
 def parse_plan_reply(text: str, ctx: dict) -> Plan:
     data = extract_json(text)
     plan = Plan.from_data(data)
+    plan.design_brief_raw = data.get("design_brief")
+    plan.image_needs_raw = data.get("image_needs")
     if ctx.get("use_rb"):
         plan.sections = read_sections(data)
         validate_components(plan, ctx)
@@ -688,6 +697,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         f"acceptance_check values):\n{playbook}\n"
         f"{design_block}"
         f"{design_text}"
+        f"{design_brief.PLANNER_BLOCK if ctx.get('visual') else ''}"
         f"Working directory: {ui_delegate.current_workspace_path}\n"
         f"Working directory contents:\n"
         f"{workspace_tree(ui_delegate.current_workspace_path)}\n\n"
@@ -754,6 +764,16 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     ui_delegate.log_terminal("Planner: deciding what this goal needs...", tag="info")
     ui_delegate.log_ai_status("Planning", "the Planner is deciding what the goal needs")
     plan = _planner_json(ui_delegate, prompt, lambda t: parse_plan_reply(t, ctx))
+    ui_delegate.design_brief, ui_delegate.image_needs, ui_delegate.image_result = None, [], None
+    if ctx.get("visual"):
+        b, needs, notes = design_brief.validate(getattr(plan, "design_brief_raw", None),
+                                                getattr(plan, "image_needs_raw", None))
+        ui_delegate.design_brief, ui_delegate.image_needs = b, needs
+        for n in notes:
+            ui_delegate.log_terminal("Design brief: " + n, tag="info")
+        ui_delegate.log_terminal("Design brief: " + b["fonts"]["display"] + " + " + b["fonts"]["body"] + "; contrast "
+                                 + ", ".join(f"{f}/{g} {c}:1" for f, g, c in b["contrast"])
+                                 + (f"; images: {design_brief.needs_summary(needs)}" if needs else ""), tag="tool")
     files = list(dict.fromkeys(f for st in plan.steps for f in st.files))
     brief = {"analysis": plan.reasoning}
     if files:
@@ -1241,6 +1261,14 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
     append = (len(current or "") > file_mode.FIX_FULL_LIMIT) if fix_round else file_mode.is_append_step(ws, step, rel)
     ctx = file_mode.build_context(ws, rel, step, current if (append or fix_round) else None, tail=append)
     quality = _quality_for(goal, rel)
+    if getattr(ui, "design_brief", None):
+        ir = getattr(ui, "image_result", None) or {}
+        if ir.get("images"):
+            quality = re.sub(r"Image placeholders:[^\n]*\n?", "Images: use ONLY the IMAGES listed below (real "
+                             "photos, local paths). NEVER base64 or data: URIs.\n", quality)
+        extra = design_brief.coder_block(ui.design_brief, ir, rel)
+        if extra:
+            quality = (quality + "\n\n" + extra).strip()
     kind, detail, last_prompt = "", "", ""
     for attempt in range(file_mode.MAX_TRIES):
         if ui._stop_requested:
@@ -1744,6 +1772,45 @@ def _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model) 
     return out
 
 
+def _vision_pick(cands, need, palette):
+    """images.pick hook: let the Vision model choose among the candidate previews (None = use the code score)."""
+    import vision
+    if not vision.configured():
+        return None
+    previews = []
+    for c in cands[:6]:
+        try:
+            previews.append(images.http_get(c.preview, {}))
+        except Exception:
+            return None
+    i = vision.choose(previews, need, palette)
+    _vision_pick.last_alt = vision.choose.last_alt if i is not None else ""
+    return i
+
+
+_vision_pick.last_alt = ""
+
+
+def _fetch_images(ui) -> None:
+    """ENGINE step before any markup: licensed photos for every image need (or palette SVG art, flagged)."""
+    needs = getattr(ui, "image_needs", None) or []
+    if not needs or getattr(ui, "image_result", None):
+        return
+    brief = getattr(ui, "design_brief", None) or design_brief.DEFAULT_BRIEF
+    provs = images.enabled_providers()
+    ui.log_terminal(f"Images: fetching {len(needs)} photo(s) from "
+                    + (", ".join(p.terms.name for p in provs) if provs else "no provider (no key saved)")
+                    + ("" if provs else "; generating palette art instead"), tag="tool")
+    try:
+        ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], provs,
+                                         vision=_vision_pick, log=lambda m: ui.log_terminal(m, tag="error"))
+    except Exception as e:                       # never block a build on images
+        ui.log_terminal(f"Images: pipeline error ({type(e).__name__}); continuing with palette art", tag="error")
+        ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], [])
+    ui.log_terminal(ui.image_result["report"]
+                    + (" (ATTRIBUTION.md written)" if ui.image_result.get("credits") else ""), tag="tool")
+
+
 def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
                context_hints: str = "", brainstorming_model: str = ""):
     """Execution phase: the coder works through the plan one step at a time while the
@@ -1757,6 +1824,7 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
     if ctx.get("use_rb") and not getattr(plan, "sections", None):
         ui.design_ctx = dict(ctx, use_rb=False)       # nothing planned: no tool, no rules
     ui.plan = plan
+    _fetch_images(ui)
     st = RunState()
     every_n = _settings.get().replan_every_n
     since_replan = final_nudges = 0

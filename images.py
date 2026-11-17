@@ -372,7 +372,8 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
                 continue
             ratio = img.height / max(1, img.width)
             lic = prov.license_info(c)
-            alt = (need.get("alt_hint") or c.description or need.get("query", "")).strip()[:140]
+            vis_alt = getattr(vision, "last_alt", "") if vision else ""      # Vision model alt text when it chose
+            alt = (vis_alt or need.get("alt_hint") or c.description or need.get("query", "")).strip()[:140]
             overlay = ""
             if need.get("text_overlay") or need.get("purpose") == "hero":
                 a = overlay_alpha(_worst_region(img, text_rgb), text_rgb, over_rgb)
