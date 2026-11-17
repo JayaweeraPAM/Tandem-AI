@@ -32,7 +32,11 @@ EDIT_RX = re.compile(r"<<<\s*EDIT\s+([^>\n]+?)\s*>>>(.*?)(?=<<<\s*EDIT|\Z)", re.
 BLOCK_RX = re.compile(r"<<<\s*SEARCH[ \t]*\n(.*?)\n?={3,7}[ \t]*\n(.*?)"
                       r"(?:\n?>>>[^\n]*|(?=\n?<<<\s*(?:SEARCH|EDIT|END))|\Z)", re.S)
 GIT_RX = re.compile(r"<{5,7}\s*SEARCH[ \t]*\n(.*?)\n?={5,7}[ \t]*\n(.*?)\n?>{5,7}(?:\s*REPLACE)?", re.S)
+# "Append" written as its own marker (<<<EMPTY / <<<APPEND / <<<ADD) instead of an empty SEARCH
+APPEND_RX = re.compile(r"<<<\s*(?:EMPTY|APPEND|ADD)\b[^\n]*\n(.*?)"
+                       r"(?:\n?>>>[^\n]*|(?=\n?<<<\s*(?:SEARCH|EDIT|END|EMPTY|APPEND|ADD))|\Z)", re.S)
 TRAIL_JUNK = re.compile(r"(?:\n[ \t]*(?:```[\w-]*|<<<\s*END\s*>>>|>{1,3})[ \t]*)+\s*$")
+EMPTY_WORDS = {"", "(empty)", "empty", "(none)", "none", "(nothing)", "<empty>", "(append)", "append"}
 
 
 def _clean(s: str) -> str:
@@ -42,7 +46,12 @@ def _clean(s: str) -> str:
 def _blocks(body: str) -> List[Tuple[str, str]]:
     body = re.sub(r"^[ \t]*```[\w-]*[ \t]*$", "", body, flags=re.M)     # fences around the blocks
     git = GIT_RX.findall(body)
-    return [(_clean(s), _clean(r)) for s, r in (git or BLOCK_RX.findall(body))]
+    out = []
+    for s, r in (git or BLOCK_RX.findall(body)):
+        s = _clean(s)
+        out.append(("" if s.strip().lower() in EMPTY_WORDS else s, _clean(r)))   # "(empty)" means append
+    out += [("", _clean(r)) for r in APPEND_RX.findall(body)]
+    return out
 
 
 def _visible(reply: str) -> str:
@@ -59,6 +68,8 @@ def apply_edit_reply(text: str, reply: str, rel: str) -> Tuple[str, int, int]:
     edits = parse_edits(reply, rel)
     if not edits:
         return text, 0, 0
+    if rel.lower().endswith((".css", ".scss")):        # ".md\\:grid" (double-escaped) matches nothing in CSS
+        edits = [(s, re.sub(r"\\\\(?=[:/.\[\]])", r"\\", r)) for s, r in edits]
     new, n = apply_edits(text, edits)
     return new, n, len(edits)
 LINE_NO = re.compile(r"^\s*\d+\s*[|:]\s?", re.M)
@@ -162,10 +173,15 @@ def apply_edits(text: str, edits: List[Tuple[str, str]]) -> Tuple[str, int]:
             text = text.replace(search, repl, 1)
             applied += 1
             continue
-        lines, want = text.split("\n"), [ln.strip() for ln in search.strip("\n").split("\n")]
-        for i in range(len(lines) - len(want) + 1):          # whitespace-insensitive line match
-            if [ln.strip() for ln in lines[i:i + len(want)]] == want:
-                lines[i:i + len(want)] = repl.strip("\n").split("\n")
+        lines = text.split("\n")
+        # whitespace-insensitive line match, then one that also ignores escaping backslashes and spacing inside
+        # a line (".bg-black/40{" vs ".bg-black\/40 {": models drop or double the CSS escape)
+        for norm in (lambda x: x.strip(), lambda x: re.sub(r"[\s\\]+", "", x)):
+            want = [norm(ln) for ln in search.strip("\n").split("\n")]
+            hit = next((i for i in range(len(lines) - len(want) + 1)
+                        if [norm(ln) for ln in lines[i:i + len(want)]] == want), None)
+            if hit is not None:
+                lines[hit:hit + len(want)] = repl.strip("\n").split("\n")
                 text = "\n".join(lines)
                 applied += 1
                 break

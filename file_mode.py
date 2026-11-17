@@ -155,7 +155,7 @@ def lenient_json_write(text: str, rel: str) -> Tuple[str, str]:
     return body.rstrip("\n") + "\n", "json-lenient"
 
 
-EDIT_REPLY_RX = re.compile(r"^\s*(?:<<<\s*(?:EDIT|SEARCH)(?![A-Za-z])|<{5,7}\s*SEARCH)", re.M)
+EDIT_REPLY_RX = re.compile(r"^\s*(?:<<<\s*(?:EDIT|SEARCH|EMPTY|APPEND)(?![A-Za-z])|<{5,7}\s*SEARCH)", re.M)
 
 
 def salvage(response: str, rel: str) -> Tuple[str, str]:

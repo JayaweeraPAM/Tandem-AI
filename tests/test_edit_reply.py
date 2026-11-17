@@ -53,4 +53,20 @@ assert fixer.apply_edit_reply(CSS, miss, "style.css")[1:] == (0, 1)
 # a normal full-file reply is still salvaged as a file
 body, how = file_mode.salvage("```css\n" + CSS + "```", "style.css")
 assert how == "fence" and ".card" in body
+
+# second real run (gpt-oss:20b): "append" written as <<<EMPTY, or as a SEARCH of "(empty)" with no closing >>>
+r1 = "<<<EDIT style.css>>>\n<<<EMPTY\n/* Additional utility classes */\n.bg-black\\/40 { background-color: rgba(0, 0, 0, .4); }\n" \
+     "@media (min-width: 768px) {\n  .md\\\\:grid-cols-2 { grid-template-columns: repeat(2, 1fr); }\n}\n\n.w-full { width: 100%; }\n>>>\n"
+r2 = "<<<EDIT style.css>>>\n<<<SEARCH\n(empty)\n===\n.focus\\:outline-none:focus { outline: none; }\n.w-full { width: 100%; }"
+for r in (r1, r2):
+    assert file_mode.salvage(r, "style.css")[1] == "edit"
+    new, n, total = fixer.apply_edit_reply(CSS, r, "style.css")
+    assert (n, total) == (1, 1) and new.startswith(CSS.rstrip("\n")) and new.rstrip().endswith(".w-full { width: 100%; }")
+    assert not write_guard.EDIT_MARKER_RX.search(new) and not write_guard.truncation_problem("style.css", new)
+new = fixer.apply_edit_reply(CSS, r1, "style.css")[0]
+assert ".md\\:grid-cols-2" in new and ".md\\\\:" not in new                    # double escape normalised
+
+# the Reviewer's JSON patch wrote ".bg-black/40" for the file's ".bg-black\/40"
+css2 = ".bg-black\\/40 { color: red; }\n.x { a: b; }\n"
+assert fixer.apply_edits(css2, [(".bg-black/40 {color: red;}", ".bg-black\\/40 { color: blue; }")])[1] == 1
 print("edit reply tests passed")
