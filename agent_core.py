@@ -1354,6 +1354,9 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         enforce_limits(ui, st, only=("max_runtime_min",))
         temp = min(file_mode.TEMP_MAX, file_mode.TEMP_BASE + file_mode.TEMP_STEP * attempt)
         corr = correction if attempt == 0 else (file_mode.correction_line(rel, kind, detail, append) if kind else correction)
+        if kind == "edit":
+            corr = (f"Your last reply was <<<EDIT/<<<SEARCH edit blocks ({detail}). Do NOT send edit blocks: reply "
+                    f"with the COMPLETE contents of {rel}." + (f" {correction}" if correction else ""))
         user = file_mode.build_prompt(goal, step, rel, ctx, quality, corr, append)
         system = file_mode.SYSTEM_RULES
         messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
@@ -1398,6 +1401,28 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
             content, how = "", "truncated"
         else:
             content, how = file_mode.salvage(response, rel)
+        if how == "edit":                                 # SEARCH/REPLACE blocks instead of the file: apply them
+            import fixer
+            new, n, total = fixer.apply_edit_reply(current or "", response, rel) if current else ("", 0, 0)
+            bus.parse("coder", "edit", "file", f"{n}/{total} blocks applied", rel, response, retry_txt)
+            if n:
+                ui.log_terminal(f"Applied {n}/{total} edit block(s) to {rel}")
+                ui._engine_edit = True
+                try:
+                    result = _write_through_tools(ui, rel, new, False)
+                finally:
+                    ui._engine_edit = False
+                if result.startswith("Written ->"):
+                    return True, ""
+                kind, detail = "refused", result.replace("Refused to run write_file: ", "")
+            else:
+                why = ("its SEARCH text matched nothing in the file" if total else
+                       "the file does not exist yet" if not current else "no readable SEARCH/=== block")
+                ui.log_terminal(f"⛔ The Coder sent edit blocks for {rel} but {why}; retrying for the full file",
+                                tag="error")
+                kind, detail = "edit", why
+            ui.log_ai_result(False, detail)
+            continue
         ui.log_ai_step(st.tool_calls, 0, json.dumps({"tool": "write_file", "path": rel, "content": content[:2000]}),
                        "", attempt + 1)
         if not content:

@@ -27,9 +27,40 @@ EXCERPT_RADIUS = 40
 WHOLE_FILE_LINES = 120        # files this short are sent whole (still cheap: the reply is edits, not the file)
 NEAR_IDENTICAL = 0.98
 
-EDIT_RX = re.compile(r"<<<EDIT\s+([^>\n]+?)\s*>>>(.*?)(?=<<<EDIT|\Z)", re.S)
-BLOCK_RX = re.compile(r"<<<SEARCH[ \t]*\n(.*?)\n?===[ \t]*\n(.*?)\n?>>>", re.S)
+EDIT_RX = re.compile(r"<<<\s*EDIT\s+([^>\n]+?)\s*>>>(.*?)(?=<<<\s*EDIT|\Z)", re.S)
+# The closing ">>>" is optional: small models often drop it on the last block or end with <<<END>>> / a fence.
+BLOCK_RX = re.compile(r"<<<\s*SEARCH[ \t]*\n(.*?)\n?={3,7}[ \t]*\n(.*?)"
+                      r"(?:\n?>>>[^\n]*|(?=\n?<<<\s*(?:SEARCH|EDIT|END))|\Z)", re.S)
 GIT_RX = re.compile(r"<{5,7}\s*SEARCH[ \t]*\n(.*?)\n?={5,7}[ \t]*\n(.*?)\n?>{5,7}(?:\s*REPLACE)?", re.S)
+TRAIL_JUNK = re.compile(r"(?:\n[ \t]*(?:```[\w-]*|<<<\s*END\s*>>>|>{1,3})[ \t]*)+\s*$")
+
+
+def _clean(s: str) -> str:
+    return TRAIL_JUNK.sub("", "\n" + LINE_NO.sub("", s)).lstrip("\n").rstrip()
+
+
+def _blocks(body: str) -> List[Tuple[str, str]]:
+    body = re.sub(r"^[ \t]*```[\w-]*[ \t]*$", "", body, flags=re.M)     # fences around the blocks
+    git = GIT_RX.findall(body)
+    return [(_clean(s), _clean(r)) for s, r in (git or BLOCK_RX.findall(body))]
+
+
+def _visible(reply: str) -> str:
+    return (reply or "").split("</think>")[-1]
+
+
+def has_edit_blocks(reply: str) -> bool:
+    import file_mode
+    return bool(file_mode.EDIT_REPLY_RX.search(_visible(reply)))
+
+
+def apply_edit_reply(text: str, reply: str, rel: str) -> Tuple[str, int, int]:
+    """Apply an edit-block reply to `text` (the current file). -> (new_text, applied, total)."""
+    edits = parse_edits(reply, rel)
+    if not edits:
+        return text, 0, 0
+    new, n = apply_edits(text, edits)
+    return new, n, len(edits)
 LINE_NO = re.compile(r"^\s*\d+\s*[|:]\s?", re.M)
 
 EDIT_SYSTEM = ("You fix ONE file with small, exact edits. Reply ONLY with edit blocks, nothing else:\n"
@@ -102,22 +133,21 @@ def excerpt(text: str, nums: List[int], radius: int = EXCERPT_RADIUS) -> str:
 
 
 def parse_edits(reply: str, rel: str) -> List[Tuple[str, str]]:
+    reply = _visible(reply)
     edits = []
-    blocks = EDIT_RX.findall(reply or "")
-    bodies = [b for f, b in blocks if f.strip().strip("`'\"") in (rel, Path(rel).name)] if blocks else [reply or ""]
+    blocks = EDIT_RX.findall(reply)
+    names = (rel.replace("\\", "/"), Path(rel).name)
+    bodies = [b for f, b in blocks if f.strip().strip("`'\"").replace("\\", "/") in names] if blocks else [reply]
     for body in bodies:
-        for s, r in BLOCK_RX.findall(body) + GIT_RX.findall(body):
-            edits.append((LINE_NO.sub("", s), LINE_NO.sub("", r)))
+        edits.extend(_blocks(body))
     return edits
 
 
 def parse_edits_all(reply: str) -> Dict[str, List[Tuple[str, str]]]:
     """Edit blocks grouped by the file they name."""
     out: Dict[str, List[Tuple[str, str]]] = {}
-    for f, body in EDIT_RX.findall(reply or ""):
-        name = f.strip().strip("`'\"")
-        for s_, r_ in BLOCK_RX.findall(body) + GIT_RX.findall(body):
-            out.setdefault(name, []).append((LINE_NO.sub("", s_), LINE_NO.sub("", r_)))
+    for f, body in EDIT_RX.findall(_visible(reply)):
+        out.setdefault(f.strip().strip("`'\"").replace("\\", "/"), []).extend(_blocks(body))
     return out
 
 
@@ -221,7 +251,14 @@ class Fixer:
         if edits:
             new, n = apply_edits(text, edits)
             self.log(f"Coder edit for {rel}: {n}/{len(edits)} block(s) applied")
+            if not n:
+                self._bump("edits_unmatched")
+                self.log(f"Coder edit for {rel}: the SEARCH text matched nothing in the file - not saved")
             return n > 0 and self._apply(rel, new, "Coder edit")
+        if has_edit_blocks(reply):                     # edit markers we could not read: never save them as the file
+            self._bump("edits_unreadable")
+            self.log(f"Coder reply for {rel} had edit markers but no readable SEARCH/=== block - not saved")
+            return False
         import file_mode                                # a full file came back instead of edits
         body, how = file_mode.salvage(reply, rel)
         if not body:

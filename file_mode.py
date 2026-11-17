@@ -155,11 +155,18 @@ def lenient_json_write(text: str, rel: str) -> Tuple[str, str]:
     return body.rstrip("\n") + "\n", "json-lenient"
 
 
+EDIT_REPLY_RX = re.compile(r"^\s*(?:<<<\s*(?:EDIT|SEARCH)(?![A-Za-z])|<{5,7}\s*SEARCH)", re.M)
+
+
 def salvage(response: str, rel: str) -> Tuple[str, str]:
-    """(content, how). how in block | json | fence | inline | raw | truncated | ''. Content '' = nothing usable."""
+    """(content, how). how in block | json | fence | inline | raw | truncated | edit | ''. Content '' = nothing
+    usable. 'edit' = the reply is SEARCH/REPLACE edit blocks, not a file: the caller applies them to the current
+    file (it must never be written as the file's content)."""
     t = (response or "").strip()
     if "</think>" in t:
         t = t.split("</think>")[-1].strip()
+    if EDIT_REPLY_RX.search(t):                                  # (<<<END>>> alone is the file block format)
+        return "", "edit"
     ext = Path(rel).suffix.lower()
     pr = reply_parse.parse_reply(t)
     if pr.kind == "delimited" and pr.truncated:

@@ -233,6 +233,11 @@ class Api:
         self.events_q = EventQueue()
         self.ui = WebDelegate(self.events_q, workspace)
         self._window = None
+        try:                                   # session log (logs/session-*.jsonl), as the Tk window does
+            from monitor import bus
+            bus.open_session()
+        except Exception:
+            pass
 
     def bind_window(self, window):
         self._window = window
