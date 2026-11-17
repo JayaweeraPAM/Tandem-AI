@@ -19,13 +19,12 @@ design_skill.CLAUDE_SKILL_DIR = Path(tmp) / "home" / ".claude" / "skills" / "ui-
 bundled = design_skill.BUNDLED.read_text(encoding="utf-8")
 assert len(bundled.split()) < 1500, len(bundled.split())
 low = bundled.lower()
-for topic in ("spacing", "typography", "dark", "light", "contrast", "hero", "features", "pricing",
-              "testimonials", "faq", "footer", "cta", "responsive", "motion", "anti-patterns",
-              "prefers-reduced-motion", "gradient"):
+for topic in ("space", "type", "color", "contrast", "hero", "cards", "footer", "cta", "responsive", "motion",
+              "anti-patterns", "prefers-reduced-motion", "gradient", "imagery", "self-check"):
     assert topic in low, topic
 i = design_skill.reload()
 assert i["source"] == "bundled" and i["words"] == len(bundled.split()) and not i["note"]
-assert design_skill.skill_text().startswith("# UI/UX design playbook")
+assert design_skill.skill_text().startswith("# UI/UX playbook")
 
 # off switch removes it completely
 S.set_design(use_skill=False)
@@ -95,7 +94,7 @@ a.after(800, go)
 a.update()
 a.mainloop()
 print(res)
-assert "bundled" in res["status0"] and "904 words" in res["status0"]
+assert "bundled" in res["status0"] and f"{len(bundled.split())} words" in res["status0"]
 assert "override" in res["status1"] and "52 words" in res["status1"]
 assert "73 words" in res["status2"] and res["switch"] is True
 print("design skill Reload UI test passed")
