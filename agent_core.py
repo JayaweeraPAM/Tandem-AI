@@ -1453,7 +1453,7 @@ def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
             if choice != "Try again":
                 raise RunStopped(f"could not produce {rel}")
         written.append(os.path.basename(rel))
-    okc, fails, files = step_check.check_step(ws, step, goal)
+    okc, fails, files = step_check.check_step(ws, step, goal, plan=getattr(ui, "plan", None))
     rounds = 0
     reviewed = False
     while not okc:
@@ -1480,7 +1480,7 @@ def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
                 rel, "check", guidance or "; ".join(fails)), current=before.get(rel, ""))
             if not ok:
                 break
-        okc, fails, files = step_check.check_step(ws, step, goal)
+        okc, fails, files = step_check.check_step(ws, step, goal, plan=getattr(ui, "plan", None))
         if not okc and all(_read_text(ws, t) == before[t] for t in targets) and not reviewed:
             rounds = file_mode.MAX_FIX_ROUNDS          # rewrite changed nothing: stop repeating, go to the Reviewer
     if okc:
@@ -1522,7 +1522,7 @@ def _escalate_write(ui, goal, step, path: str, fails, n: int) -> dict:
     res = execute_tool(pr.tool_json, ui)
     if not res.startswith("Written ->"):
         return {"ok": False, "reason": f"the Brain's version of {path} was refused: {res[:300]}"}
-    ok, fails2, files = step_check.check_step(ws, step, goal)
+    ok, fails2, files = step_check.check_step(ws, step, goal, plan=getattr(ui, "plan", None))
     if ok:
         ui.verified_files.update(files)
         return {"ok": True, "message": f"{path} written by the Brain and verified by the engine"}
@@ -1679,7 +1679,7 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
             absp = wp if os.path.isabs(wp) else os.path.join(ws, wp)
             rel = os.path.relpath(os.path.abspath(absp), os.path.abspath(ws)).replace(os.sep, "/") if wp else ""
             ui._step_writes[rel] = ui._step_writes.get(rel, 0) + 1
-            okc, fails, files = step_check.check_step(ws, step, goal)
+            okc, fails, files = step_check.check_step(ws, step, goal, plan=getattr(ui, "plan", None))
             if files:
                 if okc:
                     ui.verified_files.update(files)

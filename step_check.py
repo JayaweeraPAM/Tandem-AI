@@ -117,7 +117,23 @@ def check_html(ws: Path, rel: str, spec_text: str) -> List[str]:
     return fails
 
 
-def check_css(ws: Path, rel: str, spec_text: str) -> List[str]:
+COVERAGE_CODES = ("css-missing-class", "hamburger")     # whole-page checks: only once the file is FINAL in the plan
+
+
+def later_files(plan, step) -> set:
+    """Files that a LATER, still-pending step of the plan will write (so this step need not complete them)."""
+    if plan is None:
+        return set()
+    steps = list(getattr(plan, "steps", []) or [])
+    try:
+        i = next(k for k, s in enumerate(steps) if s is step or s.id == step.id)
+    except StopIteration:
+        return set()
+    return {f.strip() for s in steps[i + 1:] if getattr(s, "status", "pending") not in ("done", "superseded")
+            for f in (s.files or []) if f and f.strip()}
+
+
+def check_css(ws: Path, rel: str, spec_text: str, final: bool = True) -> List[str]:
     css = (ws / rel).read_text(encoding="utf-8", errors="replace")
     fails = []
     if ":root" not in css or not re.search(r"--[\w-]+\s*:", css):
@@ -125,12 +141,12 @@ def check_css(ws: Path, rel: str, spec_text: str) -> List[str]:
     if "@tailwind" in css or "@apply" in css:
         fails.append("no utility frameworks: write plain CSS classes (no @tailwind / @apply)")
     html = ws / "index.html"
-    if html.is_file():
+    if final and html.is_file():
         d = _Doc()
         d.feed(html.read_text(encoding="utf-8", errors="replace"))
         undefined = sorted(c for c in d.classes if not re.search(rf"\.{re.escape(c)}(?![\w-])", css))
-        if len(undefined) > 3:
-            fails.append("classes used in index.html but not defined in " + rel + ": " + ", ".join(undefined[:8]))
+        if len(undefined) > 3:          # the COMPLETE list: a partial list costs one more full rewrite per round
+            fails.append("classes used in index.html but not defined in " + rel + ": " + ", ".join(undefined))
     if re.search(r"warm", spec_text, re.IGNORECASE):
         m = re.search(r"--(?:bg|background|surface)[\w-]*\s*:\s*#([0-9a-fA-F]{6})", css)
         if m:
@@ -155,12 +171,15 @@ def check_js(ws: Path, rel: str, spec_text: str) -> List[str]:
     return fails[:6]
 
 
-def check_step(workspace, step, goal: str = "") -> Tuple[bool, List[str], List[str]]:
-    """(ok, failed checks, files checked). ok only when the step lists files, all exist and every check passes."""
+def check_step(workspace, step, goal: str = "", plan=None) -> Tuple[bool, List[str], List[str]]:
+    """(ok, failed checks, files checked). ok only when the step lists files, all exist and every check passes.
+    Whole-page coverage checks (every HTML class has a rule, hamburger hidden on desktop) apply only when no later
+    pending step of `plan` writes the same file: a 'tokens and reset' step is not asked for the whole stylesheet."""
     ws = Path(workspace)
     files = [f.strip() for f in (step.files or []) if f and f.strip()]
     if not files:
         return False, [], []
+    later = later_files(plan, step)
     spec_text = f"{step.title}\n{step.instruction}\n{step.acceptance_check}"
     fails: List[str] = []
     for rel in files:
@@ -181,13 +200,13 @@ def check_step(workspace, step, goal: str = "") -> Tuple[bool, List[str], List[s
         if ext in (".html", ".htm"):
             fails += check_html(ws, rel, spec_text)
         elif ext == ".css":
-            fails += check_css(ws, rel, spec_text)
+            fails += check_css(ws, rel, spec_text, final=rel not in later)
         elif ext == ".js":
             fails += check_js(ws, rel, spec_text)
     # cross-file consistency lint (code, no model): only findings that must be fixed in this step's files
     if not fails:
         for f in lint.lint_project(ws, only_files=files):
-            if f.sev == "error":
+            if f.sev == "error" and not (f.code in COVERAGE_CODES and f.file in later):
                 fails.append(f.text())
     return (not fails), fails, files
 

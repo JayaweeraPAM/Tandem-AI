@@ -33,6 +33,7 @@ GOALS = {"kiln": "Build a single-page landing page for Kiln Coffee, a small-batc
                  "section with 3 drink cards, an about section, and a footer with address and hours. Warm dark "
                  "palette, responsive from 375px to 1440px."}
 LOCAL_KINDS = ("ollama",)
+GOAL_TYPE = "Web Design"
 
 
 class HeadlessUI:
@@ -112,16 +113,16 @@ def run_once(engine: str, goal: str, run_dir: Path) -> dict:
     try:
         if engine != "solo":
             raise SystemExit(f"engine {engine} is not implemented yet")
-        plan, brief = agent_core.generate_plan(ui, goal, "Write code", "", "")
+        plan, brief = agent_core.generate_plan(ui, goal, GOAL_TYPE, "", "")
         ui.plan_brief = brief
-        agent_core.agent_loop(ui, goal, "Write code", llm.resolve_role("coder").get("model", ""), plan, "", "")
+        agent_core.agent_loop(ui, goal, GOAL_TYPE, llm.resolve_role("coder").get("model", ""), plan, "", "")
     except Exception as e:                                       # PlannerFailed, RunStopped, crashes: recorded, not hidden
         outcome = f"{type(e).__name__}: {e}"[:300]
     finally:
         agent_core.call_role, llm.call_role, write_guard.atomic_write, verifier.verify = (
             real_call, real_call, real_write, real_verify)
     wall = time.time() - t0
-    final = verifier.verify(ws, goal)
+    final = verifier.verify(ws, goal, design=True, image_needs=getattr(ui, 'image_needs', None), tier='normal')
     m["files_written"] = len(writes)
     m["writes_total"] = sum(writes.values())
     return {"outcome": outcome, "wall_s": round(wall, 1), "cloud_calls": dict(m["cloud_calls"]),
@@ -129,6 +130,10 @@ def run_once(engine: str, goal: str, run_dir: Path) -> dict:
             "cloud_tokens_total": sum(m["cloud_tokens"].values()), "coder_calls": m["coder_calls"],
             "coder_tokens": m["coder_tokens"], "files_written": m["files_written"], "writes_total": m["writes_total"],
             "files_rewritten": m["files_rewritten"], "verifier_runs": m["verifier_runs"],
+            "images": (ui.image_result or {}).get("report", "no image needs") if getattr(ui, "image_result", None) else "no image needs",
+            "attribution": (ws / "ATTRIBUTION.md").is_file(),
+            "design_fail_rows": [f"{r.viewport} {r.check}: {r.detail[:90]}" for r in final.rows
+                                 if r.check.startswith("design:") and not r.ok][:12],
             "verifier_defects": m["verifier_defects"], "final_pass": final.passed,
             "final_failures": [f"{r.viewport}px {r.check}: {r.detail[:100]}" for r in final.failures()][:12]
             + ([final.error] if final.error else []), "files": sorted(writes), "workspace": str(ws)}

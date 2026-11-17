@@ -29,3 +29,25 @@ assert any("hero.png" in f for f in step_check.check_html(ws, "index.html", step
 
 assert llm.role_options({"model": "gpt-oss:20b"}, "ollama", "coder").think == "low"
 print("review stage tests passed")
+
+# ── a "tokens + reset" step is not asked for the whole stylesheet; the LAST style.css step gets the full list ──
+from plan import Plan as _P  # noqa: E402
+ws2 = Path(tempfile.mkdtemp())
+classes = ["about", "about-copy", "about-media", "brand-blurb", "btn", "card-content", "copyright", "footer-contact",
+           "hero-media", "menu-grid"]
+(ws2 / "index.html").write_text("<!DOCTYPE html><html lang=\"en\"><head><title>K</title><link rel=\"stylesheet\" "
+                                "href=\"style.css\"></head><body><header><nav><a href=\"#a\">A</a></nav></header><main>"
+                                "<h1>Kiln</h1>" + "".join(f'<div class="{c}">x</div>' for c in classes)
+                                + "<h2>About</h2></main><footer>f</footer></body></html>", encoding="utf-8")
+(ws2 / "style.css").write_text(":root{--bg:#1a1210;--text:#f3e6d8}\n*,*::before{box-sizing:border-box}\n"
+                               "body{margin:0;background:var(--bg);color:var(--text)}\n.container{max-width:1200px}\n",
+                               encoding="utf-8")
+pl = _P.from_data({"complexity": "low", "reasoning": "r", "steps": [
+    {"id": "s2", "title": "Create style.css tokens, reset, and base utilities", "instruction": "tokens", "files": ["style.css"]},
+    {"id": "s3", "title": "Append layout and component styles to style.css", "instruction": "append components",
+     "files": ["style.css"]}]})
+ok2, f2, _ = step_check.check_step(ws2, pl.steps[0], "landing page", plan=pl)
+assert ok2, f2
+ok3, f3, _ = step_check.check_step(ws2, pl.steps[1], "landing page", plan=pl)
+assert not ok3 and all(c in " ".join(f3) for c in classes), f3   # ALL ten names at once, not the first eight
+print("coverage deferral tests passed")
