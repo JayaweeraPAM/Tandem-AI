@@ -661,7 +661,9 @@ def parse_plan_reply(text: str, ctx: dict) -> Plan:
     plan.image_needs_raw = data.get("image_needs")
     if ctx.get("use_rb"):
         plan.sections = read_sections(data)
-        validate_components(plan, ctx)
+        # no components planned: the run builds without React Bits (see run_agent) instead of failing the plan
+        if any(s["components"] for s in plan.sections):
+            validate_components(plan, ctx)
     return plan
 
 

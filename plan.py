@@ -371,19 +371,48 @@ class Plan:
 
 
 def read_sections(data: dict) -> List[dict]:
-    """The Planner's per-section component choices. Raises PlanError if malformed."""
+    """The Planner's per-section component choices, normalised. Missing -> [] (the run then builds without
+    React Bits). Accepts the shapes models actually send: a list of {"name","components"}, a {name: [ids]}
+    map, a list of plain section names, "components" as one string / comma list / [{"id": ...}], and the
+    list nested under design_brief. Raises PlanError only for content that cannot be read at all."""
     raw = data.get("sections")
+    if raw is None and isinstance(data.get("design_brief"), dict):
+        raw = data["design_brief"].get("sections")
+    if raw is None or raw == "" or raw == {}:
+        return []
+    if isinstance(raw, dict):                                   # {"hero": ["aurora"], ...}
+        raw = [{"name": k, "components": v} for k, v in raw.items()]
     if not isinstance(raw, list):
         raise PlanError('"sections" must be an array of {"name", "components"} objects')
+
+    def ids(comps, i):
+        if comps is None:
+            return []
+        if isinstance(comps, str):
+            comps = [c for c in re.split(r"[,\s]+", comps) if c]
+        if isinstance(comps, dict):
+            comps = [comps]
+        if not isinstance(comps, list):
+            raise PlanError(f'sections[{i}].components must be an array of component id strings')
+        out_ids = []
+        for c in comps:
+            if isinstance(c, dict):
+                c = c.get("id") or c.get("component") or c.get("name") or ""
+            if not isinstance(c, str):
+                raise PlanError(f'sections[{i}].components must be an array of component id strings')
+            if c.strip():
+                out_ids.append(c.strip())
+        return out_ids
+
     out = []
     for i, item in enumerate(raw):
+        if isinstance(item, str):                              # just a section name
+            item = {"name": item, "components": []}
         if not isinstance(item, dict):
             raise PlanError(f"sections[{i}] must be an object")
-        comps = item.get("components", [])
-        if not isinstance(comps, list) or not all(isinstance(c, str) for c in comps):
-            raise PlanError(f'sections[{i}].components must be an array of component id strings')
-        out.append({"name": str(item.get("name") or f"section {i + 1}").strip(),
-                    "components": [c.strip() for c in comps if c.strip()]})
+        comps = item.get("components", item.get("component", item.get("ids")))
+        out.append({"name": str(item.get("name") or item.get("section") or f"section {i + 1}").strip(),
+                    "components": ids(comps, i)})
     return out
 
 
