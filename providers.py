@@ -217,12 +217,16 @@ class LLMProvider:
         """Lines as soon as they arrive. requests' iter_lines buffers 512 bytes first, which turns a
         token stream into bursts; reading byte-wise delivers each token when the server sends it."""
         buf = bytearray()
-        for chunk in r.iter_content(chunk_size=1):
-            if chunk == b"\n":
-                yield bytes(buf)
-                buf.clear()
-            else:
-                buf += chunk
+        try:
+            for chunk in r.iter_content(chunk_size=1):
+                if chunk == b"\n":
+                    yield bytes(buf)
+                    buf.clear()
+                else:
+                    buf += chunk
+        except requests.exceptions.RequestException as e:
+            # a stream cut mid-reply (ChunkedEncodingError, reset) is a retryable connection problem, never a crash
+            raise ProviderError("connection", f"the stream was cut off: {type(e).__name__}") from e
         if buf:
             yield bytes(buf)
 

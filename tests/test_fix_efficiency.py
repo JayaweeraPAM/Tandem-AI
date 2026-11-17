@@ -170,3 +170,21 @@ assert "edit markers" in write_guard.check_write(
     "script.js", "<<<EDIT script.js>>>\n<<<SEARCH\nx\n===\ny\n>>>\nconst a = 1; const b = 2; console.log(a + b);\n", None, False)
 assert write_guard.check_write("script.js", "const a = '<<<';\nconst b = 2;\nconsole.log(a, b, a + b);\n", None, False) == ""
 print("edit-marker guard passed")
+
+# the second real run: Ollama cut the stream mid-reply (ChunkedEncodingError) and the whole run crashed
+import requests  # noqa: E402
+import providers  # noqa: E402
+
+
+class CutStream:
+    def iter_content(self, chunk_size=1):
+        yield b"a"
+        raise requests.exceptions.ChunkedEncodingError("Response ended prematurely")
+
+
+try:
+    list(providers.LLMProvider._lines(CutStream()))
+    raise AssertionError("no error raised")
+except ProviderError as e:
+    assert e.kind == "connection" and e.retryable, e
+print("cut stream becomes a retryable provider error")
