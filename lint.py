@@ -361,6 +361,75 @@ def js_syntax(path: Path) -> Optional[str]:
 
 
 # ── the lint ────────────────────────────────────────────────────────────────────────────────────────
+def _html_elements(html_text: str) -> list:
+    """[(tag, id, classes, parent_index)] for every element, in document order."""
+    from html.parser import HTMLParser
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+    els, stack = [], []
+
+    class P(HTMLParser):
+        def handle_starttag(self, tag, attrs):
+            a = dict(attrs)
+            els.append((tag, a.get("id") or "", set((a.get("class") or "").split()), stack[-1] if stack else -1))
+            if tag not in VOID:
+                stack.append(len(els) - 1)
+
+        def handle_endtag(self, tag):
+            for k in range(len(stack) - 1, -1, -1):
+                if els[stack[k]][0] == tag:
+                    del stack[k:]
+                    break
+    P().feed(html_text)
+    return els
+
+
+def _matches(el, sel: str) -> bool:
+    tag, eid, classes, _ = el
+    m = re.fullmatch(r"([a-zA-Z][\w-]*)?((?:[#.][\w-]+)*)", sel.strip())
+    if not m:
+        return False
+    if m.group(1) and m.group(1).lower() != tag:
+        return False
+    for kind, name in re.findall(r"([#.])([\w-]+)", m.group(2)):
+        if (kind == "#" and eid != name) or (kind == "." and name not in classes):
+            return False
+    return True
+
+
+NESTED_ASSIGN = re.compile(r"(?:const|let|var)\s+(\w+)\s*=\s*document\.(?:getElementById\(\s*['\"]([\w-]+)['\"]\s*\)|"
+                           r"querySelector\(\s*['\"]([^'\"]+)['\"]\s*\))")
+
+
+def _nested_lookup_checks(name: str, src: str, html_text: str) -> List[Finding]:
+    """`el.querySelector(sel)` where el ITSELF matches sel and has no descendant that does -> always null.
+    (e.g. #nav-menu is also .nav-links, so navMenu.querySelector('.nav-links') returns null.)"""
+    els = _html_elements(html_text)
+    out = []
+
+    def descendants(i):
+        kids, frontier = [], {i}
+        for k, e in enumerate(els):
+            if e[3] in frontier:
+                kids.append(k)
+                frontier.add(k)
+        return kids
+    for m in NESTED_ASSIGN.finditer(src):
+        var, eid, sel = m.group(1), m.group(2), m.group(3)
+        idx = next((k for k, e in enumerate(els) if (eid and e[1] == eid) or (sel and _matches(e, sel))), None)
+        if idx is None:
+            continue
+        for c in re.finditer(rf"\b{re.escape(var)}\??\.querySelector(All)?\(\s*['\"]([^'\"]+)['\"]", src):
+            inner = c.group(2)
+            if _matches(els[idx], inner) and not any(_matches(els[k], inner) for k in descendants(idx)):
+                ln = src[:c.start()].count("\n") + 1
+                what = f"#{eid}" if eid else sel
+                out.append(Finding(name, ln, f"{var}.querySelector{c.group(1) or ''}('{inner}') is always "
+                                   f"{'empty' if c.group(1) else 'null'}: {what} itself is '{inner}' and has no "
+                                   f"descendant matching it", f"use {var} directly instead of looking inside it",
+                                   code="js-nested-self"))
+    return out
+
+
 def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False) -> List[Finding]:
     """Lint index.html + *.css + *.js in `ws`. `only_files` keeps findings that must be fixed in those files.
     `final=True` also reports references to files that do not exist yet (use after all files are written)."""
@@ -413,6 +482,16 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                                        f"write {prop}: calc({val[:40].replace(';', '')})", code="css-calc"))
                 if val.count("(") != val.count(")"):
                     out.append(Finding(name, ln, f"unbalanced parentheses in '{prop}: {val[:40]}'", "close the )", code="css"))
+                import autofix
+                why = autofix.invalid_reason(prop, val)
+                if why and "var()" not in why:
+                    out.append(Finding(name, ln, f"invalid value '{prop}: {autofix.sanitize(val)[0][:50]}': {why}",
+                                       "the engine drops it; use a token or a plain CSS value", code="css-invalid"))
+        first_rule = re.search(r"^[^@\s/][^{;]*\{", re.sub(r"/\*.*?\*/", "", css, flags=re.S), re.M)
+        for m in re.finditer(r"@import[^;]+;", css):
+            if first_rule and css.find(m.group(0)) > css.find(first_rule.group(0)):
+                out.append(Finding(name, css[:m.start()].count("\n") + 1, "@import after other rules is ignored by "
+                                   "the browser", "move it to the top of the file", code="css-import"))
     rules_by_file = {name: parse_css(css)[0] for name, css in css_text.items()}
     for name, rules in rules_by_file.items():
         for r in rules:
@@ -488,6 +567,8 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                                            + (" (guarded)" if guarded else ""),
                                            "add the element to index.html or guard the null with `if (el)`",
                                            "warn" if guarded else "error", "js-selector"))
+        if html_text:
+            out += _nested_lookup_checks(name, src, html_text)
         if css_text:
             seen = set()
             for i, line in enumerate(lines, 1):

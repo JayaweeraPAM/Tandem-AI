@@ -136,8 +136,11 @@ def restore_if_damaged(workspace, target) -> Optional[int]:
 
 
 def atomic_write(target, body: str) -> None:
-    """Write to a temp file, verify, then replace. A crash can never leave a half-written file."""
+    """Write to a temp file, verify, then replace. A crash can never leave a half-written file.
+    Code files are sanitized on the way (soft hyphens, zero-width and other invisible characters removed)."""
     t = Path(target)
+    import autofix
+    body = autofix.sanitize_file_body(str(t), body)
     t.parent.mkdir(parents=True, exist_ok=True)
     tmp = t.with_name(t.name + ".tandem-tmp")
     data = body.encode("utf-8")

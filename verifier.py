@@ -281,21 +281,90 @@ def _click(page, el, what: str, w: int, rows: List[Row]) -> bool:
         return False
 
 
+def _spec(sel: str) -> tuple:
+    s = re.sub(r":not\(([^)]*)\)", r" \1", sel)
+    a = len(re.findall(r"#[\w-]+", s))
+    b = len(re.findall(r"\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+", s))
+    c = len(re.findall(r"(?:^|[\s>+~])[a-zA-Z][\w-]*|::[\w-]+", s))
+    return (a, b, c)
+
+
+def explain_hidden(page, sel: str, state_classes) -> str:
+    """Why is `sel` still hidden although JS added a state class? Ask Chrome (CDP) which rules set display /
+    visibility on it, and name the winning rule and its specificity versus the state-class rule."""
+    try:
+        cdp = page.context.new_cdp_session(page)
+        cdp.send("DOM.enable")
+        cdp.send("CSS.enable")
+        root = cdp.send("DOM.getDocument", {"depth": 0})["root"]["nodeId"]
+        nid = cdp.send("DOM.querySelector", {"nodeId": root, "selector": sel})["nodeId"]
+        matched = cdp.send("CSS.getMatchedStylesForNode", {"nodeId": nid}).get("matchedCSSRules") or []
+    except Exception as e:
+        return f"(could not inspect styles: {type(e).__name__})"
+    decl = []                                                # (order, selector, prop, value, specificity, important)
+    for order, r in enumerate(matched):
+        rule = r.get("rule") or {}
+        if rule.get("origin") != "regular":
+            continue
+        sels = (rule.get("selectorList") or {}).get("selectors") or []
+        idx = r.get("matchingSelectors") or [0]
+        best = max((sels[i] for i in idx if i < len(sels)), key=lambda s: _spec(s.get("text", "")), default={"text": "?"})
+        text = best.get("text", "?")
+        sp = best.get("specificity")
+        spec = (sp.get("a", 0), sp.get("b", 0), sp.get("c", 0)) if isinstance(sp, dict) else _spec(text)
+        for p in (rule.get("style") or {}).get("cssProperties") or []:
+            if p.get("name") in ("display", "visibility") and p.get("value") and not p.get("disabled"):
+                decl.append((order, text, p["name"], p["value"], spec, bool(p.get("important"))))
+    for prop in ("display", "visibility"):
+        ds = [d for d in decl if d[2] == prop]
+        if not ds:
+            continue
+        win = max(ds, key=lambda d: (d[5], d[4], d[0]))
+        hidden_val = (prop == "display" and win[3].startswith("none")) or (prop == "visibility" and win[3] == "hidden")
+        if not hidden_val:
+            continue
+        state = [d for d in ds if any(f".{c}" in d[1] for c in state_classes)]
+        fmt = lambda s: ",".join(map(str, s))  # noqa: E731
+        if state:
+            st = state[-1]
+            return (f"`{win[1]}` ({fmt(win[4])}) sets {prop}: {win[3]} and beats `{st[1]}` ({fmt(st[4])}), so the "
+                    f"state class never shows the menu -> make the open rule at least as specific, e.g. "
+                    f"`{win[1]}.{sorted(state_classes)[0]} {{ {prop}: {st[3]} }}`")
+        return (f"`{win[1]}` ({fmt(win[4])}) sets {prop}: {win[3]} and NO rule uses the state class "
+                f"'{', '.join(sorted(state_classes))}' -> add `{win[1]}.{sorted(state_classes)[0]} {{ {prop}: "
+                f"{'flex' if prop == 'display' else 'visible'} }}`")
+    return ""
+
+
 def _menu_flow(page, hb, w: int) -> List[Row]:
     rows: List[Row] = []
     exp_before = hb.get_attribute("aria-expanded")
+    target = hb.get_attribute("aria-controls")
+    sel = f"#{target}" if target else MENU_SEL
+    cls_js = "s => { const e = document.querySelector(s); return e ? [...e.classList] : null; }"
+    before = set(page.evaluate(cls_js, sel) or [])
     if not _click(page, hb, "the hamburger button", w, rows):
         return rows
     page.wait_for_timeout(350)
-    target = hb.get_attribute("aria-controls")
-    sel = f"#{target}" if target else MENU_SEL
     v = page.evaluate(JS_VISIBLE, sel)
     inside = bool(v.get("found")) and v.get("left", -1) >= -1 and v.get("right", 9e9) <= v.get("vw", 0) + 1 \
         and v.get("bottom", 0) > 0
-    rows.append(Row(w, "menu visible inside the viewport after click", bool(v.get("visible")) and inside,
-                    "" if v.get("visible") and inside else
-                    ("menu element not found" if not v.get("found") else "the menu is not visible/inside the viewport after clicking the hamburger"),
-                    "script.js"))
+    opened = bool(v.get("visible")) and inside
+    detail, owner = "", "script.js"
+    if not opened:
+        added = set(page.evaluate(cls_js, sel) or []) - before
+        if not v.get("found"):
+            detail = "menu element not found"
+        elif added:                       # JS did its job (state class added): the CSS does not show the menu
+            why = explain_hidden(page, sel, added) if not v.get("visible") else ""
+            owner = "style.css"
+            detail = (f"script.js added class '{', '.join(sorted(added))}' to {sel} but it is "
+                      + ("still hidden: " + why if why else
+                         ("still hidden" if not v.get("visible") else "outside the viewport"))
+                      + "")
+        else:
+            detail = f"clicking the hamburger did not change {sel} (no state class added): wire the click handler to it"
+    rows.append(Row(w, "menu visible inside the viewport after click", opened, detail, owner))
     exp = hb.get_attribute("aria-expanded")
     rows.append(Row(w, "aria-expanded flips to true", exp == "true",
                     "" if exp == "true" else f"aria-expanded is {exp!r} after the click (was {exp_before!r}): set it in the click handler",
@@ -318,6 +387,10 @@ def _menu_flow(page, hb, w: int) -> List[Row]:
         page.wait_for_timeout(450)
         v3 = page.evaluate(JS_VISIBLE, sel)
         closed = not v3.get("visible")
+    if not opened:                          # cannot test closing a menu that never opened: same root cause as above
+        rows.append(Row(w, "clicking a menu link closes it", False,
+                        "not testable: the menu never opened (fix the row above first)", owner, advisory=True))
+        return rows
     rows.append(Row(w, "clicking a menu link closes it", closed,
                     "" if closed else "the menu stays open after a link click", "script.js"))
     return rows
