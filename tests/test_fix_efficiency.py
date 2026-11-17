@@ -1,0 +1,165 @@
+"""Replays the Kiln Coffee fix-loop run: every waste it showed is now prevented or diagnosed.
+Run: python tests/test_fix_efficiency.py (browser parts need Playwright)."""
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+tmp = tempfile.mkdtemp()
+os.environ["APPDATA"] = tmp
+os.environ["USERPROFILE"] = tmp
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import autofix  # noqa: E402
+import fixer  # noqa: E402
+import lint  # noqa: E402
+import llm  # noqa: E402
+import step_check  # noqa: E402
+import verifier  # noqa: E402
+from providers import ProviderError  # noqa: E402
+
+HTML = """<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kiln</title><link rel="stylesheet" href="style.css"></head><body>
+<header class="site-header"><button class="menu-toggle" aria-controls="nav-menu" aria-expanded="false" aria-label="Menu">=</button>
+<nav id="nav-menu" class="nav-links"><a href="#about">About</a></nav></header>
+<main><section id="hero" class="hero"><div class="hero-content"><h1 class="hero-title">Kiln Coffee</h1></div></section>
+<section id="about"><h2>About</h2><p>We roast on Tuesdays.</p></section></main><footer>f</footer>
+<script src="script.js"></script></body></html>"""
+
+
+def ws_with(css, js="", html=HTML):
+    ws = Path(tempfile.mkdtemp())
+    (ws / "index.html").write_text(html, encoding="utf-8")
+    (ws / "style.css").write_text(css, encoding="utf-8")
+    (ws / "script.js").write_text(js, encoding="utf-8")
+    return ws
+
+
+# 1. nested querySelector that is always null (#nav-menu IS .nav-links)
+ws = ws_with(":root{--a:#fff}", "const navMenu = document.getElementById('nav-menu');\n"
+                                "const navLinks = navMenu?.querySelector('.nav-links');\n")
+f = [x for x in lint.lint_project(ws) if x.code == "js-nested-self"]
+assert f and "always null" in f[0].msg and f[0].line == 2, f
+
+# 3 + 4. @import moved to the top; soft / non-breaking hyphens stripped; invalid values flagged and dropped
+css = (":root{--accent:#d98c3f}\n.logo{white-space:nor­w‑space;font-weight:700}\n"
+       ".btn:hover{background:darken(var(--accent),10%)}\n@import url('https://fonts.googleapis.com/css2?family=Inter');\n")
+ws = ws_with(css)
+codes = {x.code for x in lint.lint_project(ws)}
+assert {"css-invalid", "css-import"} <= codes, codes
+new, notes = autofix.fix_css(css, supports=lambda pairs: [not v.startswith("norw") for p, v in pairs])
+assert new.startswith("@import url("), new[:60]
+assert "­" not in new and "‑" not in new and "white-space" not in new and "darken" not in new
+assert any("invisible" in n for n in notes) and any("Sass" in n for n in notes) and any("@import" in n for n in notes)
+assert autofix.sanitize_file_body("a.css", "x­y") == "xy" and autofix.sanitize_file_body("a.md", "x­y") == "x­y"
+
+# 7. a three-file fix list is split per file (never sent to one call)
+fails = ["index.html: missing a <button> for the mobile nav (hamburger)", "style.css:12 class 'menu-grid' has no rule",
+         "script.js:4 '#nav' not found in index.html", "style.css: needs :root tokens"]
+g = fixer.group_by_file(fails, ["index.html", "style.css", "script.js"])
+assert set(g) == {"index.html", "style.css", "script.js"} and len(g["style.css"]) == 2
+
+
+# 6 + 9. identical regeneration rejected; same file twice -> strategy switch to the Reviewer; Reviewer 503 never blocks
+class Rig:
+    def __init__(self, coder_replies, reviewer_reply):
+        self.ws = ws_with(".a{color:red}\n")
+        self.cq, self.rv, self.logs, self.eff, self.prompts = list(coder_replies), reviewer_reply, [], {}, []
+        self.fx = fixer.Fixer(self.ws, ["style.css", "index.html", "script.js"], self.check, self.write, self.coder,
+                              self.reviewer, self.logs.append, self.eff)
+
+    def check(self):
+        css = (self.ws / "style.css").read_text(encoding="utf-8")
+        return [] if ".menu-grid" in css else ["style.css: classes used in index.html but not defined: menu-grid"]
+
+    def write(self, rel, text):
+        (self.ws / rel).write_text(text, encoding="utf-8")
+        return True
+
+    def coder(self, msgs, mt):
+        self.prompts.append(msgs)
+        return {"response": self.cq.pop(0), "eval_count": 5}
+
+    def reviewer(self, prompt):
+        self.prompts.append(prompt)
+        return self.rv
+
+
+same = "```css\n.a{color:red}\n```"
+r = Rig([same, same], {"response": json.dumps({"edits": [{"file": "style.css", "search": "",
+                                                           "replace": ".menu-grid{display:grid}"}]})})
+ok, left = r.fx.run(r.check())
+assert ok and not left, (left, r.logs)
+assert r.eff.get("identical_regenerations_rejected") == 1, r.eff
+assert r.eff.get("strategy_switches", 0) >= 1 and r.eff.get("reviewer_calls") == 1, r.eff
+assert len([p for p in r.prompts if isinstance(p, list)]) == 1, "no second identical Coder call: the strategy switched"
+assert (r.ws / "style.css").read_text(encoding="utf-8").count(".a{color:red}") == 1, "the identical reply was not saved"
+coder_prompt = r.prompts[0][0]["content"] + r.prompts[0][1]["content"]
+assert "<<<SEARCH" in coder_prompt and len(coder_prompt) < 2500, len(coder_prompt)
+
+r = Rig([same, same], {"error": "[NVIDIA NIM] server (HTTP 503): content safety screening is temporarily unavailable"})
+t0 = time.time()
+ok, left = r.fx.run(r.check())
+assert not ok and left and time.time() - t0 < 5, "a Reviewer outage ends this file's attempts quickly, never hangs"
+assert any("Reviewer unavailable" in m for m in r.logs)
+
+# edits apply; an edit that adds lint errors is reverted
+r = Rig(["<<<EDIT style.css>>>\n<<<SEARCH\n\n===\n.menu-grid{display:grid}\n>>>"], {"error": "x"})
+ok, _ = r.fx.run(r.check())
+assert ok and ".menu-grid{display:grid}" in (r.ws / "style.css").read_text(encoding="utf-8")
+assert fixer.parse_edits("<<<<<<< SEARCH\n  12| .a{}\n=======\n.b{}\n>>>>>>> REPLACE", "x.css") == [(".a{}", ".b{}")]
+
+# 10. Reviewer 503 on the primary provider: the fallback answers, and the provider cools down (no retry storm)
+calls = []
+
+
+def fake_chat(pid, model, prompt, r, notify, stop, label, **kw):
+    calls.append(pid)
+    if pid == "nvidia":
+        raise ProviderError("server", "HTTP 503 content safety screening is temporarily unavailable", 503)
+    from providers import ChatResult, Usage
+    return ChatResult(text='{"edits": []}', usage=Usage(10, 5)), 1
+
+
+llm._chat_with_retry = fake_chat
+llm.resolve_role = lambda role: {"provider": "nvidia", "model": "m", "fallback_provider": "openrouter",
+                                 "fallback_model": "f"}
+out = llm.call_role("reviewer", "p")
+assert out.get("used_fallback") and calls == ["nvidia", "openrouter"], (out, calls)
+out = llm.call_role("reviewer", "p")
+assert calls[-1] == "openrouter" and calls.count("nvidia") == 1, "the cooling provider is skipped, not retried"
+assert llm.role_options({"model": "m"}, "openai", "reviewer").json_mode and \
+    llm.role_options({"model": "m"}, "openai", "reviewer").max_tokens == 800
+
+# 2 + 5 + 8 need a real browser
+if verifier.dom_eval(ws, "index.html", "() => 1") == 1:
+    # 2. the specificity conflict from the run: nav#nav-menu (1,0,1) beats .nav-links.is-open (0,2,0)
+    css = (".menu-toggle{display:none;min-width:44px;min-height:44px}\n@media (max-width:768px){.menu-toggle{display:"
+           "inline-flex}nav#nav-menu{display:none}}\n.nav-links.is-open{display:block}\n")
+    js = ("const b=document.querySelector('.menu-toggle'),n=document.getElementById('nav-menu');"
+          "b.addEventListener('click',()=>{const o=n.classList.toggle('is-open');b.setAttribute('aria-expanded',String(o));});")
+    rep = verifier.verify(ws_with(css, js), "landing page with hamburger", viewports=(375,))
+    row = next(x for x in rep.rows if x.check.startswith("menu visible"))
+    assert not row.ok and row.file == "style.css", row
+    assert "`nav#nav-menu` (1,0,1)" in row.detail and "`.nav-links.is-open` (0,2,0)" in row.detail, row.detail
+    link = next(x for x in rep.rows if x.check.startswith("clicking a menu link"))
+    assert link.advisory, "a menu that never opened is not blamed twice on script.js"
+
+    # 5. dark text on a dark overlay -> hint to use the LIGHT text token (never on-accent)
+    css = (":root{--text:#f3e6d8;--on-accent:#1a1210}\nbody{margin:0;background:#120c0a}\n"
+           ".hero{background:#100b09;padding:40px}\n.hero-content{color:var(--on-accent)}\n")
+    rep = verifier.verify(ws_with(css), "landing page", viewports=(1440,), design=True, tier="normal")
+    row = next(x for x in rep.rows if x.check.startswith("design: text contrast"))
+    assert not row.ok and "color: var(--text)" in row.detail and "on-accent" not in row.detail.split("->")[-1], row.detail
+
+    # 8. a static "missing hamburger button" guess cannot fail while the real DOM has a <button>
+    page = HTML.replace('aria-label="Menu"', "")
+    w8 = ws_with("", "", page)
+    assert not any("missing a <button>" in x for x in step_check.check_html(w8, "index.html", "hamburger menu button")), \
+        "the DOM answered: the toggle is a <button>"
+    print("browser replay checks passed")
+else:
+    print("browser replay checks SKIPPED: Playwright is not available")
+print("fix efficiency tests passed")

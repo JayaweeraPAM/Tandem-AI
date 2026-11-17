@@ -711,6 +711,7 @@ def call_planner(ui_delegate, prompt: str) -> dict:
     ui_delegate.planner_calls = getattr(ui_delegate, "planner_calls", 0) + 1
     data = call_role("planner", prompt, notify=ui_delegate.log_terminal,
                      stop=lambda: ui_delegate._stop_requested)
+    eff_count(ui_delegate, "planner", data)
     if "error" not in data:
         ui_delegate._increment_tokens(data.get("eval_count", 0) or 0)
     return data
@@ -743,6 +744,8 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
 
     Returns (Plan, brief). Raises PlannerFailed; never substitutes a default plan.
     """
+    ui_delegate.eff = {"phase_s": {}}                 # a new run: fresh efficiency counters
+    plan_t0 = time.time()
     # Resolve the design system once, here, and hand it to both models.
     design = ""
     if _is_visual(goal_type, goal):
@@ -774,6 +777,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
         ui_delegate.log_terminal("Design brief: " + b["fonts"]["display"] + " + " + b["fonts"]["body"] + "; contrast "
                                  + ", ".join(f"{f}/{g} {c}:1" for f, g, c in b["contrast"])
                                  + (f"; images: {design_brief.needs_summary(needs)}" if needs else ""), tag="tool")
+    _eff(ui_delegate).setdefault("phase_s", {})["plan"] = round(time.time() - plan_t0, 1)
     files = list(dict.fromkeys(f for st in plan.steps for f in st.files))
     brief = {"analysis": plan.reasoning}
     if files:
@@ -1177,6 +1181,15 @@ def _critique(ui, ws) -> list:
 
 def _run_verify_step(ui, goal, goal_type, plan, step, st) -> dict:
     """Engine gate: lint, then the 4-viewport browser table. Failures are routed to the files' owners."""
+    t0 = time.time()
+    try:
+        return _run_verify_step_inner(ui, goal, goal_type, plan, step, st)
+    finally:
+        ph = _eff(ui).setdefault("phase_s", {})
+        ph["verify"] = round(ph.get("verify", 0) + time.time() - t0, 1)
+
+
+def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
     ws = ui.current_workspace_path
     last = ""
     visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual")) or _is_visual(goal_type, goal)
@@ -1227,6 +1240,15 @@ def _run_verify_step(ui, goal, goal_type, plan, step, st) -> dict:
             "milestone": "", "no_retry": True}
 
 
+def eff_count(ui, role: str, data: dict) -> None:
+    """Efficiency counters: calls and tokens per role (see _eff_report)."""
+    e = _eff(ui)
+    e[f"calls.{role}"] = e.get(f"calls.{role}", 0) + 1
+    if isinstance(data, dict) and "error" not in data:
+        e[f"tokens_in.{role}"] = e.get(f"tokens_in.{role}", 0) + int(data.get("prompt_eval_count") or 0)
+        e[f"tokens_out.{role}"] = e.get(f"tokens_out.{role}", 0) + int(data.get("eval_count") or 0)
+
+
 def _call_coder(ui, prompt_text: str, messages, temperature=None, role: str = "coder", max_tokens=None) -> dict:
     """One model call. Tolerates call_role stand-ins that lack the newer keyword arguments."""
     kw = {}
@@ -1239,7 +1261,9 @@ def _call_coder(ui, prompt_text: str, messages, temperature=None, role: str = "c
     base = dict(notify=ui.log_terminal, stop=lambda: ui._stop_requested)
     while True:
         try:
-            return call_role(role, prompt_text, **base, **kw)
+            data = call_role(role, prompt_text, **base, **kw)
+            eff_count(ui, role, data)
+            return data
         except TypeError:
             if "max_tokens" in kw:
                 kw.pop("max_tokens")
@@ -1273,6 +1297,9 @@ def _write_through_tools(ui, rel: str, content: str, append: bool) -> str:
         content = design_brief.apply_tokens(content, ui.design_brief, getattr(ui, "image_result", None))
     j = json.dumps({"tool": "write_file", "path": rel, "content": content}, ensure_ascii=False)
     result = execute_tool(j, ui)
+    if result.startswith("Written ->"):
+        wpf = _eff(ui).setdefault("writes_per_file", {})
+        wpf[rel] = wpf.get(rel, 0) + 1
     _record_write(ui, j, result)
     ui.log_ai_result(result.startswith("Written ->"), result)
     return result
@@ -1872,6 +1899,7 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
     """Execution phase: the coder works through the plan one step at a time while the
     Planner keeps the plan up to date. Ends when the Planner confirms completion,
     the user stops, or the user declines to continue past a safety limit."""
+    run_t0 = time.time()
     ui.verify_state = {"ok": False, "rejections": 0, "errors": [], "built": False}
     ui.require_verification = requires_verification(goal_type)
     ui.written_files = {}
@@ -1998,7 +2026,39 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
             ui.log_terminal(f"\nSession saved ({len(ui.current_turns) // 2} turns).\n")
         except Exception as e:
             ui.log_terminal(f"Could not save session: {e}", tag="error")
+        _eff_report(ui, run_t0)
         ui.set_running(False)
+
+
+def _eff_report(ui, t0: float) -> dict:
+    """Efficiency report: written to .tandem/efficiency.json and shown as one status line."""
+    e = dict(_eff(ui))
+    e["wall_s"] = round(time.time() - t0, 1)
+    e.setdefault("identical_regenerations_rejected", 0)
+    wpf = e.get("writes_per_file", {})
+    e["rewrites_per_file"] = {k: v - 1 for k, v in wpf.items() if v > 1}
+    ph = e.setdefault("phase_s", {})
+    ph["build"] = round(max(0.0, e["wall_s"] - ph.get("verify", 0)), 1)
+    line = (f"Efficiency: {e.get('calls.coder', 0)} Coder call(s) "
+            f"({e.get('tokens_in.coder', 0):,} in / {e.get('tokens_out.coder', 0):,} out), "
+            f"{e.get('calls.planner', 0)} Planner, {e.get('reviewer_calls', 0)} Reviewer; "
+            f"rewrites {sum(e['rewrites_per_file'].values())}, identical regenerations rejected "
+            f"{e['identical_regenerations_rejected']}, engine autofixes {e.get('deterministic_fixes', 0)}; "
+            + ", ".join(f"{k} {v:.0f}s" for k, v in (e.get("phase_s") or {}).items())
+            + f"; total {e['wall_s']:.0f}s")
+    try:
+        d = Path(ui.current_workspace_path) / ".tandem"
+        d.mkdir(exist_ok=True)
+        (d / "efficiency.json").write_text(json.dumps(e, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+    try:
+        ui.log_terminal(line, tag="tool")
+        if hasattr(ui, "set_status_text"):
+            ui.set_status_text(line)
+    except Exception:
+        pass
+    return e
 
 
 # ══════════════════════════════════════════════════════════════════════════════

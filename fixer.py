@@ -193,14 +193,11 @@ class Fixer:
                 + "\n".join(f"{i}. {x}" for i, x in enumerate(issues, 1))
                 + (f"\n\n{self.guidance}" if self.guidance else ""))
         msgs = [{"role": "system", "content": EDIT_SYSTEM.format(rel=rel)}, {"role": "user", "content": user}]
-        self._bump("coder_calls")
         self._bump("coder_fix_calls")
         data = self.coder(msgs, 700)
         if "error" in data:
             self.log(f"coder error while fixing {rel}: {data['error']}")
             return False
-        self._bump("coder_tokens_in", int(data.get("prompt_eval_count") or 0))
-        self._bump("coder_tokens_out", int(data.get("eval_count") or 0))
         reply = data.get("response") or ""
         edits = parse_edits(reply, rel)
         if edits:
@@ -232,6 +229,8 @@ class Fixer:
                   + (f"\n{self.guidance}" if self.guidance else ""))
         self._bump("reviewer_calls")
         data = self.reviewer(prompt)
+        self._bump("tokens_in.reviewer", int(data.get("prompt_eval_count") or 0))
+        self._bump("tokens_out.reviewer", int(data.get("eval_count") or 0))
         if "error" in data:
             self.log(f"Reviewer unavailable ({str(data['error'])[:80]}); continuing without it")
             return False

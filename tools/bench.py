@@ -132,6 +132,7 @@ def run_once(engine: str, goal: str, run_dir: Path) -> dict:
             "files_rewritten": m["files_rewritten"], "verifier_runs": m["verifier_runs"],
             "images": (ui.image_result or {}).get("report", "no image needs") if getattr(ui, "image_result", None) else "no image needs",
             "attribution": (ws / "ATTRIBUTION.md").is_file(),
+            "efficiency": {k: v for k, v in (getattr(ui, "eff", {}) or {}).items()},
             "design_fail_rows": [f"{r.viewport} {r.check}: {r.detail[:90]}" for r in final.rows
                                  if r.check.startswith("design:") and not r.ok][:12],
             "verifier_defects": m["verifier_defects"], "final_pass": final.passed,
