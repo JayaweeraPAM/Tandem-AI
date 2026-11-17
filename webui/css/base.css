@@ -1,0 +1,47 @@
+/* Page foundation: wallpaper layers, typography defaults, scrollbars, focus. Uses tokens only. */
+*, *::before, *::after { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; }
+body {
+  font: var(--t-body);
+  color: var(--text-1);
+  background: #0b0b0e;                                   /* shown only before the wallpaper loads */
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+/* wallpaper (pre-blurred bitmap from Python) + adaptive dim; the UI sits above */
+.backdrop, .backdrop-dim { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
+.backdrop { background: var(--wallpaper) center / cover no-repeat, radial-gradient(120% 90% at 30% 20%, #23232b 0%, #121216 60%, #0b0b0e 100%); }
+.backdrop-dim { background: rgba(0, 0, 0, var(--wallpaper-dim)); transition: background var(--d-state) var(--ease); }
+:root.reduce-effects .backdrop { background: var(--solid-1); }
+:root.reduce-effects .backdrop-dim { display: none; }
+
+h1, h2, h3 { margin: 0; letter-spacing: var(--tracking-title); }
+.t-large-title { font: var(--t-large-title); letter-spacing: var(--tracking-title); }
+.t-title { font: var(--t-title); letter-spacing: var(--tracking-title); }
+.t-headline { font: var(--t-headline); }
+.t-body { font: var(--t-body); }
+.t-callout { font: var(--t-callout); }
+.t-caption { font: var(--t-caption); }
+.t-mono { font: var(--t-mono); }
+.text-2 { color: var(--text-2); }
+.text-3 { color: var(--text-3); }
+.selectable { user-select: text; }
+
+/* icons: Lucide sprite, 16px, 1.5px stroke, currentColor */
+.icon { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.5;
+        stroke-linecap: round; stroke-linejoin: round; }
+.icon.sm { width: 14px; height: 14px; }
+.icon.lg { width: 20px; height: 20px; }
+
+/* overlay scrollbars: thin, rounded, visible on hover/scroll */
+* { scrollbar-width: thin; scrollbar-color: transparent transparent; }
+*:hover, .scrolling { scrollbar-color: rgba(255, 255, 255, 0.22) transparent; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: var(--r-pill); border: 2px solid transparent;
+                            background-clip: padding-box; }
+*:hover::-webkit-scrollbar-thumb, .scrolling::-webkit-scrollbar-thumb { background-color: rgba(255, 255, 255, 0.22); }
+
+/* focus ring: 2px accent at 60%, 2px offset, keyboard only */
+:focus { outline: none; }
+:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }

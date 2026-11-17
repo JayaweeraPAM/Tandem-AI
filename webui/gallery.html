@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tandem AI design system</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/components.css">
+<style>
+  /* gallery-only layout */
+  .g { position: relative; z-index: 1; height: 100%; overflow: auto; padding: var(--s-8); display: grid; gap: var(--s-6);
+       grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); align-content: start; }
+  .g section { border-radius: var(--r-panel); padding: var(--s-6); display: flex; flex-direction: column; gap: var(--s-3); }
+  .g h2 { font: var(--t-headline); }
+  .row { display: flex; gap: var(--s-2); align-items: center; flex-wrap: wrap; }
+  .swatch { width: 32px; height: 32px; border-radius: var(--r-control); box-shadow: var(--highlight); }
+  .mat { height: 64px; border-radius: var(--r-card); display: grid; place-items: center; font: var(--t-callout); }
+</style>
+</head>
+<body>
+<div class="backdrop"></div><div class="backdrop-dim"></div>
+<main class="g" id="gallery">
+  <section class="mat-regular">
+    <h2>Typography</h2>
+    <div class="t-large-title">What should we build?</div>
+    <div class="t-title">Title 20/26</div>
+    <div class="t-headline">Headline 15/20</div>
+    <div class="t-body">Body 13/18 — the agent wrote index.html and verified it.</div>
+    <div class="t-callout text-2">Callout 12/16 secondary</div>
+    <div class="t-caption text-3">Caption 11/14 tertiary</div>
+    <div class="t-mono text-2">const ok = verify("index.html")</div>
+  </section>
+  <section class="mat-regular">
+    <h2>Colour</h2>
+    <div class="row">
+      <span class="swatch" style="background:var(--blue)"></span><span class="swatch" style="background:var(--green)"></span>
+      <span class="swatch" style="background:var(--red)"></span><span class="swatch" style="background:var(--orange)"></span>
+      <span class="swatch" style="background:var(--purple)"></span><span class="swatch" style="background:var(--teal)"></span>
+    </div>
+    <div class="row t-callout text-2">Fills:
+      <span class="swatch" style="background:var(--fill-rest)"></span><span class="swatch" style="background:var(--fill-hover)"></span>
+      <span class="swatch" style="background:var(--fill-press)"></span></div>
+  </section>
+  <section class="mat-thin">
+    <h2>Materials</h2>
+    <div class="mat mat-ultrathin">Ultra-thin</div>
+    <div class="mat mat-thin">Thin</div>
+    <div class="mat mat-regular">Regular</div>
+    <div class="mat mat-thick">Thick</div>
+  </section>
+</main>
+<script src="js/ui.js"></script>
+</body>
+</html>

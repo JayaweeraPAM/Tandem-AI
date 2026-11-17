@@ -1,0 +1,110 @@
+/* Tandem AI design tokens: the ONLY place colours, type, spacing, radii, materials and motion are defined.
+   Components and screens use these variables; no raw values elsewhere. */
+
+@font-face {
+  font-family: "InterVariable";
+  src: url("../assets/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  /* ── Type ─────────────────────────────────────────────────────────────── */
+  --font-ui: -apple-system, "SF Pro Display", "SF Pro Text", "InterVariable", "Segoe UI Variable Text",
+             "Segoe UI Variable", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
+  --t-large-title: 600 28px/34px var(--font-ui);
+  --t-title: 600 20px/26px var(--font-ui);
+  --t-headline: 600 15px/20px var(--font-ui);
+  --t-body: 400 13px/18px var(--font-ui);
+  --t-body-strong: 600 13px/18px var(--font-ui);
+  --t-callout: 400 12px/16px var(--font-ui);
+  --t-caption: 400 11px/14px var(--font-ui);          /* the minimum size anywhere */
+  --t-mono: 400 12px/18px var(--font-mono);
+  --tracking-title: -0.01em;
+
+  /* ── Text ─────────────────────────────────────────────────────────────── */
+  --text-1: rgba(255, 255, 255, 0.92);
+  --text-2: rgba(255, 255, 255, 0.64);
+  --text-3: rgba(255, 255, 255, 0.42);
+  --text-on-accent: #ffffff;
+
+  /* ── Apple dark system colours (muted, never neon) ──────────────────────── */
+  --blue: #0A84FF;
+  --green: #30D158;
+  --red: #FF453A;
+  --orange: #FF9F0A;
+  --purple: #BF5AF5;
+  --teal: #64D2FF;
+  --accent: var(--blue);                               /* user-selectable in Settings */
+  --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
+  --accent-ring: color-mix(in srgb, var(--accent) 60%, transparent);
+
+  /* agents: a dot, a thin glyph, a subtle tinted chip. Never big borders or text blocks */
+  --agent-planner: var(--blue);
+  --agent-coder: var(--purple);
+  --agent-reviewer: var(--teal);
+
+  /* ── Fills (controls) ───────────────────────────────────────────────────── */
+  --fill-rest: rgba(255, 255, 255, 0.06);
+  --fill-hover: rgba(255, 255, 255, 0.10);
+  --fill-press: rgba(255, 255, 255, 0.14);
+  --separator: rgba(255, 255, 255, 0.08);
+  --hairline: rgba(255, 255, 255, 0.10);
+  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  /* ── Materials: 4 glass levels ──────────────────────────────────────────── */
+  --mat-ultrathin-bg: rgba(28, 28, 32, 0.35);  --mat-ultrathin-blur: 12px;
+  --mat-thin-bg: rgba(28, 28, 32, 0.48);       --mat-thin-blur: 20px;
+  --mat-regular-bg: rgba(28, 28, 32, 0.60);    --mat-regular-blur: 30px;
+  --mat-thick-bg: rgba(28, 28, 32, 0.72);      --mat-thick-blur: 40px;
+  --mat-saturate: 180%;
+  --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px rgba(0, 0, 0, 0.28);
+  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.30), 0 18px 48px rgba(0, 0, 0, 0.40);
+  /* solid fallbacks for Reduce effects */
+  --solid-1: #1c1c20;
+  --solid-2: #242429;
+  --solid-3: #2c2c32;
+
+  /* ── Shape & space (4px grid) ───────────────────────────────────────────── */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-6: 24px; --s-8: 32px;
+  --r-control: 8px; --r-card: 12px; --r-panel: 18px; --r-pill: 999px;
+  --gutter: 12px;
+  --control-h: 28px; --control-h-lg: 32px;
+  --toolbar-h: 44px; --statusbar-h: 28px;
+
+  /* ── Motion ─────────────────────────────────────────────────────────────── */
+  --ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --d-hover: 150ms; --d-state: 250ms; --d-panel: 400ms;
+
+  /* ── Wallpaper (set by Python: pre-blurred bitmap, adaptive dim) ────────── */
+  --wallpaper: none;
+  --wallpaper-dim: 0.35;
+}
+
+/* Reduce motion: from the OS or the in-app toggle */
+@media (prefers-reduced-motion: reduce) {
+  :root { --d-hover: 0ms; --d-state: 0ms; --d-panel: 0ms; }
+}
+:root.reduce-motion { --d-hover: 0ms; --d-state: 0ms; --d-panel: 0ms; }
+
+/* ── Materials ─────────────────────────────────────────────────────────────── */
+.mat-ultrathin, .mat-thin, .mat-regular, .mat-thick {
+  border: 0.5px solid var(--hairline);
+  box-shadow: var(--highlight), var(--shadow-panel);
+  -webkit-backdrop-filter: blur(var(--blur)) saturate(var(--mat-saturate));
+  backdrop-filter: blur(var(--blur)) saturate(var(--mat-saturate));
+}
+.mat-ultrathin { background: var(--mat-ultrathin-bg); --blur: var(--mat-ultrathin-blur); }
+.mat-thin      { background: var(--mat-thin-bg);      --blur: var(--mat-thin-blur); }
+.mat-regular   { background: var(--mat-regular-bg);   --blur: var(--mat-regular-blur); }
+.mat-thick     { background: var(--mat-thick-bg);     --blur: var(--mat-thick-blur); box-shadow: var(--highlight), var(--shadow-pop); }
+
+/* Reduce effects: solid elevated surfaces, no backdrop-filter, no wallpaper blur work */
+:root.reduce-effects .mat-ultrathin, :root.reduce-effects .mat-thin { background: var(--solid-1); }
+:root.reduce-effects .mat-regular { background: var(--solid-2); }
+:root.reduce-effects .mat-thick { background: var(--solid-3); }
+:root.reduce-effects .mat-ultrathin, :root.reduce-effects .mat-thin,
+:root.reduce-effects .mat-regular, :root.reduce-effects .mat-thick {
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+}

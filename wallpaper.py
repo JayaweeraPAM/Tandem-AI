@@ -278,3 +278,49 @@ class Backdrop:
                 widget.configure(fg_color=color)
             except Exception:
                 continue
+
+
+# ── web UI backdrop: blurred ONCE in Python, then used as the page background ─────────────────────────────────
+def luminance_of(img: Image.Image) -> float:
+    """Mean relative luminance 0..1 of an image (small downscale, fast)."""
+    small = img.convert("L").resize((32, 18), Image.BOX)
+    px = list(small.getdata())
+    return sum(px) / (255.0 * len(px))
+
+
+def adaptive_dim(base_dim: float, lum: float) -> float:
+    """Brighter wallpapers get more dim so text on glass stays readable (never below the user's setting)."""
+    return round(max(base_dim, min(0.85, base_dim + (lum - 0.30) * 0.9)), 3)
+
+
+def web_backdrop(cfg: dict, size=(1920, 1080), quality: int = 82) -> Optional[dict]:
+    """Pre-blurred backdrop for the web UI: {"data_url", "dim", "luminance"}; None without a wallpaper.
+    Blur + vignette + a 2.5% monochrome grain (prevents banding in dark gradients). Dim is applied by CSS so the
+    slider stays live without re-encoding."""
+    import base64
+    import io
+    cfg = normalize(cfg)
+    if cfg["reduce_effects"]:
+        return None
+    base = load_source(cfg)
+    if base is None:
+        return None
+    w, h = size
+    img = render(base, (w, h), {**cfg, "dim": 0.0})
+    lum = luminance_of(img)
+    # vignette: darken the edges a little
+    vig = Image.new("L", (w // 8, h // 8), 0)
+    d = ImageDraw.Draw(vig)
+    for k in range(40):
+        t = k / 40
+        d.ellipse([-w // 8 * (0.15 - t * 0.15), -h // 8 * (0.15 - t * 0.15),
+                   w // 8 * (1.15 - t * 0.15), h // 8 * (1.15 - t * 0.15)], fill=int(255 * t))
+    vig = vig.resize((w, h), Image.BILINEAR).filter(ImageFilter.GaussianBlur(40))
+    dark = Image.new("RGB", (w, h), (0, 0, 0))
+    img = Image.composite(img, Image.blend(img, dark, 0.35), vig)
+    noise = Image.effect_noise((w, h), 64).convert("RGB")
+    img = Image.blend(img, noise, 0.025)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality, optimize=True, progressive=True)
+    return {"data_url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode("ascii"),
+            "dim": adaptive_dim(cfg["dim"], lum), "luminance": round(lum, 3)}
