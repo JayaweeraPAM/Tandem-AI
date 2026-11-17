@@ -115,3 +115,26 @@ for data, frag in bad:
         assert frag in str(e), (frag, str(e))
 assert extract_json('{"a": 1}') == {"a": 1}
 print("plan creation tests passed")
+
+# gpt-oss-120b (Groq) replies with slightly broken JSON: the plan is repaired, not rejected
+import json as _json  # noqa: E402
+from plan import extract_json as _ej  # noqa: E402
+_good = {"complexity": "low", "reasoning": "r", "steps": [
+    {"id": "s1", "title": "t", "files": ["a.html"], "instruction": "Write a \"quoted\" word", "acceptance_check": "x",
+     "depends_on": []},
+    {"id": "s2", "title": "u", "files": ["b.css"], "instruction": "second", "acceptance_check": "y", "depends_on": ["s1"]}]}
+_raw = _json.dumps(_good, indent=1)
+for _name, _bad in {"missing comma": _raw.replace('"title": "t",', '"title": "t"'),
+                    "trailing comma": _raw.replace('"depends_on": []', '"depends_on": [],'),
+                    "raw newline": _raw.replace("Write a", "Write\na"),
+                    "unescaped quote": _raw.replace('\\"quoted\\"', '"quoted"'),
+                    "cut off": _raw[:_raw.index('"second"') + 4],
+                    "fenced + prose": "Plan:\n```json\n" + _raw + "\n```\nDone."}.items():
+    _d = _ej(_bad)
+    assert len(_d["steps"]) == 2 and _d["steps"][0]["id"] == "s1", _name
+try:
+    _ej("no json here at all")
+    raise AssertionError("accepted prose")
+except Exception as _e:
+    assert "no JSON" in str(_e)
+print("json repair tests passed")

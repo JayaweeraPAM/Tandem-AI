@@ -47,12 +47,17 @@ def extract_json(text: str) -> dict:
         t = t.split("</think>")[-1].strip()
     t = re.sub(r"^```(?:json)?\s*|\s*```$", "", t.strip(), flags=re.I)
     a, b = t.find("{"), t.rfind("}")
-    if a == -1 or b <= a:
+    if a == -1:
         raise PlanError("reply contained no JSON object")
     try:
+        if b <= a:
+            raise ValueError("the reply was cut off before the closing brace")
         data = json.loads(t[a:b + 1])
     except ValueError as e:
-        raise PlanError(f"invalid JSON: {e}")
+        import json_repair                  # trailing commas, raw newlines, unescaped quotes, a cut-off ending
+        data = json_repair.repair(t[a:])
+        if data is None:
+            raise PlanError(f"invalid JSON: {e}")
     if not isinstance(data, dict):
         raise PlanError("top-level JSON value must be an object")
     return data
