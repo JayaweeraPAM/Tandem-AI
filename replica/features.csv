@@ -1,0 +1,25 @@
+feature,area,priority,original,clone,notes
+Exact edit tool (old_string -> new_string; must match once; replace_all),file tools,must,yes,no,Tandem has SEARCH/REPLACE only inside the fixer; expose edit_file to every step
+Edit refuses a non-unique or missing match with a clear error,file tools,must,yes,no,returns why so the model widens context instead of rewriting the file
+Glob: find files by pattern,search,must,yes,no,cheap; lets agents look before writing
+Grep: search file contents (regex; files / content / count modes),search,must,yes,no,Python re over the workspace; no ripgrep dependency needed
+Project instructions file loaded into every prompt,memory,must,yes,no,TANDEM.md (also read AGENTS.md); user-editable in the Editor view
+Shell commands need approval unless allowed by a rule,permissions,must,yes,no,Tandem run_command runs without rules today
+Allow / ask / deny rules with Tool(specifier) syntax and prefix match,permissions,should,yes,no,deny > ask > allow; lists merge across scopes
+Always allow saves a rule for this project,permissions,should,yes,no,Approve-once / always / deny on the existing ask card in the web UI
+Hooks: PreToolUse / PostToolUse command hooks with exit 2 = block,hooks,should,yes,no,stdin JSON {tool_name tool_input cwd}; timeout never hangs a run
+User-defined agents from .tandem/agents/*.md (name description tools model prompt),agents,should,yes,no,extends fixed Planner/Coder/Reviewer and the Team engine
+Plan mode: read-only research then a plan to approve,planning,should,yes,no,Tandem already has Review plan then run; add a read-only tool set while planning
+Task list with dependencies the agent updates,planning,should,yes,no,Tandem plan checklist covers most of it
+Headless run: tandem -p goal --json with exit code,automation,could,yes,no,CI / scripts; reuse the engine without the GUI
+Resume a run by session id,automation,could,yes,no,Tandem has session logs already
+User skills / slash commands from markdown files,extensibility,could,yes,no,like the bundled UI/UX Pro Max but user-supplied
+Settings scopes: user + project + local with precedence,settings,could,yes,no,Tandem has one settings.json
+Read images and PDFs as model input,file tools,could,yes,no,only for vision-capable models
+Artifacts on claude.ai,cloud,could,yes,skip,Anthropic-hosted service
+Cloud sessions / Remote Control / push notifications,cloud,could,yes,skip,Anthropic-hosted infrastructure
+Cloud scheduled tasks (RemoteTrigger),cloud,could,yes,skip,Anthropic-hosted service
+Plugin marketplace,extensibility,could,yes,skip,their partner network is not part of the product you can rebuild
+Auto-mode safety classifier,permissions,could,yes,skip,proprietary model behaviour; Tandem uses explicit rules instead
+Anthropic models and system prompt,models,could,yes,skip,not published; Tandem stays multi-provider
+Claude Code code / binary internals,implementation,could,yes,skip,not cloned: the local archive and claude.exe stay unopened
