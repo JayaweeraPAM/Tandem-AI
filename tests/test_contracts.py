@@ -69,3 +69,40 @@ assert autofix.wire_scripts(ws) == []
 assert autofix.sanitize("self‑discipline, heart‑healthy, eco­friendly")[0] == \
     "self-discipline, heart-healthy, ecofriendly"
 print("cross-file contract tests passed")
+
+# ── Northwind build ───────────────────────────────────────────────────────────────────────────
+# 1. the crash: an event field named 'kind' (plan_change, terminal errors) collided with push()'s parameter
+import webbridge  # noqa: E402
+q = webbridge.EventQueue()
+d = webbridge.WebDelegate(q, workspace=str(ws))
+d.log_plan_change("add_step", "Planner added s8: polish")          # raised TypeError and ended the run
+q.push("term", text="boom", kind="err")
+q.push("x", type="not the type")                                     # a payload can never overwrite the type
+evs = q.drain()
+assert [e["type"] for e in evs] == ["plan_change", "term", "x"] and evs[0]["kind"] == "add_step", evs
+
+# 2. the Planner's items must reach the data array (an empty `projects = []` passed before)
+items = [{"title": t, "category": "Residential"} for t in
+         ("Strandvejen Villa", "Nyhavn Loft", "Carlsberg Byen Offices", "Amager Strandpark Pavilion",
+          "Frederiksberg Townhouse", "Kastellet Archive Restoration")]
+plan_like = type("P", (), {"site_content": {"items": items}, "steps": []})()
+data_step = "Add project data array and render grid"
+assert step_check.check_content_items("const projects = [];", {"items": items}, data_step)
+partial = "const projects=[" + ",".join(f'{{title:"{i["title"]}"}}' for i in items[:2]) + "];"
+assert "2 of the Planner's 6" in step_check.check_content_items(partial, {"items": items}, data_step)[0]
+full = "const projects=[" + ",".join(f'{{title:"{i["title"]}"}}' for i in items) + "];"
+assert step_check.check_content_items(full, {"items": items}, data_step) == []
+assert step_check.check_content_items("const x = 1;", {"items": items}, "Add dark-mode toggle") == []  # not a data step
+
+# 3. theme classes: with engine themes ([data-theme] in CSS) a 'dark' toggle is a warning, never a demand for .dark CSS
+ws2 = Path(tempfile.mkdtemp())
+(ws2 / "index.html").write_text('<!DOCTYPE html><html><head><link rel="stylesheet" href="style.css"></head>'
+                                '<body><button id="t">T</button><script src="script.js" defer></script></body></html>',
+                                encoding="utf-8")
+(ws2 / "style.css").write_text(':root[data-theme="dark"] { --bg: #000; }\nbody { color: red; }\n', encoding="utf-8")
+(ws2 / "script.js").write_text("document.getElementById('t').addEventListener('click', () => "
+                               "document.documentElement.classList.toggle('dark'));\n", encoding="utf-8")
+f2 = lint.lint_project(ws2)
+assert not [f for f in f2 if f.code == "js-class-unused"], [f.msg for f in f2]
+assert any(f.code == "js-theme" and f.sev == "warn" for f in f2)
+print("northwind regression tests passed")

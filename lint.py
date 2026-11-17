@@ -436,6 +436,7 @@ SCRIPT_SRC_RX = re.compile(r"""<script\b[^>]*\bsrc\s*=\s*['"]([^'"]+)['"]""", re
 FILTER_ATTR = re.compile(r"""data-(?:filter|category|cat)\s*=\s*['"]([^'"]+)['"]""", re.I)
 CATEGORY_FIELD = re.compile(r"""\bcategory\s*:\s*['"`]([^'"`]{1,40})['"`]""")
 COMPOUND = re.compile(r"\.([A-Za-z_][\w-]*)\.([A-Za-z_][\w-]*)")
+THEME_CLASS = re.compile(r"(?:dark|light)(?:-mode|-theme)?|theme-(?:dark|light)")
 STATE_ONLY = re.compile(r"(?:js|is|has)-[\w-]+|hidden|active|open|show|shown|visible|selected|expanded")
 
 
@@ -657,6 +658,14 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                 for m in CLASSLIST.finditer(line):
                     for cls in re.findall(r"['\"`]([\w-]+)['\"`]", m.group(2)):
                         if cls in seen or re.search(rf"\.{re.escape(cls)}(?![\w-])", all_css):
+                            continue
+                        if THEME_CLASS.fullmatch(cls) and "data-theme" in all_css:
+                            # engine-owned themes switch on <html data-theme>; a .dark rule would be junk
+                            if cls not in seen:
+                                seen.add(cls)
+                                out.append(Finding(name, i, f"toggles class '{cls}' for the theme, but the theme is "
+                                                   "switched by <html data-theme>", "remove the class toggle; set "
+                                                   "document.documentElement.dataset.theme instead", "warn", "js-theme"))
                             continue
                         seen.add(cls)
                         nots = sorted(set(re.findall(r":not\(\.([\w-]+)\)", all_css)))

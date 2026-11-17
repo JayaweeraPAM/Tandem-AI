@@ -169,6 +169,8 @@ _FILE_HINTS = {
 
 QUALITY_BAR_PLAIN = """QUALITY BAR (premium look):
 - Colors and spacing come from CSS custom properties defined in :root in style.css; use var(--name) everywhere. No utility frameworks.
+- Semantic class names that say WHAT a thing is (.site-header, .hero, .project-card, .filter-tabs), never Tailwind-style
+  utilities (flex, py-20, mt-4, text-center, md:flex-row, space-x-6): there is no Tailwind here, so each would need its own rule.
 - Every class used in index.html is defined in style.css. 8px spacing rhythm, content max-width 1200px, one display font + one body font.
 - Real <button>/<a> elements with hover and visible :focus-visible states, 44px touch targets. Responsive from 375px, no horizontal scroll.
 - Real, specific copy (never lorem ipsum). Image placeholders: a CSS gradient on a div, or a SHORT inline <svg> (under 300 characters). NEVER base64 or data: URIs, never an image file that does not exist.

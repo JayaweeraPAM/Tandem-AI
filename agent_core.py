@@ -809,6 +809,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
         content = getattr(plan, "content_raw", None) or _planner_content(ui_delegate, goal, plan, design or "")
         if content:
             ui_delegate.site_content = content
+            plan.site_content = content                 # step checks verify the items reach the data array
             n_items = len(content.get("items") or []) if isinstance(content.get("items"), list) else 0
             ui_delegate.log_terminal(f"Content from the Planner: {content.get('site_name') or 'site copy'}"
                                      + (f", {n_items} items" if n_items else ""), tag="tool")

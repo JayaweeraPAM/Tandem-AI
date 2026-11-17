@@ -48,9 +48,13 @@ class EventQueue:
         self._items: List[dict] = []
         self._seq = itertools.count(1)
 
-    def push(self, kind: str, **data) -> None:
+    def push(self, event_type: str, /, **data) -> None:
+        """event_type is positional-only: payload fields may be named anything, including 'kind' or 'type'
+        (a 'kind' field once collided with this parameter and crashed a run at its first plan change)."""
+        item = {"seq": next(self._seq), "t": time.time(), **data}
+        item["type"] = event_type
         with self._lock:
-            self._items.append({"seq": next(self._seq), "type": kind, "t": time.time(), **data})
+            self._items.append(item)
 
     def drain(self, limit: int = 500) -> List[dict]:
         with self._lock:

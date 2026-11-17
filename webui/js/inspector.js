@@ -21,11 +21,13 @@
     const el = $("#planCheck");
     const steps = (S.plan && S.plan.steps) || [];
     if (!steps.length) { el.innerHTML = `<div class="row-item t-callout text-3">No plan yet</div>`; $("#planCount").textContent = ""; return; }
-    const done = steps.filter((s, i) => s.status === "done" || s.status === "completed" || i < S.cur - 1).length;
-    $("#planCount").textContent = `${done} of ${steps.length}`;
-    el.innerHTML = steps.map((s, i) => {
-      const st = s.status === "failed" ? "fail" : (s.status === "done" || s.status === "completed" || i < S.cur - 1) ? "done"
-        : i === S.cur - 1 && App.state.running ? "live" : "";
+    // only the engine's own step statuses count (the "step" event's index is a tool-call counter, not a position)
+    const live = steps.filter((s) => !["dropped", "superseded"].includes(s.status));
+    const done = live.filter((s) => s.status === "done").length;
+    $("#planCount").textContent = `${done} of ${live.length}`;
+    el.innerHTML = live.map((s) => {
+      const st = s.status === "failed" ? "fail" : s.status === "done" ? "done"
+        : s.status === "active" && App.state.running ? "live" : "";
       const mark = st === "done" ? UI.icon("check", "sm") : st === "fail" ? UI.icon("x", "sm") : st === "live" ? `<span class="spinner"></span>` : "";
       return `<div class="row-item check ${st}" data-tip="${UI.esc(s.instruction || "")}"><span class="check-box">${mark}</span>
         <span class="label t-callout">${UI.esc(s.title)}</span></div>`;
@@ -63,9 +65,8 @@
   }
 
   App.on("init", () => { shell(); loadFiles(); });
-  App.on("plan", (e) => { if (e.plan && e.plan.steps) { S.plan = e.plan; if (e.review !== false || !S.cur) S.cur = 0; renderPlan(); } });
-  App.on("goal", () => { S.plan = null; S.cur = 0; renderPlan(); });
-  App.on("step", (e) => { S.cur = e.index || S.cur; renderPlan(); });
+  App.on("plan", (e) => { if (e.plan && e.plan.steps) { S.plan = e.plan; renderPlan(); } });
+  App.on("goal", () => { S.plan = null; renderPlan(); });
   App.on("running", () => renderPlan());
   App.on("files_changed", loadFilesSoon);
   App.on("change", loadFilesSoon);

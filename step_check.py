@@ -177,6 +177,29 @@ def check_js(ws: Path, rel: str, spec_text: str) -> List[str]:
     return fails[:6]
 
 
+DATA_STEP = re.compile(r"\b(data|array|items?|render\w*|posts?|projects?|products?|articles?|cards?|grid|"
+                       r"list(?:ing)?s?|catalog(?:ue)?|entries)\b", re.I)
+
+
+def check_content_items(js: str, content, spec_text: str) -> List[str]:
+    """The Planner wrote the page's items (titles, full text); a script step that builds the data must contain them,
+    not an empty array or three invented stand-ins. Matched by title, ignoring case and punctuation."""
+    items = (content or {}).get("items") if isinstance(content, dict) else None
+    if not isinstance(items, list) or len(items) < 2 or not DATA_STEP.search(spec_text or ""):
+        return []
+    norm = lambda s: re.sub(r"[^a-z0-9]+", " ", str(s).lower()).strip()  # noqa: E731
+    hay = norm(js)
+    titles = [str(i.get("title") or i.get("name") or "") for i in items if isinstance(i, dict)]
+    titles = [t for t in titles if len(norm(t)) >= 4]
+    if not titles:
+        return []
+    missing = [t for t in titles if norm(t) not in hay]
+    if len(missing) <= len(titles) // 4:                       # a quarter may be reworded; more means not copied
+        return []
+    return [f"the data has {len(titles) - len(missing)} of the Planner's {len(titles)} items; put ALL of them in "
+            f"the data array exactly as given (full text), missing e.g. {', '.join(repr(t) for t in missing[:3])}"]
+
+
 def check_step(workspace, step, goal: str = "", plan=None) -> Tuple[bool, List[str], List[str]]:
     """(ok, failed checks, files checked). ok only when the step lists files, all exist and every check passes.
     Whole-page coverage checks (every HTML class has a rule, hamburger hidden on desktop) apply only when no later
@@ -210,6 +233,7 @@ def check_step(workspace, step, goal: str = "", plan=None) -> Tuple[bool, List[s
             mine = check_css(ws, rel, spec_text, final=rel not in later)
         elif ext == ".js":
             mine = check_js(ws, rel, spec_text)
+            mine += check_content_items(body, getattr(plan, "site_content", None), spec_text)
         # every failure names its file, so fixes are routed per file (never a multi-file list to one call)
         fails += [m if m.startswith(rel + ":") else f"{rel}: {m}" for m in mine]
     # cross-file consistency lint (code, no model): only findings that must be fixed in this step's files
