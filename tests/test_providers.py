@@ -104,7 +104,7 @@ def main():
 
     dead = make_provider(ProviderConfig("d", "D", "openai", "http://127.0.0.1:9/v1"))
     assert dead.test_connection(timeout=2)[0] is False
-    assert len(PRESETS) == 13
+    assert len(PRESETS) == 14 and "opencode" in PRESETS
     print("all provider tests passed")
 
 
