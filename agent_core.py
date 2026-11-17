@@ -20,6 +20,7 @@ import lint
 import verifier
 import reply_parse
 import step_check
+import agent_tools
 import reactbits as rb
 import settings as _settings
 from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
@@ -242,12 +243,17 @@ PLAYBOOKS = {
 }
 
 TOOLS_BLOCK = """Available tools - reply with ONE raw JSON object and nothing else:
-1. {"tool":"write_file","path":"src/App.jsx","content":"...complete file..."}
-2. {"tool":"read_file","path":"src/App.jsx"}
-3. {"tool":"run_command","command":"npm install"}
-4. {"tool":"browser_action","action":"navigate","url_or_path":"dist/index.html"}
+1. {"tool":"write_file","path":"src/App.jsx","content":"...complete file..."}   (new files / full rewrites)
+2. {"tool":"edit_file","path":"src/App.jsx","old_string":"exact text now in the file","new_string":"its replacement"}
+   Changes one exact, unique piece of an EXISTING file. Prefer it over rewriting a file. old_string must match the
+   current text exactly once; add surrounding lines if it is not unique, or "replace_all":true for every occurrence.
+3. {"tool":"read_file","path":"src/App.jsx"}
+4. {"tool":"grep","pattern":"addEventListener\\(","glob":"*.js","mode":"content"}   (find lines; mode files|content|count)
+   {"tool":"glob","pattern":"src/**/*.jsx"}                                             (find files by name)
+5. {"tool":"run_command","command":"npm install"}   (build/test commands run; others may ask the user first)
+6. {"tool":"browser_action","action":"navigate","url_or_path":"dist/index.html"}
    {"tool":"browser_action","action":"click","selector":"#buy","url_or_path":"dist/index.html"}
-5. {"tool":"step_done","message":"what you did for the current step and how you checked it"}
+7. {"tool":"step_done","message":"what you did for the current step and how you checked it"}
 
 Rules:
 - No markdown, no code fences, no commentary - JSON only.
@@ -282,11 +288,15 @@ def tool_reminder(ui_delegate) -> str:
 TOOL_REMINDER = """--- REPLY FORMAT (this overrides anything above) ---
 Reply with ONE raw JSON object and NOTHING else. Start with { and end with }.
 Do not narrate, do not think out loud, do not use code fences.
+  {"tool":"edit_file","path":"...","old_string":"exact current text","new_string":"replacement"}
   {"tool":"write_file","path":"...","content":"...complete file..."}
   {"tool":"read_file","path":"..."}
+  {"tool":"grep","pattern":"regex","glob":"*.css"}
+  {"tool":"glob","pattern":"*.js"}
   {"tool":"run_command","command":"..."}
   {"tool":"browser_action","action":"navigate","url_or_path":"..."}
   {"tool":"step_done","message":"..."}
+To change an EXISTING file use edit_file (small exact replacement); write_file is for new files or full rewrites.
 """
 
 #: A read costs a step, so re-reading a file the agent itself just wrote is the
@@ -391,6 +401,7 @@ def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
         f"Working directory: {workspace}\n"
         f"Files currently in the workspace:\n{tree}\n\n"
         f"{mem_ctx}\n\n"
+        f"{agent_tools.project_instructions(workspace)}"
         f"{design_extra}"
         f"{tools_block(ui_delegate)}"
     )
@@ -725,6 +736,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         f"{STATIC_RULES if detect_stack(goal, context_hints) == 'static' else ''}"
         f"{hint_line}"
         f"TASK ({goal_type}): {goal}{hints}\n\n"
+        f"{agent_tools.project_instructions(ui_delegate.current_workspace_path)}"
         f"QUALITY CHECKLIST for this kind of task (turn the relevant items into "
         f"acceptance_check values):\n{playbook}\n"
         f"{design_block}"
@@ -1265,7 +1277,8 @@ def _reviewer_diagnose(ui, goal: str, ws: str, probe) -> list:
     prompt = ("You are the code Reviewer. A real browser just USED this page the way a visitor would (clicked the "
               "tabs, typed in the search, clicked an item, pressed Escape, toggled the theme). These checks FAILED. "
               "They are measured facts, not opinions:\n" + fails +
-              "\n\nGOAL (what the page must do):\n" + (goal or "")[:1500] +
+              "\n\nGOAL (what the page must do):\n" + (goal or "")[:1500] + "\n\n" +
+              agent_tools.project_instructions(ws) +
               "\n\nCODE:\n" + "\n\n".join(code) +
               "\n\nFor EVERY failure find the exact cause in the code (name the selector, id, function or line) and "
               "write the precise change the Coder must make. Keep the existing design; change only what fixes the "
@@ -1477,6 +1490,9 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
     append = (len(current or "") > file_mode.FIX_FULL_LIMIT) if fix_round else file_mode.is_append_step(ws, step, rel)
     ctx = file_mode.build_context(ws, rel, step, current if (append or fix_round) else None, tail=append)
     quality = _quality_for(goal, rel)
+    rules = agent_tools.project_instructions(ws)
+    if rules:
+        quality = (rules + quality).strip()
     if getattr(ui, "design_brief", None):
         ir = getattr(ui, "image_result", None) or {}
         if ir.get("images"):

@@ -152,6 +152,20 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
             return _write_file(data, ui_delegate, workspace)
         elif tool == "read_file":
             return _read_file(data, ui_delegate)
+        elif tool == "edit_file":
+            return _edit_file(data, ui_delegate, workspace)
+        elif tool in ("glob", "find_files"):
+            import agent_tools
+            res = agent_tools.glob(workspace, str(data.get("pattern") or data.get("glob") or "*"))
+            ui_delegate.log_terminal(res.split("\n")[0], tag="tool")
+            return res
+        elif tool in ("grep", "search"):
+            import agent_tools
+            res = agent_tools.grep(workspace, str(data.get("pattern") or data.get("query") or ""),
+                                   str(data.get("glob") or data.get("include") or ""),
+                                   str(data.get("mode") or "content"), bool(data.get("ignore_case")))
+            ui_delegate.log_terminal(res.split("\n")[0], tag="tool")
+            return res
         elif tool == "run_command":
             return _run_command(data, ui_delegate, workspace)
         elif tool == "browser_action":
@@ -167,7 +181,7 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
         elif tool == "contract_change" and hasattr(ui_delegate, "file_contract_change"):
             return ui_delegate.file_contract_change(data)
         else:
-            msg = (f"Unknown tool: {tool!r}. Valid tools: write_file, read_file, "
+            msg = (f"Unknown tool: {tool!r}. Valid tools: write_file, read_file, edit_file, glob, grep, "
                    "run_command, browser_action, add_component, step_done")
             ui_delegate.log_terminal(msg, tag="error")
             return msg
@@ -303,10 +317,54 @@ def _read_file(data, ui_delegate) -> str:
     return msg
 
 
+def _edit_file(data, ui_delegate, workspace) -> str:
+    """Exact, unique replacement in an existing file; goes through the normal write path (guards, backup, diff)."""
+    import agent_tools
+    p, new_text, msg = agent_tools.edit_file(workspace, data)
+    if new_text is None:
+        ui_delegate.log_terminal(msg, tag="error")
+        return msg
+    prev = getattr(ui_delegate, "_engine_edit", False)
+    ui_delegate._engine_edit = True              # an exact edit may remove code on purpose: no shrink guard
+    try:
+        res = _write_file({"tool": "write_file", "path": p, "content": new_text}, ui_delegate, workspace)
+    finally:
+        ui_delegate._engine_edit = prev
+    return (f"Edited -> {msg}" if res.startswith("Written ->") else res)
+
+
+def _permission(cmd: str, ui_delegate, workspace) -> str:
+    """'' when the command may run, else the refusal for the model. deny > allow > ask the user."""
+    import agent_tools
+    verdict, why = agent_tools.decide(workspace, cmd)
+    if verdict == "allow":
+        return ""
+    if verdict == "deny":
+        return f"Refused to run '{cmd}': {why}. Use a different, safe command."
+    ask = getattr(ui_delegate, "ask_user", None)
+    if not callable(ask):
+        return f"Refused to run '{cmd}': it needs the user's approval and nobody can approve it here."
+    rule = agent_tools.suggest_rule(cmd)
+    choice = ask("Allow this command?",
+                 f"The agent wants to run, in {os.path.basename(str(workspace))}:\n\n{cmd}\n\n"
+                 f"Always allow saves the rule '{rule}' for this project.",
+                 ["Allow once", "Always allow", "Deny"])
+    if choice == "Always allow":
+        agent_tools.save_project_allow(workspace, rule)
+        return ""
+    if choice == "Allow once":
+        return ""
+    return f"Refused to run '{cmd}': the user denied it. Do not retry it; find another way or explain in step_done."
+
+
 def _run_command(data, ui_delegate, workspace) -> str:
     cmd = data.get("command")
     if not cmd:
         return _missing(ui_delegate, "run_command", "command")
+    refusal = _permission(str(cmd), ui_delegate, workspace)
+    if refusal:
+        ui_delegate.log_terminal(refusal, tag="error")
+        return refusal
 
     if _matches(BLOCKING_PATTERNS, cmd):
         msg = (f"Refused to run '{cmd}': it starts a long-running server that never exits, "

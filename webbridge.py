@@ -452,7 +452,37 @@ class Api:
         return {"providers": provs, "wallpaper": S.wallpaper(), "presets": presets,
                 "ui": {k: v for k, v in S.data.get("ui", {}).items() if isinstance(v, (bool, int, float, str))},
                 "keep_alive": S.keep_alive, "workspace": self.ui.current_workspace_path,
-                "design": self._design_info()}
+                "design": self._design_info(), "agent": self._agent_info()}
+
+    # ── agent tools: command approval + TANDEM.md ─────────────────────────────────────────────────────────────
+    def _agent_info(self) -> dict:
+        import agent_tools
+        ws = self.ui.current_workspace_path
+        rules = agent_tools.load_rules(ws)
+        return {"command_mode": rules["mode"], "project_allow": [r for r in rules["allow"]],
+                "instructions": [n for n in agent_tools.INSTRUCTION_FILES if (Path(ws) / n).is_file()]}
+
+    def set_command_mode(self, mode: str) -> dict:
+        if mode not in ("ask", "allow_all", "deny_unlisted"):
+            return {"ok": False}
+        S = _settings.get()
+        with S._lock:
+            S.data.setdefault("permissions", {})["mode"] = mode
+            S.save()
+        return {"ok": True, "agent": self._agent_info()}
+
+    def instructions_file(self) -> dict:
+        """The project's TANDEM.md (created with a starter if missing); the page opens it in the Editor."""
+        p = Path(self.ui.current_workspace_path) / "TANDEM.md"
+        if not p.is_file():
+            p.write_text("# Instructions for this project\n\n"
+                         "Every agent reads this file before it plans, writes code or reviews. Keep it short and "
+                         "specific. Delete these example lines and write your own.\n\n"
+                         "- Use vanilla HTML, CSS and JavaScript (no frameworks) unless I say otherwise.\n"
+                         "- Keep the existing colour tokens; do not add new colours.\n"
+                         "- Every page must work at 375px wide.\n", encoding="utf-8")
+            self.events_q.push("files_changed")
+        return {"ok": True, "path": "TANDEM.md"}
 
     def _design_info(self) -> dict:
         import design_intel

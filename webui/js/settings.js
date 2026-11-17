@@ -121,12 +121,31 @@
       <div class="row-item"><span class="label">Change folder<span class="sub">Work on an existing project</span></span><button class="btn" data-a="choose">Choose…</button></div>
       <div class="row-item"><span class="label">New build folder<span class="sub">Start fresh in a new dated folder</span></span><button class="btn" data-a="new">New</button></div>
       <div class="row-item"><span class="label">Ollama keep-alive</span><span class="t-callout text-2">${UI.esc(data.keep_alive)}</span></div></div>
+      <div class="sheet-label t-callout text-2">Agent</div><div class="group">
+      <div class="row-item"><span class="label">Command approval<span class="sub">Build, test and read-only commands always run; destructive ones never do. This decides everything else.</span></span>
+        <button class="select" id="cmdMode"></button></div>
+      <div class="row-item"><span class="label">Project instructions<span class="sub">${(data.agent && data.agent.instructions.length)
+        ? UI.esc(data.agent.instructions.join(" + ")) + " is read by every agent" : "TANDEM.md: standing rules every agent reads before it plans, codes or reviews"}</span></span>
+        <button class="btn" data-a="instructions">${data.agent && data.agent.instructions.includes("TANDEM.md") ? "Edit" : "Create"}</button></div>
+      ${data.agent && data.agent.project_allow.length ? `<div class="row-item"><span class="label">Always allowed here<span class="sub">${UI.esc(data.agent.project_allow.join(" · "))}</span></span></div>` : ""}</div>
       <div class="sheet-label t-callout text-2">Keyboard</div><div class="group kbd-list">
       ${[["Ctrl K", "Command palette"], ["Ctrl B", "Toggle sidebar"], ["Ctrl 1–5", "Switch view"], ["Ctrl ,", "Settings"], ["Ctrl S", "Save file (Editor)"], ["Return", "Run goal"], ["Esc", "Close"]]
         .map(([k, d]) => `<div class="row-item"><span class="label">${d}</span><span>${k.split(" ").map((x) => `<kbd class="kbd">${x}</kbd>`).join(" ")}</span></div>`).join("")}</div>`;
     body.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => workspaceAction(b.dataset.a)));
+    const modes = [{ value: "ask", label: "Ask me" }, { value: "allow_all", label: "Run without asking" },
+                   { value: "deny_unlisted", label: "Only allowed commands" }];
+    UI.select($("#cmdMode"), modes, (data.agent && data.agent.command_mode) || "ask", async (v) => {
+      const r = await Bridge.call("set_command_mode", v);
+      if (r && r.agent) data.agent = r.agent;
+      UI.toast("Command approval: " + modes.find((m) => m.value === v).label);
+    });
   }
+  App.openInstructions = async function () {
+    const r = await Bridge.call("instructions_file");
+    if (r && r.ok) { if (sheet) close(sheet); App.openFile(r.path); }
+  };
   async function workspaceAction(a) {
+    if (a === "instructions") { App.openInstructions(); return; }
     const r = await Bridge.call({ open: "open_folder", choose: "choose_workspace", new: "new_workspace" }[a]);
     if (r && r.error) UI.toast(r.error, "err");
     if (sheet && tab === "general") App.openSettings();
@@ -159,6 +178,7 @@
       { label: "Choose workspace folder…", icon: "folder-search", run: () => workspaceAction("choose") },
       { label: "New build folder", icon: "folder-plus", run: () => workspaceAction("new") },
       { label: "Test agent connections", icon: "plug-zap", run: () => { Bridge.call("probe_agents"); UI.toast("Testing connections…"); } },
+      { label: "Edit project instructions (TANDEM.md)", icon: "file-text", run: () => App.openInstructions() },
       { label: "About Tandem AI", icon: "info", run: () => App.openSettings("about") },
     ];
   }

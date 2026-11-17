@@ -16,6 +16,7 @@ import settings  # noqa: E402
 from plan import Plan  # noqa: E402
 
 S = settings.get()
+S.data["permissions"]["mode"] = "allow_all"   # this test is about build gating, not command approval
 
 
 class UI:

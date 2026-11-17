@@ -85,6 +85,8 @@ def default_settings() -> dict:
         "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
         "replan_every_n": 0,          # Planner review after N clean steps; 0 = only on failure / milestones / final
         "safety": dict(DEFAULT_SAFETY),
+        # agent shell commands (agent_tools.decide): ask | allow_all | deny_unlisted; allow/deny = extra rules
+        "permissions": {"mode": "ask", "allow": [], "deny": []},
     }
 
 
@@ -135,7 +137,7 @@ class Settings:
                 d["roles"][role].update(r)
         if isinstance(incoming.get("ollama"), dict):
             d["ollama"].update(incoming["ollama"])
-        for key in ("ui", "safety", "design", "orchestration", "images"):
+        for key in ("ui", "safety", "design", "orchestration", "images", "permissions"):
             if isinstance(incoming.get(key), dict):
                 d[key].update(incoming[key])
         for name, t in (incoming.get("tiers") or {}).items():

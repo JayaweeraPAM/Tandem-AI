@@ -38,6 +38,10 @@ MAX_FREE_RETRIES = 4             # replies with no tool call that do not count a
 TOOL_FORMATS = {
     "write_file": '{"tool":"write_file","path":"<path inside your folder>","content":"<the COMPLETE file>"}',
     "read_file": '{"tool":"read_file","path":"contracts/openapi.json"}',
+    "edit_file": '{"tool":"edit_file","path":"<file in your folder>","old_string":"<exact current text, unique>",'
+                 '"new_string":"<replacement>"}   (prefer this to rewriting an existing file)',
+    "grep": '{"tool":"grep","pattern":"<regex>","glob":"*.ts","mode":"content"}',
+    "glob": '{"tool":"glob","pattern":"src/**/*.tsx"}',
     "run_command": '{"tool":"run_command","command":"<a command that finishes; never start a server>"}',
     "add_component": '{"tool":"add_component","ids":["SplitText"]}',
     "contract_change": '{"tool":"contract_change","contract":"openapi.json","reason":"<why>","proposal":"<exact change>"}',
@@ -80,6 +84,11 @@ class AgentContext:
         self.current_workspace_path = str(worktree)
         self.owned_paths = list(agent["owned_paths"])
         self.tools_allowed = list(agent["tools_allowed"])
+        # search is read-only, and an exact edit goes through the same owned-path write checks as write_file
+        if "read_file" in self.tools_allowed:
+            self.tools_allowed += [t for t in ("glob", "grep") if t not in self.tools_allowed]
+        if "write_file" in self.tools_allowed and "edit_file" not in self.tools_allowed:
+            self.tools_allowed.append("edit_file")
         self.verify_state = {"ok": False, "rejections": 0, "errors": [], "built": False}
         self.written = []
         fe_dir = next((p for p in self.owned_paths if p.endswith("/")), "")
