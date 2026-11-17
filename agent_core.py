@@ -659,6 +659,7 @@ def parse_plan_reply(text: str, ctx: dict) -> Plan:
     plan = Plan.from_data(data)
     plan.design_brief_raw = data.get("design_brief")
     plan.image_needs_raw = data.get("image_needs")
+    plan.content_raw = data.get("content") if isinstance(data.get("content"), dict) else None
     if ctx.get("use_rb"):
         plan.sections = read_sections(data)
         # no components planned: the run builds without React Bits (see run_agent) instead of failing the plan
@@ -770,10 +771,20 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     ui_delegate.log_ai_status("Planning", "the Planner is deciding what the goal needs")
     plan = _planner_json(ui_delegate, prompt, lambda t: parse_plan_reply(t, ctx))
     ui_delegate.design_brief, ui_delegate.image_needs, ui_delegate.image_result = None, [], None
+    ui_delegate.site_content = None
     if ctx.get("visual"):
+        # what the Planner leaves out of the brief comes from the UI/UX Pro Max design system for THIS build
         b, needs, notes = design_brief.validate(getattr(plan, "design_brief_raw", None),
-                                                getattr(plan, "image_needs_raw", None))
+                                                getattr(plan, "image_needs_raw", None), design or "")
         ui_delegate.design_brief, ui_delegate.image_needs = b, needs
+        content = getattr(plan, "content_raw", None)
+        if content:
+            ui_delegate.site_content = content
+            n_items = len(content.get("items") or []) if isinstance(content.get("items"), list) else 0
+            ui_delegate.log_terminal(f"Content from the Planner: {content.get('site_name') or 'site copy'}"
+                                     + (f", {n_items} items" if n_items else ""), tag="tool")
+        else:
+            notes.append("the Planner wrote no content; the Coder writes the copy itself")
         for n in notes:
             ui_delegate.log_terminal("Design brief: " + n, tag="info")
         ui_delegate.log_terminal("Design brief: " + b["fonts"]["display"] + " + " + b["fonts"]["body"] + "; contrast "
@@ -1344,7 +1355,7 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         if ir.get("images"):
             quality = re.sub(r"Image placeholders:[^\n]*\n?", "Images: use ONLY the IMAGES listed below (real "
                              "photos, local paths). NEVER base64 or data: URIs.\n", quality)
-        extra = design_brief.coder_block(ui.design_brief, ir, rel)
+        extra = design_brief.coder_block(ui.design_brief, ir, rel, getattr(ui, "site_content", None))
         if extra:
             quality = (quality + "\n\n" + extra).strip()
     kind, detail, last_prompt = "", "", ""

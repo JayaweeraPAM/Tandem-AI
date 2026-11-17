@@ -13,11 +13,13 @@ from typing import List
 import images
 
 PLANNER_BLOCK = """
-DESIGN BRIEF + IMAGES (visual build): add two more keys to the JSON object.
+DESIGN BRIEF + CONTENT + IMAGES (visual build): add three more keys to the JSON object.
 "design_brief": {
-  "fonts": {"display": "<Google font family, e.g. Fraunces>", "body": "<e.g. Inter>"},
-  "palette": {"bg": "#1a1210", "surface": "#2a1d15", "text": "#f3e6d8", "muted": "#c9b8a6", "accent": "#d98c3f",
-              "on_accent": "#1a1210", "border": "#3b2a20"},
+  "fonts": {"display": "<the DESIGN SYSTEM's heading font, unless the user named one>", "body": "<its body font>"},
+  "palette": {"bg": "#......", "surface": "#......", "text": "#......", "muted": "#......", "accent": "#......",
+              "on_accent": "#......", "border": "#......"},
+  (palette: take these from the DESIGN SYSTEM above - Background, Card, Foreground, Muted Foreground, Accent,
+   On Accent, Border - unless the user named colours. The engine derives the matching light/dark theme itself.)
   "hero": "photo-overlay | split",
   "radius": "12px", "section_padding": {"desktop": "96px", "mobile": "64px"},
   "cta": "solid accent button, on_accent text, padding 14px 28px, radius 999px",
@@ -27,14 +29,25 @@ DESIGN BRIEF + IMAGES (visual build): add two more keys to the JSON object.
 "image_needs": [ {"id": "hero", "purpose": "hero|card|about|gallery|background", "query": "<specific photo search,
   e.g. 'espresso pour close-up dark moody'>", "orientation": "landscape|portrait|square", "min_width": 1600,
   "mood": "<warm, low-key>", "text_overlay": true, "alt_hint": "<what the photo shows>"} ]
+"content": {
+  "site_name": "<a real, specific name>", "tagline": "<one line>", "nav": ["<labels>"],
+  "blocks": [{"id": "<about|features|...>", "heading": "<real heading>", "text": "<1-3 real sentences>"}],
+  "items": [ {<one object per thing the page lists, with EVERY field the goal names>} ]
+}
+YOU write the content; the Coder only lays it out. It must be real, specific and publishable for THIS goal (a reader
+should not be able to tell it was generated): concrete names, numbers, dates, details. Never lorem ipsum, never
+"Article 1". When the page lists things (blog posts, products, projects, team, testimonials, FAQs) give 6-9 items;
+when an item opens a detail view, its full body is 3-5 real paragraphs as HTML (<p>, <h3>, <ul>, <blockquote>).
+Categories in items must match the filter tabs exactly. Keep the whole "content" under ~14,000 characters.
 Give 3-8 image_needs with SPECIFIC queries (never just "coffee"). Never write image URLs or file names: the engine
 fetches licensed photos and gives the coder exact local paths. Markup steps must use real <img> elements for every
 image need, not gradient placeholders.
 """
 
-DEFAULT_BRIEF = {"fonts": {"display": "Fraunces", "body": "Inter"},
-                 "palette": {"bg": "#1a1210", "surface": "#2a1d15", "text": "#f3e6d8", "muted": "#c9b8a6",
-                             "accent": "#d98c3f", "on_accent": "#1a1210", "border": "#3b2a20"},
+# last resort only (no design system and no Planner brief): neutral, not tied to any one kind of site
+DEFAULT_BRIEF = {"fonts": {"display": "Plus Jakarta Sans", "body": "Inter"},
+                 "palette": {"bg": "#FAFAFA", "surface": "#FFFFFF", "text": "#0F172A", "muted": "#475569",
+                             "accent": "#4F46E5", "on_accent": "#FFFFFF", "border": "#E2E8F0"},
                  "hero": "photo-overlay", "radius": "12px",
                  "section_padding": {"desktop": "96px", "mobile": "64px"},
                  "cta": "solid accent button, on_accent text, padding 14px 28px, radius 999px",
@@ -62,29 +75,106 @@ def _fix(fg: str, bg: str, need: float) -> str:
     return "#%02x%02x%02x" % best[1]
 
 
-def validate(brief, needs) -> tuple:
-    """Returns (brief, needs, notes). Never raises: missing parts fall back to the playbook defaults (logged)."""
-    notes = []
-    b = dict(DEFAULT_BRIEF)
-    if isinstance(brief, dict):
-        b.update({k: v for k, v in brief.items() if v})
+# UI/UX Pro Max design system -> brief. It prints colours as "#FAFAFA (--color-background)" (terminal box) or
+# "| `#FAFAFA` | `--color-background` |" (markdown); fonts as "Heading: Outfit" / "**Heading:** Outfit".
+DS_COLOR = re.compile(r"#([0-9A-Fa-f]{6})\b[^\n#]{0,40}?--color-([a-z-]+)")
+DS_FONT = re.compile(r"(Heading|Body)\W{0,6}\s*([A-Z][A-Za-z0-9 ]{1,38}?)\s*(?:\(|\||\n|$|\*|,)", re.M)
+DS_MAP = {"bg": "background", "surface": "card", "text": "foreground", "muted": "muted-foreground",
+          "accent": "accent", "on_accent": "on-accent", "border": "border"}
+
+
+def from_design_system(text: str) -> dict:
+    """The palette + fonts UI/UX Pro Max chose for this build, as a partial brief ({} when none)."""
+    if not text:
+        return {}
+    cols = {}
+    for m in DS_COLOR.finditer(text):
+        cols.setdefault(m.group(2).lower(), "#" + m.group(1).upper())
+    pal = {k: cols[v] for k, v in DS_MAP.items() if v in cols}
+    if "accent" not in pal and "primary" in cols:
+        pal["accent"], pal["on_accent"] = cols["primary"], cols.get("on-primary", "#FFFFFF")
+    if "surface" not in pal and "bg" in pal:
+        pal["surface"] = pal["bg"]
+    fonts = {}
+    for m in DS_FONT.finditer(text):
+        key = "display" if m.group(1) == "Heading" else "body"
+        name = m.group(2).strip()
+        if key not in fonts and FONT.match(name) and name.lower() not in ("font", "fonts", "google"):
+            fonts[key] = name
+    out = {}
+    if len(pal) >= 4:
+        out["palette"] = pal
+    if fonts:
+        out["fonts"] = fonts
+    return out
+
+
+def _lum(hexc: str) -> float:
+    r, g, b = (c / 255 for c in images.hex_rgb(hexc))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _mix(a: str, b: str, t: float) -> str:
+    x, y = images.hex_rgb(a), images.hex_rgb(b)
+    return "#%02x%02x%02x" % tuple(round(p + (q - p) * t) for p, q in zip(x, y))
+
+
+def alt_palette(pal: dict) -> tuple:
+    """The opposite theme of `pal` (light <-> dark), keeping its accent and hue: (mode_of_pal, alt_mode, alt)."""
+    light = _lum(pal["bg"]) > 0.5
+    if light:      # derive dark from the light palette's own ink, so it stays the same family
+        bg = _mix(_mix(pal["text"], "#0b0d12", 0.6), pal["accent"], 0.05)   # rich, faintly tinted, not pure black
+        alt = {"bg": bg, "surface": _mix(bg, "#ffffff", 0.06), "text": _mix(pal["bg"], "#ffffff", 0.3),
+               "muted": _mix(pal["muted"], "#ffffff", 0.45), "accent": pal["accent"], "on_accent": pal["on_accent"],
+               "border": _mix(bg, "#ffffff", 0.14)}
     else:
-        notes.append("the Planner gave no design_brief; playbook defaults used")
-    pal = dict(DEFAULT_BRIEF["palette"])
-    pal.update({k: v for k, v in (b.get("palette") or {}).items() if isinstance(v, str) and HEX.match(v)})
-    fonts = dict(DEFAULT_BRIEF["fonts"])
-    fonts.update({k: v.strip() for k, v in (b.get("fonts") or {}).items() if isinstance(v, str) and FONT.match(v.strip())})
+        bg = _mix(pal["text"], "#ffffff", 0.7)
+        alt = {"bg": bg, "surface": _mix(bg, "#ffffff", 0.6), "text": _mix(pal["bg"], "#000000", 0.35),
+               "muted": _mix(pal["muted"], "#000000", 0.55), "accent": pal["accent"], "on_accent": pal["on_accent"],
+               "border": _mix(bg, "#000000", 0.12)}
+    return ("light" if light else "dark"), ("dark" if light else "light"), alt
+
+
+def _fix_contrast(pal: dict, notes: list, label: str = "") -> list:
     table = []
     for fg, bg in PAIRS:
-        need = 4.5
         c = images.contrast(images.hex_rgb(pal[fg]), images.hex_rgb(pal[bg]))
-        if c < need:
-            new = _fix(pal[fg], pal[bg], need)
-            notes.append(f"contrast {fg} {pal[fg]} on {bg} {pal[bg]} was {c:.2f}:1; {fg} changed to {new}")
+        if c < 4.5:
+            new = _fix(pal[fg], pal[bg], 4.5)
+            notes.append(f"{label}contrast {fg} {pal[fg]} on {bg} {pal[bg]} was {c:.2f}:1; {fg} changed to {new}")
             pal[fg] = new
             c = images.contrast(images.hex_rgb(new), images.hex_rgb(pal[bg]))
         table.append((fg, bg, round(c, 2)))
+    return table
+
+
+def validate(brief, needs, design_system: str = "") -> tuple:
+    """Returns (brief, needs, notes). Never raises. What the Planner left out comes from the UI/UX Pro Max design
+    system chosen for THIS build; only without one does it fall back to the playbook defaults (logged)."""
+    notes = []
+    ds = from_design_system(design_system)
+    base = {**DEFAULT_BRIEF, **ds,
+            "palette": {**DEFAULT_BRIEF["palette"], **ds.get("palette", {})},
+            "fonts": {**DEFAULT_BRIEF["fonts"], **ds.get("fonts", {})}}
+    b = dict(base)
+    if isinstance(brief, dict):
+        b.update({k: v for k, v in brief.items() if v})
+    elif ds:
+        notes.append("the Planner gave no design_brief; using the UI/UX Pro Max design system ("
+                     + ", ".join(f"{k} {v}" for k, v in base["palette"].items() if k in ("bg", "accent"))
+                     + f", {base['fonts']['display']} + {base['fonts']['body']})")
+    else:
+        notes.append("the Planner gave no design_brief; playbook defaults used")
+    pal = dict(base["palette"])
+    pal.update({k: v for k, v in (b.get("palette") or {}).items() if isinstance(v, str) and HEX.match(v)})
+    fonts = dict(base["fonts"])
+    fonts.update({k: v.strip() for k, v in (b.get("fonts") or {}).items() if isinstance(v, str) and FONT.match(v.strip())})
+    table = _fix_contrast(pal, notes)
+    # both themes, always: a light/dark toggle then switches between two complete, contrast-checked palettes
+    mode, alt_mode, alt = alt_palette(pal)
+    _fix_contrast(alt, notes, f"{alt_mode} theme: ")
     b["palette"], b["fonts"], b["contrast"] = pal, fonts, table
+    b["mode"], b["alt_mode"], b["palette_alt"] = mode, alt_mode, alt
     out = []
     for i, n in enumerate(needs if isinstance(needs, list) else []):
         if not isinstance(n, dict) or not str(n.get("query") or "").strip():
@@ -132,6 +222,26 @@ def root_css(brief: dict, image_result: dict = None) -> str:
     return "\n".join(lines)
 
 
+def theme_css(brief: dict) -> str:
+    """Both themes from one brief: html[data-theme] (set by the page's toggle) wins, else the OS preference."""
+    alt = brief.get("palette_alt")
+    if not alt:
+        return ""
+    mode, alt_mode = brief.get("mode", "light"), brief.get("alt_mode", "dark")
+    var = lambda p: "\n".join(f"  --{k.replace('_', '-')}: {v};" for k, v in p.items())  # noqa: E731
+    return (f":root {{ color-scheme: {mode}; }}\n"
+            f':root[data-theme="{mode}"] {{\n  color-scheme: {mode};\n{var(brief["palette"])}\n}}\n'
+            f':root[data-theme="{alt_mode}"] {{\n  color-scheme: {alt_mode};\n{var(alt)}\n}}\n'
+            f"@media (prefers-color-scheme: {alt_mode}) {{\n  :root:not([data-theme]) {{\n    color-scheme: {alt_mode};\n"
+            + "\n".join("  " + ln for ln in var(alt).split("\n")) + "\n  }\n}")
+
+
+THEME_JS = ("THEME (light/dark): the engine defines BOTH palettes. The toggle only sets the attribute on <html>: "
+            "document.documentElement.dataset.theme = 'light' | 'dark'; save it in localStorage and re-apply it on "
+            "load before first paint (an inline script in <head> is fine). NEVER define theme colours yourself, "
+            "never use body.dark / .light-mode classes for colours: every colour is var(--bg), var(--surface), "
+            "var(--text), var(--muted), var(--accent), var(--on-accent), var(--border).")
+
 COMPONENT_VALUES = """COMPONENT VALUES (exact):
 - body: font-family var(--font-body); font-size var(--fs-16); line-height 1.6; color var(--text); background var(--bg).
 - h1, h2, .logo: font-family var(--font-display); h1 font-size clamp(var(--fs-39), 6vw, var(--fs-61)); line-height 1.1.
@@ -145,14 +255,41 @@ COMPONENT_VALUES = """COMPONENT VALUES (exact):
 - .container: max-width var(--container); margin 0 auto; padding 0 var(--space-3) (var(--space-2) under 768px).
 - cards: grid gap var(--space-3); image aspect-ratio 4/3, object-fit cover, width 100%; padding var(--space-3); border-radius var(--radius);
   border 1px solid var(--border); hover transform translateY(-4px) over 200ms.
-- hero (photo-overlay): position relative; min-height 72vh; display grid; align-items end; <img> absolutely fills it with object-fit cover;
-  a ::before or .hero-overlay layer with background linear-gradient(to right, var(--overlay-hero), transparent);
-  text left-aligned inside .container, above the overlay (z-index 1).
-- footer: 3 columns on desktop (brand blurb, links, contact/hours), stacked under 768px; muted text; image credit line."""
+- hero, when the page has one: generous height (min 56vh), the display font large, a short supporting line, one primary CTA;
+  with a hero photo: the <img> fills it (object-fit cover) under a ::before gradient using var(--overlay-hero) so text stays readable.
+- surfaces: cards and panels use var(--surface) with a soft layered shadow (0 1px 2px + 0 12px 32px, low alpha), never a flat
+  block of colour; the page background is var(--bg).
+- modal / overlay (if any): a fixed backdrop rgba(0,0,0,.55) with backdrop-filter blur(6px); the panel max-width var(--measure)+4rem,
+  var(--surface), radius var(--radius), opens with opacity + translateY(12px) -> 0 over 250ms; Esc and the backdrop close it.
+- footer: brand line + links on desktop, stacked under 768px; muted text."""
 
 
-def coder_block(brief: dict, image_result: dict, rel: str) -> str:
-    """Values for one file. HTML gets the font link, image markup and credits; CSS gets :root and components."""
+def content_block(content: dict, rel: str) -> str:
+    """The Planner's real copy for one file. Data lists go verbatim into JS; site copy into HTML."""
+    if not isinstance(content, dict) or not content:
+        return ""
+    import json as _json
+    ext = rel.rsplit(".", 1)[-1].lower()
+    items = content.get("items") if isinstance(content.get("items"), list) else []
+    copy = {k: v for k, v in content.items() if k != "items"}
+    parts = []
+    if ext in ("html", "htm") and copy:
+        parts.append("CONTENT - use this exact copy (site name, tagline, navigation, section text); never invent "
+                     "placeholder text:\n" + _json.dumps(copy, ensure_ascii=False, indent=1)[:4000])
+    if ext in ("js", "mjs", "jsx", "ts", "tsx") and items:
+        parts.append(f"DATA - the page's {len(items)} items, written by the Planner. Put ALL of them in your data "
+                     "array exactly as given (same fields, full text, every item); do not shorten or drop any. The "
+                     "data does not count toward the line limit:\n"
+                     + _json.dumps(items, ensure_ascii=False, indent=1)[:16000])
+    if ext in ("html", "htm") and items and not any(rel.endswith(e) for e in (".js",)):
+        parts.append(f"The {len(items)} items are rendered by the script from its data array; the HTML only needs "
+                     "their empty container.")
+    return "\n\n".join(parts)
+
+
+def coder_block(brief: dict, image_result: dict, rel: str, content: dict = None) -> str:
+    """Values for one file. HTML gets the font link, image markup and copy; CSS the tokens and components; JS the
+    theme contract and the data."""
     if not brief:
         return ""
     ext = rel.rsplit(".", 1)[-1].lower()
@@ -164,13 +301,22 @@ def coder_block(brief: dict, image_result: dict, rel: str) -> str:
             parts.append(mb)
         parts.append('The primary CTA is <a class="btn-primary" href="#...">; the logo is <a class="logo" href="#top">.')
     if ext == "css":
-        parts.append("DO NOT write a :root block: the engine inserts the design tokens itself. Use ONLY these "
+        parts.append("DO NOT write a :root block or any theme colours ([data-theme], .dark, .light-mode, "
+                     "prefers-color-scheme): the engine inserts both light and dark tokens itself. Use ONLY these "
                      "tokens with var(): " + token_names(brief, image_result))
         parts.append(COMPONENT_VALUES)
+    if ext in ("html", "htm", "js", "mjs", "jsx", "ts", "tsx") and brief.get("palette_alt"):
+        parts.append(THEME_JS)
+    cb = content_block(content or {}, rel)
+    if cb:
+        parts.append(cb)
     return "\n\n".join(parts)
 
 
 ROOT_RX = re.compile(r":root\s*\{[^{}]*\}\s*", re.S)
+# variable-only theme blocks: ":root[data-theme=dark] {--bg:..}", "[data-theme='dark'] {..}", "body.dark {--x:..}"
+THEME_BLOCK_RX = re.compile(r"(?:html|:root|body)?(?:\[data-theme[^\]]*\]|\.(?:dark|light)(?:-mode|-theme)?)\s*"
+                            r"\{(?:\s*--[\w-]+\s*:[^;{}]*;)+\s*\}\s*", re.S)
 # @charset / @import up to the ';' that ENDS the rule: a Google Fonts URL has ';' inside it
 # (css2?family=Work+Sans:wght@400;600;700), so quoted strings and url(...) are taken as a whole
 HEAD_RX = re.compile(r"""@(?:charset|import)\s+(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')[^;{}]*;[ \t]*\n?""",
@@ -180,13 +326,17 @@ HEAD_RX = re.compile(r"""@(?:charset|import)\s+(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)
 def apply_tokens(css: str, brief: dict, image_result: dict = None) -> str:
     """The ENGINE owns the tokens: drop every :root block the model wrote and insert the DesignSpec one at the top
     (after @charset / @import, which must stay first). Values can never drift between rewrites."""
-    body = ROOT_RX.sub("", css)
+    body = re.sub(r"/\* design tokens: written by the engine.*?/\* end design tokens \*/\s*", "", css, flags=re.S)
+    body = ROOT_RX.sub("", body)
+    body = THEME_BLOCK_RX.sub("", body)                    # theme colour blocks the model wrote anyway
     body = re.sub(r"/\* design tokens: written by the engine[^*]*\*/\s*", "", body)
     head = [m.group(0).strip() for m in HEAD_RX.finditer(body)]
     head.sort(key=lambda h: not h.lower().startswith("@charset"))          # @charset must come first
     body = HEAD_RX.sub("", body)
+    themes = theme_css(brief)
     out = ("\n".join(head) + ("\n" if head else "") + "/* design tokens: written by the engine from the design "
-           "brief - do not edit */\n" + root_css(brief, image_result) + "\n\n" + body.lstrip())
+           "brief - do not edit */\n" + root_css(brief, image_result) + "\n" + (themes + "\n" if themes else "")
+           + "/* end design tokens */\n\n" + body.lstrip())
     import write_guard                                  # never turn a complete file into a "cut off" one
     if write_guard.truncation_problem("style.css", out) and not write_guard.truncation_problem("style.css", css):
         return css
