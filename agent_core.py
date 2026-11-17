@@ -1118,26 +1118,31 @@ def _route_fixes(ui, goal, plan, step, findings, st) -> bool:
         ui.unlocked_files = set()
     if not isinstance(getattr(ui, "verified_files", None), set):
         ui.verified_files = set()
-    for rel, fs in list(by_file.items())[:2]:                 # at most two files per round keeps a round cheap
+    fx = getattr(step, "_fixer", None)
+    if fx is None:                                            # one fixer per verify step: budgets persist across rounds
+        fx = _make_fixer(ui, step, sorted(by_file), st, lambda: [])
+        step._fixer = fx
+    progressed = False
+    for rel, fs in list(by_file.items())[:3]:
         owner = _owner_step(plan, rel, step)
-        diag = "\n".join(f"- {x.text()}" for x in fs[:6])
-        ui.log_terminal(f"↳ routing the fix for {rel} to step {owner.id} ({owner.title[:50]}):\n{diag}", tag="error")
+        issues = list(dict.fromkeys(x.text() for x in fs[:8]))
+        ui.log_terminal(f"↳ fixing {rel} (owned by step {owner.id}):\n" + "\n".join(f"- {i}" for i in issues), tag="error")
+        if rel not in fx.files:
+            fx.files.append(rel)
         ui.unlocked_files.add(rel)
         ui.verified_files.discard(rel)
         saved = getattr(ui, "current_step_files", None)
         ui.current_step_files = [rel]
         try:
-            cur = Path(os.path.join(ws, rel)).read_text(encoding="utf-8", errors="replace")
-            ok, note = _produce_file(ui, goal, owner, rel, st, correction=file_mode.correction_line(rel, "check", diag),
-                                     current=cur)
+            changed = fx.fix_once(rel, issues)
         finally:
             ui.current_step_files = saved
-        if not ok:
-            ui.log_terminal(f"fix for {rel} failed: {note}", tag="error")
-            return False
+        progressed = progressed or changed
+        if not changed:
+            ui.log_terminal(f"no further fix strategy changed {rel}", tag="error")
         ui.verified_files.add(rel)
         ui.unlocked_files.discard(rel)
-    return True
+    return progressed
 
 
 def _critique(ui, ws) -> list:
@@ -1439,6 +1444,36 @@ def _review_checks(ui, step, fails, targets, ws) -> dict:
     return v if isinstance(v, dict) else {}
 
 
+def _eff(ui) -> dict:
+    """Per-run efficiency counters (shown and saved at the end of the run)."""
+    if not isinstance(getattr(ui, "eff", None), dict):
+        ui.eff = {}
+    return ui.eff
+
+
+def _make_fixer(ui, step, files, st, check):
+    import fixer
+    ws = ui.current_workspace_path
+
+    def write(rel, text):
+        return _write_through_tools(ui, rel, text, False).startswith("Written ->")
+
+    def coder(msgs, max_tokens):
+        st.tool_calls += 1
+        return _call_coder(ui, "[fix] " + msgs[-1]["content"][:200], msgs, 0.15, max_tokens=max_tokens)
+
+    def reviewer(prompt):
+        try:
+            return call_role("reviewer", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested,
+                             max_tokens=800)
+        except TypeError:                         # stand-ins without max_tokens
+            return call_role("reviewer", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+    guidance = ("Never change the :root block of a .css file: the engine owns the design tokens."
+                if getattr(ui, "design_brief", None) else "")
+    return fixer.Fixer(ws, files, check, write, coder, reviewer, lambda m: ui.log_terminal(m, tag="tool"),
+                       _eff(ui), guidance)
+
+
 def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
     """Engine-driven step: produce each missing file, then run the acceptance checks in code."""
     ws = ui.current_workspace_path
@@ -1453,36 +1488,13 @@ def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
             if choice != "Try again":
                 raise RunStopped(f"could not produce {rel}")
         written.append(os.path.basename(rel))
-    okc, fails, files = step_check.check_step(ws, step, goal, plan=getattr(ui, "plan", None))
-    rounds = 0
-    reviewed = False
-    while not okc:
-        fails = list(dict.fromkeys(fails))
-        targets = [f for f in files if any(f in m for m in fails)] or files[-1:]
-        before = {t: _read_text(ws, t) for t in targets}
-        guidance = ""
-        if rounds >= file_mode.MAX_FIX_ROUNDS:
-            if reviewed:
-                break
-            reviewed = True
-            verdict = _review_checks(ui, step, fails, targets, ws)
-            if verdict.get("accept"):
-                ui.log_terminal(f"Reviewer accepted {', '.join(targets)}: {verdict.get('reason', '')}")
-                okc = True
-                break
-            guidance = "\n".join(f"{i}. {f}" for i, f in enumerate(verdict.get("fixes") or [], 1))
-            if not guidance:
-                break
-        rounds += 1
+    plan_ = getattr(ui, "plan", None)
+    okc, fails, files = step_check.check_step(ws, step, goal, plan=plan_)
+    if not okc:
         ui.log_terminal(step_check.format_failures(fails), tag="error")
-        for rel in targets:
-            ok, note = _produce_file(ui, goal, step, rel, st, correction=file_mode.correction_line(
-                rel, "check", guidance or "; ".join(fails)), current=before.get(rel, ""))
-            if not ok:
-                break
-        okc, fails, files = step_check.check_step(ws, step, goal, plan=getattr(ui, "plan", None))
-        if not okc and all(_read_text(ws, t) == before[t] for t in targets) and not reviewed:
-            rounds = file_mode.MAX_FIX_ROUNDS          # rewrite changed nothing: stop repeating, go to the Reviewer
+        fx = _make_fixer(ui, step, files, st, lambda: step_check.check_step(ws, step, goal, plan=plan_)[1])
+        okc, fails = fx.run(fails)
+        files = step_check.check_step(ws, step, goal, plan=plan_)[2] if okc else files
     if okc:
         if not isinstance(getattr(ui, "verified_files", None), set):
             ui.verified_files = set()

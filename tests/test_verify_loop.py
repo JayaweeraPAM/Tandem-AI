@@ -189,8 +189,9 @@ assert (ws / "script.js").read_text(encoding="utf-8") == GOOD_JS, "the fix repla
 assert len(seen["coder"]) <= 3, len(seen["coder"])
 assert any("script.js:10 '.close-btn' not found in index.html" in m for m in ui.logs), "lint flagged it before any browser run"
 fix_prompt = json.dumps(seen["coder"][1])
-assert ".close-btn" in fix_prompt and "CURRENT script.js" in fix_prompt and "const btn" in fix_prompt, \
-    "the fix prompt holds the current file and the exact diagnosis (no read_file needed)"
+assert ".close-btn" in fix_prompt and "FILE script.js" in fix_prompt and "const btn" in fix_prompt, \
+    "the fix prompt holds the relevant lines and the exact diagnosis (no read_file needed)"
+assert "<<<SEARCH" in fix_prompt, "fix rounds ask for edits, not a regenerated file"
 assert "read_file" not in fix_prompt
 
 # ── 6. engine verification gate: lint -> route to the owner of script.js -> real 4-viewport table ──────────────────────
@@ -205,7 +206,7 @@ seen = run(ui, ["```js\n" + GOOD_JS + "```"], plan, goal_type="Web Design")
 assert len(seen["coder"]) == 1, "one routed fix, no coder involvement in the verification itself"
 assert (ws / "script.js").read_text(encoding="utf-8") == GOOD_JS
 joined = "\n".join(ui.logs)
-assert "routing the fix for script.js to step s4" in joined, joined[-800:]
+assert "fixing script.js (owned by step s4)" in joined, joined[-800:]
 assert "VERIFIED: all" in joined and "FAIL" not in joined.split("VERIFIED: all")[0].split("Engine verification")[-1], joined[-1500:]
 assert ui.verify_state.get("ok") is True
 assert plan.get("s5").status == "done"

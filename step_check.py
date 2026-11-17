@@ -203,12 +203,15 @@ def check_step(workspace, step, goal: str = "", plan=None) -> Tuple[bool, List[s
             fails.append(f"{rel} still contains a placeholder ({m.group(0).strip()!r})")
             continue
         ext = p.suffix.lower()
+        mine: List[str] = []
         if ext in (".html", ".htm"):
-            fails += check_html(ws, rel, spec_text)
+            mine = check_html(ws, rel, spec_text)
         elif ext == ".css":
-            fails += check_css(ws, rel, spec_text, final=rel not in later)
+            mine = check_css(ws, rel, spec_text, final=rel not in later)
         elif ext == ".js":
-            fails += check_js(ws, rel, spec_text)
+            mine = check_js(ws, rel, spec_text)
+        # every failure names its file, so fixes are routed per file (never a multi-file list to one call)
+        fails += [m if m.startswith(rel + ":") else f"{rel}: {m}" for m in mine]
     # cross-file consistency lint (code, no model): only findings that must be fixed in this step's files
     if not fails:
         for f in lint.lint_project(ws, only_files=files):

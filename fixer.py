@@ -1,0 +1,327 @@
+"""Per-file fix engine: cheap, targeted, never repeats itself.
+
+For each file with failures (failures are grouped by the file they name; a multi-file list never goes to one call):
+  1. deterministic autofix (autofix.py) - no model call
+  2. the Coder edits the file with SEARCH/REPLACE blocks on an excerpt (about +-40 lines around the problem lines,
+     the whole file when it is short) - at most MAX_CODER_EDITS calls per file per step
+  3. if the failing set did not change (no progress) or the Coder produced no change, switch strategy: the Reviewer
+     writes the patch itself (edits JSON, each item MUST name the file)
+  4. otherwise give up on this file and report what is left (the caller escalates to the Planner)
+Every applied edit is re-linted; an edit that adds lint errors to the file is reverted. A full-file reply that is
+identical or almost identical (<2% different) to the current file is rejected as "no change" and never saved."""
+from __future__ import annotations
+
+import difflib
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+import autofix
+import lint
+
+MAX_CODER_EDITS = 2           # Coder fix calls per file per step
+EXCERPT_RADIUS = 40
+WHOLE_FILE_LINES = 120        # files this short are sent whole (still cheap: the reply is edits, not the file)
+NEAR_IDENTICAL = 0.98
+
+EDIT_RX = re.compile(r"<<<EDIT\s+([^>\n]+?)\s*>>>(.*?)(?=<<<EDIT|\Z)", re.S)
+BLOCK_RX = re.compile(r"<<<SEARCH[ \t]*\n(.*?)\n?===[ \t]*\n(.*?)\n?>>>", re.S)
+GIT_RX = re.compile(r"<{5,7}\s*SEARCH[ \t]*\n(.*?)\n?={5,7}[ \t]*\n(.*?)\n?>{5,7}(?:\s*REPLACE)?", re.S)
+LINE_NO = re.compile(r"^\s*\d+\s*[|:]\s?", re.M)
+
+EDIT_SYSTEM = ("You fix ONE file with small, exact edits. Reply ONLY with edit blocks, nothing else:\n"
+               "<<<EDIT {rel}>>>\n<<<SEARCH\n(exact lines copied from the file, WITHOUT the line numbers)\n===\n"
+               "(the replacement lines)\n>>>\n"
+               "Use several SEARCH blocks for several places. Use an EMPTY SEARCH to append new code at the end. "
+               "Do not rewrite the whole file. No explanations.")
+
+
+@dataclass
+class FileResult:
+    rel: str
+    fixed: bool = False
+    notes: List[str] = field(default_factory=list)
+    left: List[str] = field(default_factory=list)
+
+
+def file_of(msg: str, files: List[str]) -> Optional[str]:
+    m = re.match(r"\s*([\w./\\-]+\.[A-Za-z0-9]+)\s*[:(]", msg)
+    if m and m.group(1) in files:
+        return m.group(1)
+    for f in files:
+        if re.search(rf"(?<![\w-]){re.escape(f)}(?![\w-])", msg):
+            return f
+    return None
+
+
+def group_by_file(fails: List[str], files: List[str]) -> Dict[str, List[str]]:
+    out: Dict[str, List[str]] = {}
+    for f in dict.fromkeys(fails):
+        rel = file_of(f, files)
+        if rel:
+            out.setdefault(rel, []).append(f)
+    return out
+
+
+def issue_lines(rel: str, text: str, issues: List[str]) -> List[int]:
+    lines = text.split("\n")
+    nums = set()
+    for msg in issues:
+        for m in re.finditer(rf"{re.escape(rel)}:(\d+)", msg):
+            nums.add(int(m.group(1)))
+        for tok in set(re.findall(r"`([^`]{2,60})`", msg)) | set(re.findall(r"(?<![\w-])([.#][A-Za-z][\w-]{1,40})", msg)):
+            core = tok.split("{")[0].strip()
+            if len(core) < 3:
+                continue
+            for i, ln in enumerate(lines, 1):
+                if core in ln:
+                    nums.add(i)
+    return sorted(n for n in nums if 1 <= n <= len(lines))
+
+
+def excerpt(text: str, nums: List[int], radius: int = EXCERPT_RADIUS) -> str:
+    lines = text.split("\n")
+    if len(lines) <= WHOLE_FILE_LINES or not nums:
+        keep = range(1, len(lines) + 1) if len(lines) <= WHOLE_FILE_LINES else \
+            list(range(1, 31)) + list(range(max(31, len(lines) - 29), len(lines) + 1))
+    else:
+        s = set()
+        for n in nums:
+            s.update(range(max(1, n - radius), min(len(lines), n + radius) + 1))
+        keep = sorted(s)
+    out, prev = [], 0
+    for n in keep:
+        if prev and n != prev + 1:
+            out.append("     ...")
+        out.append(f"{n:4d}| {lines[n - 1]}")
+        prev = n
+    return "\n".join(out)
+
+
+def parse_edits(reply: str, rel: str) -> List[Tuple[str, str]]:
+    edits = []
+    blocks = EDIT_RX.findall(reply or "")
+    bodies = [b for f, b in blocks if f.strip().strip("`'\"") in (rel, Path(rel).name)] if blocks else [reply or ""]
+    for body in bodies:
+        for s, r in BLOCK_RX.findall(body) + GIT_RX.findall(body):
+            edits.append((LINE_NO.sub("", s), LINE_NO.sub("", r)))
+    return edits
+
+
+def apply_edits(text: str, edits: List[Tuple[str, str]]) -> Tuple[str, int]:
+    applied = 0
+    for search, repl in edits:
+        if not search.strip():
+            text = text.rstrip("\n") + "\n\n" + repl.strip("\n") + "\n"
+            applied += 1
+            continue
+        if search in text:
+            text = text.replace(search, repl, 1)
+            applied += 1
+            continue
+        lines, want = text.split("\n"), [ln.strip() for ln in search.strip("\n").split("\n")]
+        for i in range(len(lines) - len(want) + 1):          # whitespace-insensitive line match
+            if [ln.strip() for ln in lines[i:i + len(want)]] == want:
+                lines[i:i + len(want)] = repl.strip("\n").split("\n")
+                text = "\n".join(lines)
+                applied += 1
+                break
+    return text, applied
+
+
+def similarity(a: str, b: str) -> float:
+    if a == b:
+        return 1.0
+    return difflib.SequenceMatcher(None, a, b, autojunk=False).quick_ratio() if max(len(a), len(b)) > 20000 else \
+        difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+
+
+def sha(t: str) -> str:
+    return hashlib.sha1(t.encode("utf-8", "replace")).hexdigest()
+
+
+class Fixer:
+    """One instance per step. `check()` returns the current failing messages for the step (all files)."""
+
+    def __init__(self, ws, files: List[str], check: Callable[[], List[str]], write: Callable[[str, str], bool],
+                 coder: Callable[[list, int], dict], reviewer: Optional[Callable[[str], dict]],
+                 log: Callable[[str], None], eff: dict, guidance: str = ""):
+        self.ws, self.files, self.check, self.write = Path(ws), files, check, write
+        self.coder, self.reviewer, self.log, self.eff = coder, reviewer, log, eff
+        self.guidance = guidance                           # e.g. "do not touch :root: the engine owns the tokens"
+        self.coder_edits: Dict[str, int] = {}
+
+    def _bump(self, k, n=1):
+        self.eff[k] = self.eff.get(k, 0) + n
+
+    def _read(self, rel):
+        try:
+            return (self.ws / rel).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    def _errors(self, rel) -> int:
+        return sum(1 for f in lint.lint_project(self.ws, only_files=[rel]) if f.sev == "error")
+
+    def _mine(self, rel) -> List[str]:
+        return group_by_file(self.check(), self.files).get(rel, [])
+
+    def _apply(self, rel: str, new: str, who: str) -> bool:
+        """Save `new` if it is a real change that does not add lint errors; revert otherwise."""
+        cur = self._read(rel)
+        if sha(new) == sha(cur):
+            self._bump("identical_regenerations_rejected")
+            self.log(f"{who}: no change to {rel} (identical) - rejected, not saved")
+            return False
+        before_err = self._errors(rel)
+        if not self.write(rel, new):
+            return False
+        if self._errors(rel) > before_err:
+            self.write(rel, cur)
+            self._bump("edits_reverted")
+            self.log(f"{who}: the edit to {rel} added lint errors - reverted")
+            return False
+        return True
+
+    def _coder_edit(self, rel: str, issues: List[str]) -> bool:
+        text = self._read(rel)
+        nums = issue_lines(rel, text, issues)
+        user = (f"FILE {rel} (line numbers are for reference only):\n{excerpt(text, nums)}\n\nFIX ALL OF THESE:\n"
+                + "\n".join(f"{i}. {x}" for i, x in enumerate(issues, 1))
+                + (f"\n\n{self.guidance}" if self.guidance else ""))
+        msgs = [{"role": "system", "content": EDIT_SYSTEM.format(rel=rel)}, {"role": "user", "content": user}]
+        self._bump("coder_calls")
+        self._bump("coder_fix_calls")
+        data = self.coder(msgs, 700)
+        if "error" in data:
+            self.log(f"coder error while fixing {rel}: {data['error']}")
+            return False
+        self._bump("coder_tokens_in", int(data.get("prompt_eval_count") or 0))
+        self._bump("coder_tokens_out", int(data.get("eval_count") or 0))
+        reply = data.get("response") or ""
+        edits = parse_edits(reply, rel)
+        if edits:
+            new, n = apply_edits(text, edits)
+            self.log(f"Coder edit for {rel}: {n}/{len(edits)} block(s) applied")
+            return n > 0 and self._apply(rel, new, "Coder edit")
+        import file_mode                                # a full file came back instead of edits
+        body, how = file_mode.salvage(reply, rel)
+        if not body:
+            self.log(f"Coder reply for {rel} had no edit blocks and no file")
+            return False
+        if similarity(body, text) >= NEAR_IDENTICAL:
+            self._bump("identical_regenerations_rejected")
+            self.log(f"Coder rewrote {rel} with <2% change - rejected as no change, not saved")
+            return False
+        self._bump("full_rewrites")
+        return self._apply(rel, body, "Coder rewrite")
+
+    def _reviewer_patch(self, rel: str, issues: List[str]) -> bool:
+        if not self.reviewer:
+            return False
+        text = self._read(rel)
+        prompt = (f"You are the code Reviewer. Write the exact patch for {rel} that fixes these problems. They are "
+                  "measured facts from the engine (do not argue with them).\n"
+                  + "\n".join(f"- {x}" for x in issues)
+                  + f"\n\nFILE {rel}:\n{excerpt(text, issue_lines(rel, text, issues))}\n\n"
+                  'Reply ONLY JSON: {"edits": [{"file": "' + rel + '", "search": "<exact existing lines, no line '
+                  'numbers; empty to append>", "replace": "<new lines>"}]}'
+                  + (f"\n{self.guidance}" if self.guidance else ""))
+        self._bump("reviewer_calls")
+        data = self.reviewer(prompt)
+        if "error" in data:
+            self.log(f"Reviewer unavailable ({str(data['error'])[:80]}); continuing without it")
+            return False
+        m = re.search(r"\{.*\}", data.get("response") or "", re.S)
+        try:
+            items = (json.loads(m.group(0)).get("edits") if m else None) or []
+        except ValueError:
+            items = []
+        good = [(i.get("search") or "", i.get("replace") or "") for i in items
+                if isinstance(i, dict) and (i.get("file") or "").strip() in (rel, Path(rel).name)]
+        if len(good) < len(items):
+            self.log(f"Reviewer: {len(items) - len(good)} fix item(s) without a matching `file` were rejected")
+        if not good:
+            return False
+        new, n = apply_edits(text, [(LINE_NO.sub("", s), LINE_NO.sub("", r)) for s, r in good])
+        self.log(f"Reviewer patch for {rel}: {n}/{len(good)} edit(s) applied")
+        return n > 0 and self._apply(rel, new, "Reviewer patch")
+
+    def fix_file(self, rel: str, issues: List[str]) -> FileResult:
+        res = FileResult(rel)
+        notes = autofix.fix_file(self.ws, rel)
+        if notes:
+            self._bump("deterministic_fixes", len(notes))
+            res.notes += notes
+            self.log(f"Engine autofix {rel}: " + "; ".join(notes))
+            issues = self._mine(rel)
+            if not issues:
+                res.fixed = True
+                return res
+        strategies = ["coder"] * MAX_CODER_EDITS + ["reviewer"]
+        last = set(issues)
+        tried_reviewer = False
+        for strat in strategies:
+            if strat == "coder":
+                if self.coder_edits.get(rel, 0) >= MAX_CODER_EDITS:
+                    continue
+                self.coder_edits[rel] = self.coder_edits.get(rel, 0) + 1
+                changed = self._coder_edit(rel, issues)
+            else:
+                if tried_reviewer:
+                    break
+                tried_reviewer = True
+                changed = self._reviewer_patch(rel, issues)
+            now = self._mine(rel)
+            if not now:
+                res.fixed = True
+                return res
+            if not changed or set(now) == last:
+                # no change, or the same checks still fail: never retry the same way -> next strategy
+                self._bump("strategy_switches")
+                if strat == "coder":
+                    self.coder_edits[rel] = MAX_CODER_EDITS
+                    self.log(f"No progress on {rel} ({'no change' if not changed else 'same failures'}): "
+                             "switching to the Reviewer patch")
+            issues, last = now, set(now)
+        res.left = issues
+        return res
+
+    def fix_once(self, rel: str, issues: List[str]) -> bool:
+        """One fix attempt for browser-verified issues (the caller re-runs the browser between rounds).
+        Strategy: autofix -> Coder edit (max MAX_CODER_EDITS, skipped after a no-progress round) -> Reviewer patch."""
+        if not hasattr(self, "prev"):
+            self.prev, self.reviewed = {}, set()
+        notes = autofix.fix_file(self.ws, rel)
+        if notes:
+            self._bump("deterministic_fixes", len(notes))
+            self.log(f"Engine autofix {rel}: " + "; ".join(notes))
+            self.prev[rel] = list(issues)
+            return True
+        if self.prev.get(rel) is not None and set(self.prev[rel]) == set(issues) \
+                and self.coder_edits.get(rel, 0) < MAX_CODER_EDITS:
+            self.coder_edits[rel] = MAX_CODER_EDITS             # same failures after a round: switch strategy
+            self._bump("strategy_switches")
+            self.log(f"No progress on {rel} after the last round: switching to the Reviewer patch")
+        self.prev[rel] = list(issues)
+        if self.coder_edits.get(rel, 0) < MAX_CODER_EDITS:
+            self.coder_edits[rel] = self.coder_edits.get(rel, 0) + 1
+            return self._coder_edit(rel, issues)
+        if rel not in self.reviewed:
+            self.reviewed.add(rel)
+            return self._reviewer_patch(rel, issues)
+        return False
+
+    def run(self, fails: List[str]) -> Tuple[bool, List[str]]:
+        """Fix every file named in `fails`, one file at a time. Returns (all fixed, remaining failures)."""
+        groups = group_by_file(fails, self.files)
+        for rel in groups:
+            mine = self._mine(rel)
+            if mine:
+                self.log(f"Fixing {rel} ({len(mine)} issue(s))")
+                self.fix_file(rel, mine)
+        left = self.check()
+        return (not left), left
