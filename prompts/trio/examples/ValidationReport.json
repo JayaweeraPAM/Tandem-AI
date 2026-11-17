@@ -1,0 +1,13 @@
+{
+ "validator": "api_validator",
+ "results": [
+  {
+   "scenario": "GET /notes without token returns 401",
+   "passed": true,
+   "evidence": "status 401 in 12ms",
+   "mode": "real"
+  }
+ ],
+ "passed": 1,
+ "total": 1
+}

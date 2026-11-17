@@ -1,0 +1,7 @@
+{
+ "agent": "frontend",
+ "contract": "openapi",
+ "change": "add GET /notes?tag=",
+ "breaking": false,
+ "reason": "tag filter in UI"
+}

@@ -1,0 +1,8 @@
+{
+ "path": "index.html",
+ "reason": "ticket T3: CTA missing on mobile",
+ "fixes": [
+  "show .cta at <768px"
+ ],
+ "from_ticket": "T3"
+}

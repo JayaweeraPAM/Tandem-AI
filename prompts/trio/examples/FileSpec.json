@@ -1,0 +1,37 @@
+{
+ "path": "index.html",
+ "purpose": "Landing page markup",
+ "depends_on": [],
+ "must_contain": [
+  "data-region=\"HEADER\"",
+  "data-region=\"HERO\"",
+  "id=\"hamburger\"",
+  "<link rel=\"stylesheet\" href=\"style.css\">"
+ ],
+ "exact_values": {
+  "h1": "Kiln Coffee",
+  "lead": "Small-batch roasting on Ember Lane."
+ },
+ "behavior": [
+  "#hamburger toggles .nav--open on .nav"
+ ],
+ "forbidden": [
+  "frameworks",
+  "TODO",
+  "lorem ipsum",
+  "base64"
+ ],
+ "context_pack": {
+  "classes": [],
+  "tokens": [
+   "--bg",
+   "--text",
+   "--accent"
+  ],
+  "routes": []
+ },
+ "acceptance_checks": [
+  "exactly one <h1>",
+  "3 article.card elements"
+ ]
+}

@@ -1,0 +1,15 @@
+{
+ "validator": "api_validator",
+ "scenarios": [
+  {
+   "id": "S1",
+   "name": "unauthenticated GET /notes",
+   "expect": "401"
+  },
+  {
+   "id": "S2",
+   "name": "user A cannot read user B note",
+   "expect": "404"
+  }
+ ]
+}

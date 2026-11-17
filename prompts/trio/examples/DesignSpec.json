@@ -1,0 +1,53 @@
+{
+ "tokens": {
+  "color": {
+   "bg": {
+    "dark": "#1A1410",
+    "light": "#FBF7F2"
+   },
+   "text": {
+    "dark": "#F4EDE4",
+    "light": "#2A1F17"
+   },
+   "accent": {
+    "dark": "#E0893A",
+    "light": "#B4621C"
+   }
+  },
+  "space": [
+   4,
+   8,
+   16,
+   24,
+   32,
+   48,
+   64
+  ],
+  "radius": {
+   "card": 12
+  },
+  "font": {
+   "body": "'Inter', system-ui, sans-serif"
+  }
+ },
+ "breakpoints": {
+  "mobile": 375,
+  "tablet": 768,
+  "desktop": 1280
+ },
+ "grid": {
+  "container": 1120,
+  "gutter": 24
+ },
+ "components": {
+  "card": {
+   "padding": "24px",
+   "radius": "12px",
+   "hover": "translateY(-2px)"
+  }
+ },
+ "a11y": [
+  "focus-visible outline 2px accent",
+  "touch targets >= 44px"
+ ]
+}

@@ -1,0 +1,7 @@
+{
+ "id": "T3",
+ "owner": "frontend",
+ "scenario": "mobile CTA visible",
+ "evidence": "[HERO] .cta display:none at 375px",
+ "severity": "medium"
+}

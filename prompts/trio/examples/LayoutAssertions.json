@@ -1,0 +1,27 @@
+{
+ "page": "home",
+ "default_tolerance": 0.05,
+ "assertions": [
+  {
+   "kind": "columns",
+   "region": "CARD-GRID",
+   "breakpoint": 1280,
+   "expect": 3
+  },
+  {
+   "kind": "order",
+   "regions": [
+    "HEADER",
+    "HERO",
+    "CARD-GRID"
+   ]
+  },
+  {
+   "kind": "width_ratio",
+   "region": "CARD-1",
+   "of": "CARD-GRID",
+   "expect": 0.33,
+   "tolerance": 0.08
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+{
+ "scenario": "GET /notes without token returns 401",
+ "passed": true,
+ "evidence": "status 401 in 12ms",
+ "mode": "real"
+}

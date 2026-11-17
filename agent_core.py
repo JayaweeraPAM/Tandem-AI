@@ -1334,6 +1334,9 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
     return False, f"could not produce {rel}: {why or detail or kind}"
 
 
+REVIEW_MAX_CHARS = 24000
+
+
 def _read_text(ws, rel: str) -> str:
     try:
         return Path(os.path.join(ws, rel)).read_text(encoding="utf-8", errors="replace")
@@ -1343,7 +1346,13 @@ def _read_text(ws, rel: str) -> str:
 
 def _review_checks(ui, step, fails, targets, ws) -> dict:
     """Reviewer stage: is the written file actually fine, or are the automatic checks wrong / what must change?"""
-    body = "\n\n".join(f"FILE {t}:\n{_read_text(ws, t)[:6000]}" for t in targets)
+    def shown(t):
+        text = _read_text(ws, t)
+        if len(text) <= REVIEW_MAX_CHARS:
+            return f"FILE {t} (complete, {len(text)} chars):\n{text}"
+        return (f"FILE {t} (first {REVIEW_MAX_CHARS} of {len(text)} chars shown; the rest exists on disk, "
+                f"it is NOT truncated):\n{text[:REVIEW_MAX_CHARS]}")
+    body = "\n\n".join(shown(t) for t in targets)
     prompt = (f"You are the code Reviewer. STEP: {step.title}\n{step.instruction}\n\nAUTOMATIC CHECKS FAILED:\n"
               + "\n".join(f"- {f}" for f in fails) + f"\n\n{body}\n\n"
               'Decide if the file satisfies the step despite these checks (they can be false alarms). Reply ONLY JSON: '
@@ -1391,7 +1400,7 @@ def _run_file_mode(ui, goal, goal_type, plan, step, st, todo) -> dict:
                 ui.log_terminal(f"Reviewer accepted {', '.join(targets)}: {verdict.get('reason', '')}")
                 okc = True
                 break
-            guidance = "; ".join(verdict.get("fixes") or [])
+            guidance = "\n".join(f"{i}. {f}" for i, f in enumerate(verdict.get("fixes") or [], 1))
             if not guidance:
                 break
         rounds += 1
@@ -1471,9 +1480,10 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
     ws = ui.current_workspace_path
     if is_verify_step(step) and requires_verification(goal_type):
         return _run_verify_step(ui, goal, goal_type, plan, step, st)
-    todo = file_mode.applicable(ws, step) if getattr(ui, "file_mode_enabled", True) else []
-    if todo:
-        return _run_file_mode(ui, goal, goal_type, plan, step, st, todo)
+    if getattr(ui, "file_mode_enabled", True) and file_mode.is_file_step(step):
+        # every file of this step is a text file: stay in file mode even when the files already exist (a retry),
+        # so a retry runs the checks and the Reviewer, never the free-form tool loop that rewrites whole files
+        return _run_file_mode(ui, goal, goal_type, plan, step, st, file_mode.applicable(ws, step))
 
     while True:
         if ui._stop_requested:

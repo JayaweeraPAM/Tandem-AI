@@ -47,7 +47,7 @@ def correction_line(rel: str, kind: str, detail: str = "", append: bool = False)
            "empty": "Your last reply was empty.", "unparseable": "Your last reply had no usable code (no explanations or reasoning: only the code block).",
            "truncated": "Your last reply was cut off; keep the file shorter.",
            "refused": f"Your last reply was not accepted: {detail[:160]}",
-           "check": f"Fix exactly these problems: {detail[:400]}"}.get(kind, "Your last reply was not usable.")
+           "check": "Fix exactly these problems:\n" + detail[:2000] + "\n"}.get(kind, "Your last reply was not usable.")
     return f"{why} {reply_line(rel, append)}"
 
 
@@ -302,6 +302,12 @@ def is_append_step(ws, step, rel: str) -> bool:
     text = f"{step.title} {step.instruction}".lower()
     return bool(re.search(r"\b(append|add|extend|additional|more)\b", text)) and not re.search(
         r"\b(create|write (a )?complete|rewrite|from scratch)\b", text)
+
+
+def is_file_step(step) -> bool:
+    """Every file this step names is a text file the engine can write in file mode."""
+    files = [f.strip() for f in (step.files or []) if f and f.strip()]
+    return bool(files) and all(Path(f).suffix.lower() in TEXT_EXT for f in files)
 
 
 def applicable(ws, step) -> List[str]:

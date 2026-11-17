@@ -1,0 +1,43 @@
+{
+ "spec": {
+  "goal": "Kiln Coffee landing page",
+  "features": [
+   "hero",
+   "menu cards",
+   "about"
+  ],
+  "stack": {
+   "frontend": "html/css/js"
+  }
+ },
+ "mode": "single",
+ "tier": "simple",
+ "team": [
+  {
+   "id": "frontend",
+   "type": "builder",
+   "scope": "static site",
+   "goal": "Build the Kiln Coffee landing page",
+   "owned_paths": [
+    "index.html",
+    "style.css",
+    "script.js"
+   ],
+   "roles": {
+    "reviewer": "cloud-default"
+   },
+   "dependencies": [],
+   "contracts": {
+    "consumes": []
+   },
+   "budget": {
+    "max_model_calls": 40
+   },
+   "tier_bar": "simple"
+  }
+ ],
+ "questions": [],
+ "assumptions": [
+  "no backend"
+ ]
+}

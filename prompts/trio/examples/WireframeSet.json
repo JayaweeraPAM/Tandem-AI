@@ -1,0 +1,26 @@
+{
+ "page": "home",
+ "state": "default",
+ "breakpoint": "desktop",
+ "ascii": "┌──────┐\n│[HERO]│\n└──────┘",
+ "legend": "[ID] region",
+ "intent": "warm, airy",
+ "regions": [
+  {
+   "id": "HERO",
+   "parent": null,
+   "layout": "col",
+   "order": 1,
+   "size": {
+    "w": "100%",
+    "h": "auto"
+   },
+   "align": "center",
+   "responsive_behavior": "same",
+   "interactive": [
+    "btn: Order"
+   ],
+   "content_notes": "H1 + lead"
+  }
+ ]
+}

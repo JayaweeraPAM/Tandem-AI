@@ -1,0 +1,8 @@
+{
+ "path": "style.css",
+ "verdict": "fix",
+ "fixes": [
+  "style.css:42 .card padding must be 24px (is 16px)"
+ ],
+ "notes": ""
+}

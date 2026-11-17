@@ -97,6 +97,10 @@ def run(coder_replies, planner_replies=(), done_reasons=None, pre=None):
             if reasons:
                 out["done_reason"] = reasons.pop(0)
             return out
+        if role == "reviewer":
+            seen.setdefault("reviewer", []).append(prompt)
+            return {"response": json.dumps({"accept": False, "reason": "only one card",
+                                            "fixes": ["add two more <article class=\"card\"> elements"]}), "eval_count": 1}
         seen["planner"].append(prompt)
         return {"response": planner.pop(0), "eval_count": 1}
     agent_core.call_role = fake
@@ -183,8 +187,12 @@ s = run([BLOCK(GOOD), BLOCK(short)])
 assert s["final"] == GOOD and s["coder_calls"] == 1, "the step is complete after the first good write"
 
 # ── 5. a valid write that fails its acceptance check: the exact failed check goes back, then a good write ──────────────────
-s = run([BLOCK(ONE_CARD), BLOCK(ONE_CARD), BLOCK(ONE_CARD), BLOCK(GOOD)])
-assert s["final"] == GOOD and s["coder_calls"] <= 4, s["coder_calls"]
+s = run([BLOCK(ONE_CARD), BLOCK(ONE_CARD), BLOCK(GOOD)])
+assert s["final"] == GOOD and s["coder_calls"] == 3, s["coder_calls"]
+assert len(s.get("reviewer", [])) == 1, "an unchanged rewrite goes to the Reviewer instead of repeating"
+assert "(complete," in s["reviewer"][0], "the Reviewer sees the whole file, never a false truncation"
+assert any("1. add two more" in m["content"] for msgs in s["messages"] for m in (msgs or []) if m["role"] == "user"), \
+    "the Reviewer's numbered fixes reach the Coder"
 assert any("missing: 3 article cards, found 1" in m["content"] for msgs in s["messages"] for m in (msgs or []) if m["role"] == "user"),     "the exact failed check goes back to the model"
 history_clean(s)
 

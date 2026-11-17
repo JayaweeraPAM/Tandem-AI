@@ -1,0 +1,5 @@
+{
+ "agent": "frontend",
+ "reason": "FileSpec too large for the local model",
+ "evidence": "index.html cut off 3 times at 6144 tokens"
+}
