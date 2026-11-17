@@ -41,18 +41,23 @@ class RoleRow(ctk.CTkFrame):
         self.chev = ctk.CTkLabel(head, text="\u25b8", text_color=T.TEXT_TERT, width=14,
                                  font=ctk.CTkFont(size=11))
         self.chev.pack(side="left", padx=(4, 0))
-        self.dot = Badge(head, "Idle", T.TEXT_TERT, dot=True, size=10)
+        self.dot = Badge(head, "Idle", T.TEXT_TERT, dot=True, size=11)
         self.dot.pack(side="right")
-        self.summary = ctk.CTkLabel(self, text="", anchor="w", justify="left",
-                                    text_color=T.TEXT_SEC, wraplength=235,
+        self.warn = ctk.CTkLabel(head, text="⚠", text_color=T.ORANGE, width=18, cursor="hand2",
+                                 font=ctk.CTkFont(size=14))
+        self.warn.bind("<Button-1>", lambda e: self._show_warning())
+        self._warning, self._warn_fix, self._pop = "", None, None
+        # one compact line: role, then provider . model (the dropdowns are in the expanded section)
+        self.summary = ctk.CTkLabel(head, text="", anchor="w", justify="left", text_color=T.TEXT_SEC,
                                     font=ctk.CTkFont(family=T.ui_family(), size=11), cursor="hand2")
-        self.summary.pack(fill="x", padx=(14, 10), pady=(2, 8))
+        self.summary.pack(side="left", fill="x", expand=True, padx=(8, 4))
+        head.pack_configure(pady=(8, 8))
         for w in (head, self.name_lbl, self.chev, self.summary):
             w.bind("<Button-1>", lambda e: self.toggle_config())
 
         # model configuration: collapsed by default so the three agents stay compact
         self.config = ctk.CTkFrame(self, fg_color="transparent")
-        ctk.CTkLabel(self.config, text=HINTS[role], font=ctk.CTkFont(size=10), anchor="w",
+        ctk.CTkLabel(self.config, text=HINTS[role], font=ctk.CTkFont(size=11), anchor="w",
                      text_color=T.TEXT_TERT).pack(anchor="w", padx=14)
         self.prov_var = ctk.StringVar()
         self.prov_menu = ctk.CTkOptionMenu(
@@ -72,31 +77,31 @@ class RoleRow(ctk.CTkFrame):
 
         self.adv_btn = ctk.CTkButton(self.config, text="▸ Advanced", anchor="w", height=20, width=250,
                                      fg_color="transparent", hover_color="#1f2937",
-                                     text_color="#6e7681", font=ctk.CTkFont(size=10),
+                                     text_color="#6e7681", font=ctk.CTkFont(size=11),
                                      command=self._toggle_adv)
         self.adv_btn.pack(anchor="w", padx=10)
         self.adv = ctk.CTkFrame(self.config, fg_color="#16161a", corner_radius=8)
         self.adv_open = False
         self.entries = {}
         for i, (key, label, _) in enumerate(ADV):
-            ctk.CTkLabel(self.adv, text=label, font=ctk.CTkFont(size=10),
+            ctk.CTkLabel(self.adv, text=label, font=ctk.CTkFont(size=11),
                          text_color=T.TEXT_SEC).grid(row=i, column=0, sticky="w", padx=8, pady=1)
-            e = ctk.CTkEntry(self.adv, width=80, height=22, font=ctk.CTkFont(size=10),
+            e = ctk.CTkEntry(self.adv, width=80, height=22, font=ctk.CTkFont(size=11),
                              fg_color=T.BG_ELEV_2, border_color=T.BORDER)
             e.grid(row=i, column=1, padx=8, pady=1)
             e.bind("<FocusOut>", lambda ev: self._save_adv())
             e.bind("<Return>", lambda ev: self._save_adv())
             self.entries[key] = e
-        self.fb_label = ctk.CTkLabel(self.adv, text="Fallback", font=ctk.CTkFont(size=10),
+        self.fb_label = ctk.CTkLabel(self.adv, text="Fallback", font=ctk.CTkFont(size=11),
                                      text_color=T.TEXT_SEC)
         self.fb_label.grid(row=len(ADV), column=0, sticky="w", padx=8, pady=(4, 1))
         self.fb_prov_var = ctk.StringVar()
         self.fb_prov = ctk.CTkOptionMenu(self.adv, variable=self.fb_prov_var, values=["None"],
-                                         width=130, height=22, font=ctk.CTkFont(size=10),
+                                         width=130, height=22, font=ctk.CTkFont(size=11),
                                          fg_color="#1f2937", button_color="#374151",
                                          command=lambda v: self._on_fallback())
         self.fb_prov.grid(row=len(ADV), column=1, padx=8, pady=(4, 1))
-        self.fb_model = ctk.CTkEntry(self.adv, width=130, height=22, font=ctk.CTkFont(size=10),
+        self.fb_model = ctk.CTkEntry(self.adv, width=130, height=22, font=ctk.CTkFont(size=11),
                                      fg_color=T.BG_ELEV_2, border_color=T.BORDER,
                                      placeholder_text="fallback model")
         self.fb_model.grid(row=len(ADV) + 1, column=1, padx=8, pady=(1, 6))
@@ -140,7 +145,8 @@ class RoleRow(ctk.CTkFrame):
         else:
             prov = self.prov_var.get() or pid
             model = self.model_var.get() or "no model"
-            self.summary.configure(text=f"{prov} \u00b7 {model}")
+            full = f"{prov} \u00b7 {model}"
+            self.summary.configure(text=full if len(full) <= 21 else full[:20] + "\u2026")
         for key, _, _ in ADV:
             v = r.get(key)
             self.entries[key].delete(0, "end")
@@ -195,6 +201,48 @@ class RoleRow(ctk.CTkFrame):
         self.S.set_role(self.role, **upd)
         self.panel.after_change(light=True)
 
+    # -- warning badge (VRAM / reasoning model): small badge + popover instead of an orange text block -----------
+    def set_warning(self, text: str, fix=None):
+        """`fix`: optional callable behind a 'Use recommended' button in the popover."""
+        self._warning, self._warn_fix = text or "", fix
+        if self._warning:
+            self.warn.pack(side="right", padx=(0, 6), before=self.dot)
+        else:
+            self.warn.pack_forget()
+            self._close_warning()
+
+    def _close_warning(self):
+        if self._pop is not None:
+            try:
+                self._pop.destroy()
+            except tk.TclError:
+                pass
+            self._pop = None
+
+    def _show_warning(self):
+        if self._pop is not None:
+            self._close_warning()
+            return
+        pop = tk.Toplevel(self)
+        pop.overrideredirect(True)
+        pop.configure(bg=T.BORDER_HI)
+        card = ctk.CTkFrame(pop, fg_color=T.BG_ELEV, corner_radius=8)
+        card.pack(padx=1, pady=1)
+        ctk.CTkLabel(card, text=self._warning, justify="left", wraplength=280, text_color=T.TEXT,
+                     font=ctk.CTkFont(size=12)).pack(padx=12, pady=(10, 6))
+        row = ctk.CTkFrame(card, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=(0, 10))
+        if self._warn_fix:
+            ctk.CTkButton(row, text="Use recommended", height=26, width=130, font=ctk.CTkFont(size=11),
+                          command=lambda: (self._warn_fix(), self._close_warning())).pack(side="left")
+        ctk.CTkButton(row, text="Dismiss", height=26, width=70, fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                      font=ctk.CTkFont(size=11), command=self._close_warning).pack(side="left", padx=(6, 0))
+        pop.update_idletasks()
+        x = self.warn.winfo_rootx() - pop.winfo_reqwidth() + 24
+        pop.geometry(f"+{max(0, x)}+{self.warn.winfo_rooty() + 24}")
+        pop.bind("<Escape>", lambda e: self._close_warning())
+        self._pop = pop
+
     def toggle_config(self):
         self.expanded = not self.expanded
         if self.expanded:
@@ -241,6 +289,10 @@ class RolePanel(ctk.CTkFrame):
     def set_activity(self, role, state):
         if role in self.rows:
             self.rows[role].set_activity(state)
+
+    def set_warning(self, role, text, fix=None):
+        if role in self.rows:
+            self.rows[role].set_warning(text, fix)
 
     def after_change(self, light=False):
         self.refresh()

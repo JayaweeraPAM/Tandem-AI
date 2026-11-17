@@ -12,6 +12,8 @@ from __future__ import annotations
 import ctypes
 import sys
 import tkinter as tk
+
+import customtkinter as ctk
 import tkinter.font as tkfont
 from typing import Callable, Optional
 
@@ -24,7 +26,9 @@ BOTTOM_GAP = 12
 SHADOW = 14
 RADIUS = 16
 PAD = 14
-MIN_W, MAX_W = 420, 760
+MIN_W, MAX_W = 420, 880
+CHIP_H = 36                      # the row of Mode / Tier / Run / Engine chips above the input
+CTX_H = 36                       # the expandable Context field
 GLASS_RGB = (16, 18, 25)
 GLASS_ALPHA = 0.60
 BLUR = 18
@@ -101,21 +105,33 @@ class GlassComposer:
         self.text.bind("<<Modified>>", self._on_modified)
         self.text.bind("<Configure>", lambda e: None)
         self.band.bind("<Configure>", lambda e: self.layout())
+        # chips (Mode / Tier / Run / Engine / Context toggle) live in this bar; the app fills it
+        self.chip_bar = ctk.CTkFrame(self.band, fg_color=self.avg, corner_radius=0)
+        self.ctx_host = ctk.CTkFrame(self.band, fg_color=self.avg, corner_radius=0)
+        self.ctx_open = False
         self._poll()
 
     # ── geometry ────────────────────────────────────────────────────────────────────
     def pill_size(self):
         pane_w = max(self.host.winfo_width(), 1)
-        w = int(max(MIN_W, min(MAX_W, pane_w * 0.66)))
+        w = int(max(MIN_W, min(MAX_W, pane_w * 0.80)))
         w = min(w, max(pane_w - 24, 300))
         line_h = self.font.metrics("linespace")
         text_h = self._lines * line_h + 6
         h = PAD + text_h + 6 + 30 + 10
         return w, h, text_h
 
+    def extra_top(self) -> int:
+        """Height of the chip row (+ the Context field when open) above the pill."""
+        return CHIP_H + (CTX_H if self.ctx_open else 0)
+
     def band_height(self) -> int:
         w, h, _ = self.pill_size()
-        return FADE_H + h + BOTTOM_GAP + SHADOW
+        return FADE_H + self.extra_top() + h + BOTTOM_GAP + SHADOW
+
+    def set_context_open(self, on: bool):
+        self.ctx_open = bool(on)
+        self.layout()
 
     def layout(self, rebake: bool = True):
         pane_w, pane_h = self.host.winfo_width(), self.host.winfo_height()
@@ -124,14 +140,21 @@ class GlassComposer:
         w, h, text_h = self.pill_size()
         bh = self.band_height()
         self.band.place(x=0, y=pane_h - bh, width=pane_w, height=bh)
-        px, py = (pane_w - w) // 2, FADE_H
+        extra = self.extra_top()
+        px, py = (pane_w - w) // 2, FADE_H + extra
         self.pill = (px, py, w, h)
+        tk.Place.place_configure(self.chip_bar, x=px, y=FADE_H + (CTX_H if self.ctx_open else 0) - 2, width=w,
+                                 height=CHIP_H - 6)
+        if self.ctx_open:
+            tk.Place.place_configure(self.ctx_host, x=px, y=FADE_H - 2, width=w, height=CTX_H - 6)
+        else:
+            self.ctx_host.place_forget()
         tk.Place.place_configure(self.text, x=px + PAD + 4, y=py + PAD, width=w - 2 * PAD - 8, height=text_h)
         tk.Place.place_configure(self.hint, x=px + PAD + 4, y=py + PAD + text_h + 10, width=w - 190, height=22)
         bw, bhh = 96, 30
         tk.Place.place_configure(self.button, x=px + w - PAD - bw, y=py + h - bhh - 9, width=bw, height=bhh)
         if self.chip.cget("text"):
-            tk.Place.place_configure(self.chip, x=px + 4, y=FADE_H - 30, height=24)
+            tk.Place.place_configure(self.chip, x=px + 4, y=py - 30, height=24)
         self.on_geometry(bh)
         if not getattr(self, "_recounting", False):
             self._recounting = True
@@ -155,17 +178,20 @@ class GlassComposer:
         else:
             base = cap
         fade = base.resize((1, 1), Image.BOX).getpixel((0, 0)) if wall is not None else self.bg
-        img = bake(base, self.pill, FADE_H, fade)
+        img = bake(base, self.pill, FADE_H + self.extra_top() - 4, fade)
         # tone of the input area so the raw Text/Label widgets blend in with the glass
         cx, cy = self.pill[0] + self.pill[2] // 2, self.pill[1] + self.pill[3] // 2
         r, g, b = img.getpixel((min(cx, w - 1), min(cy, h - 1)))
         self.avg = "#%02x%02x%02x" % (r, g, b)
         for wdg in (self.text, self.hint, self.button):
             wdg.configure(bg=self.avg)
+        for host, hy in ((self.chip_bar, FADE_H + (CTX_H if self.ctx_open else 0) - 2), (self.ctx_host, FADE_H - 2)):
+            r2, g2, b2 = img.getpixel((min(self.pill[0] + 3, w - 1), min(max(hy + 4, 0), h - 1)))
+            host.configure(fg_color="#%02x%02x%02x" % (r2, g2, b2))
         self._img = ImageTk.PhotoImage(img)
         self.band.configure(image=self._img)
         self.band.lift()
-        kids = [self.text, self.hint, self.button] + ([self.chip] if self.chip.cget("text") else [])
+        kids = [self.chip_bar, self.text, self.hint, self.button] + ([self.ctx_host] if self.ctx_open else [])             + ([self.chip] if self.chip.cget("text") else [])
         for wdg in kids:                  # lower then lift: forces Windows to repaint the child over the new image
             wdg.lower()
         for wdg in kids:

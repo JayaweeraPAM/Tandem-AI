@@ -74,7 +74,7 @@ class Collapsible(ctk.CTkFrame):
                                  font=ctk.CTkFont(size=11))
         self.chev.grid(row=0, column=0, padx=(2, 4))
         self.title_lbl = ctk.CTkLabel(self.head, text=title.upper(), anchor="w", text_color=T.TEXT_TERT,
-                                      font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold"))
+                                      font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold"))
         self.title_lbl.grid(row=0, column=1, sticky="w")
         if right is not None:
             right(self.head).grid(row=0, column=2, sticky="e", padx=(4, 2))

@@ -68,10 +68,13 @@ def go():
     secs = [w for w in walk(a.sidebar) if isinstance(w, Collapsible)]
     res["sections"] = sorted(c.key for c in secs)
     perf = next(c for c in secs if c.key == "perf")
-    perf.toggle()
+    res["perf_default_closed"] = not perf.body.winfo_ismapped()          # System performance starts collapsed
+    perf.toggle()                                                       # open
+    a.update()
+    perf.toggle()                                                       # close again: remembered
     a.update()
     res["perf_closed"] = (not perf.body.winfo_ismapped(), settings.get().data["ui"]["collapsed"].get("perf"))
-    perf.toggle()
+    perf.toggle()                                                       # open for the metrics checks below
     # ── performance dashboard: four metrics with graphs, temperatures, power ────────────
     a._set_metric("cpu", "50%", 50)
     a._set_metric("cpu", "60%", 60)
@@ -143,12 +146,11 @@ def go():
     a.update()
     res["plan_collapsed"] = (not ps.body.winfo_ismapped(), 0, 1)       # the splitter now shares the height
     ps.toggle_open(True)
-    a._cfg.toggle(False)
-    a.update()
-    res["cfg_collapsed"] = (not a._cfg.body.winfo_ismapped(), 0)
-    a._cfg.toggle(True)
-    res["models"] = all(a.model_info[r].cget("text") for r in a.model_info) and \
-        a.model_info["reviewer"].cget("text") == "Same as Planner"
+    # the duplicated Run configuration table is gone; each agent row carries provider . model on one line
+    res["cfg_collapsed"] = (not hasattr(a, "_cfg") and not hasattr(a, "model_info"), 0)
+    rows = a.role_panel.rows
+    res["models"] = all(rows[r].summary.cget("text") for r in rows) and \
+        rows["reviewer"].summary.cget("text") == "Same as Planner"
     # ── editor: file chip, unsaved marker, Ctrl+S ─────────────────────────────────────────
     f = ws / "note.txt"
     f.write_text("hello", encoding="utf-8")
@@ -187,7 +189,7 @@ assert res["hdr"][1] and res["hdr"][2], res
 assert res["agent_colours"] and res["agent_distinct"], res
 assert res["presence"] == (["Online", "Online", "Online"], ["Busy", "Error", "Online"]), res
 assert res["agents_online"] == 3 and res["collapsed"] and res["expanded"], res
-assert res["sections"] == ["memory", "perf", "runcfg"] and res["perf_closed"] == (True, True), res
+assert res["sections"] == ["memory", "perf"] and res["perf_default_closed"] and res["perf_closed"] == (True, True), res
 assert res["metrics"] and res["spark"] and res["temps"] and res["power"], res
 assert res["explorer"] == (True, True), res
 assert res["card_running"] == ("running", "Running", True), res

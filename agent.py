@@ -76,8 +76,7 @@ NARROW_BELOW = 1300            # below this window width the column becomes a dr
 # ║  MAIN GUI
 # ╚══════════════════════════════════════════════════════════════════════════════
 
-ENGINE_LABELS = {"solo": "Solo (Planner + Reviewer + Coder)", "trio": "Trio (Planner + Reviewer + Coder, per file)",
-                 "team": "Team (spawned agents)"}
+ENGINE_LABELS = {"solo": "Solo", "trio": "Trio", "team": "Team"}
 
 class _ChipAdapter:
     """Keeps the CTkLabel-style goal_chip API (configure/grid/grid_remove/cget/winfo_ismapped)."""
@@ -273,31 +272,16 @@ class AgentGUI(AppShell, ctk.CTk):
         
         # ── Model configuration ──────────────────────────────────────────
         # Two independent roles: one model does the thinking, one does the work.
-        ctk.CTkLabel(sb, text="AGENTS", font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold"),
+        ctk.CTkLabel(sb, text="AGENTS", font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold"),
                      text_color=T.TEXT_TERT).pack(anchor="w", padx=16, pady=(14, 2))
 
         self.role_panel = RolePanel(sb, on_warn=self._check_vram)
         self.role_panel.pack(fill="x")
-        self.vram_warn_lbl = ctk.CTkLabel(sb, text="", justify="left", wraplength=240,
-                                          font=ctk.CTkFont(size=10), text_color="#FF9F0A")
-        self.vram_warn_lbl.pack(anchor="w", padx=14, pady=(2, 0))
-
-        # Run configuration lives here (moved from the right panel)
-        rc_wrap = ctk.CTkFrame(sb, fg_color="transparent")
-        rc_wrap.pack(fill="x")
-        rc_wrap.grid_columnconfigure(0, weight=1)
-        self._build_run_settings(rc_wrap)
-
-        # Run control, always one click away
-        self.stop_btn = ctk.CTkButton(sb, text="\u25a0  Stop agent", height=32,
-                                      fg_color=T.BG_ELEV, hover_color="#3A1E22",
-                                      border_width=1, border_color=T.BORDER_ERR, text_color=T.RED,
-                                      font=ctk.CTkFont(family=T.ui_family(), size=12, weight="bold"),
-                                      corner_radius=10, command=self.request_stop)
-        self.stop_btn.pack(fill="x", padx=14, pady=(8, 4))
+        # Warnings are a small badge on the Coder row (see RoleRow.set_warning / _check_vram), not a text block.
+        # Mode / Tier / Run / Engine / Context live in the composer (chips); Run and Stop are the composer button.
 
         # ── System performance ───────────────────────────────────────────
-        perf = Collapsible(sb, "System performance", key="perf")
+        perf = Collapsible(sb, "System performance", key="perf", open_default=False)
         perf.pack(fill="x", padx=12, pady=(10, 2))
         grid = ctk.CTkFrame(perf.body, fg_color="transparent")
         grid.pack(fill="x", pady=(4, 0))
@@ -311,7 +295,7 @@ class AgentGUI(AppShell, ctk.CTk):
             top = ctk.CTkFrame(card, fg_color="transparent")
             top.pack(fill="x", padx=8, pady=(6, 0))
             ctk.CTkLabel(top, text=title, text_color=T.TEXT_TERT,
-                         font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold")).pack(side="left")
+                         font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")).pack(side="left")
             val = ctk.CTkLabel(top, text="0%", text_color=T.TEXT,
                                font=ctk.CTkFont(family=T.mono_family(), size=12, weight="bold"))
             val.pack(side="right")
@@ -337,7 +321,7 @@ class AgentGUI(AppShell, ctk.CTk):
                                       font=ctk.CTkFont(family=T.mono_family(), size=12, weight="bold"))
         self.power_lbl.grid(row=0, column=2, sticky="e")
         ctk.CTkLabel(pw, text="TEMPERATURE \u00b7 POWER", text_color=T.TEXT_TERT, anchor="w",
-                     font=ctk.CTkFont(family=T.ui_family(), size=9, weight="bold")
+                     font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")
                      ).pack(fill="x", padx=8)
         self.power_spark = Sparkline(pw, colour=T.ORANGE, height=26)
         self.power_spark.pack(fill="x", padx=8, pady=(2, 7))
@@ -355,7 +339,7 @@ class AgentGUI(AppShell, ctk.CTk):
         self.mem_files_lbl.pack(anchor="w", padx=10, pady=1)
         self.mem_facts_lbl = ctk.CTkLabel(mem_frame, text="Facts: 0", font=mono, text_color=T.REVIEWER)
         self.mem_facts_lbl.pack(anchor="w", padx=10, pady=(1, 2))
-        self.mem_last_lbl = ctk.CTkLabel(mem_frame, text="Last goal: \u2014", font=ctk.CTkFont(size=10),
+        self.mem_last_lbl = ctk.CTkLabel(mem_frame, text="Last goal: \u2014", font=ctk.CTkFont(size=11),
                                          text_color=T.TEXT_TERT, wraplength=240, justify="left")
         self.mem_last_lbl.pack(anchor="w", padx=10, pady=(2, 6))
         self.facts_container = ctk.CTkFrame(mem_frame, fg_color="transparent")
@@ -486,13 +470,13 @@ class AgentGUI(AppShell, ctk.CTk):
         ctk.CTkLabel(hdr, text="Terminal", text_color=T.TEXT,
                      font=ctk.CTkFont(family=T.ui_family(), size=14, weight="bold")
                      ).grid(row=0, column=0, sticky="w", padx=(2, 8))
-        Badge(hdr, "Read-only", T.TEXT_SEC, size=10).grid(row=0, column=1, sticky="w")
+        Badge(hdr, "Read-only", T.TEXT_SEC, size=11).grid(row=0, column=1, sticky="w")
 
         self.scroll_lock_btn = ctk.CTkButton(
             hdr, text="🔒 Auto-scroll", width=100, height=24,
             fg_color=T.BG_ELEV, hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
             border_width=1, border_color=T.BORDER,
-            font=ctk.CTkFont(size=10),
+            font=ctk.CTkFont(size=11),
             command=self.toggle_scroll_lock,
             corner_radius=8)
         self.scroll_lock_btn.grid(row=0, column=2, sticky="e", padx=(4, 0))
@@ -500,7 +484,7 @@ class AgentGUI(AppShell, ctk.CTk):
         ctk.CTkButton(hdr, text="Clear", width=60, height=24,
                       fg_color=T.BG_ELEV, hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
                       border_width=1, border_color=T.BORDER,
-                      font=ctk.CTkFont(size=10),
+                      font=ctk.CTkFont(size=11),
                       command=self.clear_log,
                       corner_radius=8).grid(row=0, column=3, sticky="e", padx=(4, 0))
 
@@ -562,13 +546,13 @@ class AgentGUI(AppShell, ctk.CTk):
 
         chips = ctk.CTkFrame(ai_bar, fg_color="transparent")
         chips.grid(row=0, column=3, columnspan=2, sticky="e")
-        self.tl_changes = Badge(chips, "0 changes", T.TEXT_SEC, size=10)
+        self.tl_changes = Badge(chips, "0 changes", T.TEXT_SEC, size=11)
         self.tl_changes.configure(cursor="hand2")
         self.tl_changes.bind("<Button-1>", lambda e: self.center_tabs.set("Diff View"))
         self.tl_changes.pack(side="left", padx=3)
-        self.tl_tokens = Badge(chips, "0 tok", T.TEXT_SEC, size=10)
+        self.tl_tokens = Badge(chips, "0 tok", T.TEXT_SEC, size=11)
         self.tl_tokens.pack(side="left", padx=3)
-        self.tl_time = Badge(chips, "0s", T.TEXT_SEC, size=10)
+        self.tl_time = Badge(chips, "0s", T.TEXT_SEC, size=11)
         self.tl_time.pack(side="left", padx=3)
 
         self.drawer_btn = ctk.CTkButton(
@@ -587,12 +571,14 @@ class AgentGUI(AppShell, ctk.CTk):
                       corner_radius=8).grid(row=0, column=6, sticky="e", padx=4)
 
         self.ai_feed = StepFeed(mid, height=180)
+        self.ai_feed.on_starter = self._use_starter
         self.ai_feed.token_source = lambda: self._token_counter     # per-card token spend
         self.ai_feed.grid(row=1, column=0, sticky="nsew")
         # room under the last card for the floating composer (kept in sync by _composer_geometry)
         self._feed_spacer = ctk.CTkFrame(self.ai_feed, height=170, fg_color="transparent")
         self._feed_spacer.grid(row=4000, column=0, sticky="ew")
         self._build_composer(mid)
+        self._build_run_chips()
         self._build_right_sidebar()
         self._wide, self._drawer_open, self._layout_job = True, False, None
         self.bind("<Configure>", self._on_resize, add="+")
@@ -647,82 +633,57 @@ class AgentGUI(AppShell, ctk.CTk):
 
     # ── run settings card (right panel, bottom) ──────────────────────────────
 
-    def _build_run_settings(self, parent):
-        card = ctk.CTkFrame(parent, fg_color=T.BG_ELEV, corner_radius=T.R_CARD,
-                            border_width=1, border_color=T.BORDER)
-        card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
-        card.grid_columnconfigure(0, weight=1)
-        self.run_settings_card = card
-        self._cfg_open = True
-        cfg = Collapsible(card, "Run configuration", key="runcfg", on_toggle=self._on_cfg_toggle)
-        cfg.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 8))
-        self._cfg = cfg
-        self._cfg_open = cfg.open
-        body = cfg.body
-        body.grid_columnconfigure(1, weight=1)
-
-        # which model each agent is using right now
-        models = ctk.CTkFrame(body, fg_color=T.BG_ELEV_2, corner_radius=8)
-        models.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(6, 6))
-        models.grid_columnconfigure(2, weight=1)
-        self.model_info = {}
-        for i, role in enumerate(_settings.ROLES):
-            ctk.CTkLabel(models, text="\u25cf", width=14, text_color=T.AGENT_COLOR[role],
-                         font=ctk.CTkFont(size=10)).grid(row=i, column=0, padx=(8, 2), pady=2)
-            ctk.CTkLabel(models, text=T.AGENT_LABEL[role], width=56, anchor="w", text_color=T.TEXT_SEC,
-                         font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")
-                         ).grid(row=i, column=1, padx=(0, 6))
-            v = ctk.CTkLabel(models, text="", anchor="w", text_color=T.TEXT,
-                             font=ctk.CTkFont(family=T.mono_family(), size=10))
-            v.grid(row=i, column=2, sticky="ew", padx=(0, 8))
-            self.model_info[role] = v
-
-        lab = dict(text_color=T.TEXT_SEC, anchor="w",
-                   font=ctk.CTkFont(family=T.ui_family(), size=11))
-        # Mode shares the Terminal tab's variable, so the two stay in sync.
-        ctk.CTkLabel(body, text="Mode", **lab).grid(row=1, column=0, sticky="w", padx=(2, 8), pady=4)
+    def _build_run_chips(self):
+        """Mode / Tier / Run / Engine as compact chips above the composer input; Context is an expandable field.
+        (The widgets keep their old attribute names: other code and the tests address them directly.)"""
+        bar, ctx = self.composer.chip_bar, self.composer.ctx_host
+        ff = ctk.CTkFont(family=T.ui_family(), size=11)
+        common = dict(height=26, font=ff, dropdown_font=ff, fg_color=T.BG_ELEV_2, button_color=T.BG_ELEV_2,
+                      button_hover_color=T.BG_HOVER, text_color=T.TEXT, dropdown_fg_color=T.BG_ELEV_2,
+                      dropdown_text_color=T.TEXT, dropdown_hover_color=T.BG_HOVER, corner_radius=13,
+                      dynamic_resizing=False)
         self.agent_type_menu = ctk.CTkOptionMenu(
-            body, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
-            variable=self.goal_type_var, width=190, height=30,
-            font=ctk.CTkFont(family=T.ui_family(), size=12),
-            dropdown_font=ctk.CTkFont(family=T.ui_family(), size=12),
-            fg_color=T.BG_ELEV_2, button_color=T.BG_ELEV_2, button_hover_color=T.BG_HOVER,
-            text_color=T.TEXT, dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT,
-            dropdown_hover_color=T.BG_HOVER, corner_radius=10)
-        self.agent_type_menu.grid(row=1, column=1, sticky="ew", pady=4)
-        ctk.CTkLabel(body, text="Tier", **lab).grid(row=2, column=0, sticky="w", padx=(2, 8), pady=4)
-        self.agent_tier_menu = self._tier_menu(body, width=190, height=30)
-        self.agent_tier_menu.grid(row=2, column=1, sticky="ew", pady=4)
-        ctk.CTkLabel(body, text="Run", **lab).grid(row=3, column=0, sticky="w", padx=(2, 8), pady=4)
-        self.agent_mode_menu = self._mode_menu(body, width=190, height=30)
-        self.agent_mode_menu.grid(row=3, column=1, sticky="ew", pady=4)
-        ctk.CTkLabel(body, text="Context", **lab).grid(
-            row=4, column=0, columnspan=2, sticky="w", padx=2, pady=(8, 2))
-        self.agent_hint_entry = ctk.CTkEntry(
-            body, placeholder_text="e.g. plain HTML/CSS/JS, brand colours...", height=30,
-            border_width=1, border_color=T.BORDER, fg_color=T.BG_ELEV_2, text_color=T.TEXT,
-            placeholder_text_color=T.TEXT_TERT, font=ctk.CTkFont(family=T.ui_family(), size=12),
-            corner_radius=10)
-        self.agent_hint_entry.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(0, 4))
-        self.agent_hint_entry.bind("<KeyRelease>", lambda e: self._on_hints_edit())
-        self.agent_hint_note = ctk.CTkLabel(
-            body, text="", anchor="w", justify="left", wraplength=290, text_color=T.TEXT_TERT,
-            font=ctk.CTkFont(family=T.ui_family(), size=10))
-        self.agent_hint_note.grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 6))
-        ctk.CTkLabel(body, text="Engine", **lab).grid(row=7, column=0, sticky="w", padx=(2, 8), pady=4)
+            bar, values=["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
+            variable=self.goal_type_var, width=100, **common)
+        self.agent_tier_menu = self._tier_menu(bar, width=84, height=26)
+        self.agent_mode_menu = self._mode_menu(bar, width=158, height=26)
         eng = _settings.get().orchestration().get("engine", "solo")
         self.engine_var = ctk.StringVar(value=ENGINE_LABELS.get(eng, ENGINE_LABELS["solo"]))
         self.agent_engine_menu = ctk.CTkOptionMenu(
-            body, values=list(ENGINE_LABELS.values()), variable=self.engine_var, width=190,
-            height=30, command=self._on_engine, font=ctk.CTkFont(family=T.ui_family(), size=12),
-            dropdown_font=ctk.CTkFont(family=T.ui_family(), size=12), fg_color=T.BG_ELEV_2,
-            button_color=T.BG_ELEV_2, button_hover_color=T.BG_HOVER, text_color=T.TEXT,
-            dropdown_fg_color=T.BG_ELEV_2, dropdown_text_color=T.TEXT, dropdown_hover_color=T.BG_HOVER,
-            corner_radius=10)
-        self.agent_engine_menu.grid(row=7, column=1, sticky="ew", pady=4)
+            bar, values=list(ENGINE_LABELS.values()), variable=self.engine_var, width=72,
+            command=self._on_engine, **common)
+        for m in (self.agent_tier_menu, self.agent_mode_menu):
+            m.configure(font=ff, dropdown_font=ff, corner_radius=13, height=26, dynamic_resizing=False)
+        for col, m in enumerate((self.agent_type_menu, self.agent_tier_menu, self.agent_mode_menu,
+                                 self.agent_engine_menu)):
+            m.grid(row=0, column=col, padx=(0 if col == 0 else 4, 0), sticky="w")
+        self.ctx_btn = ctk.CTkButton(bar, text="+ Context", width=80, height=26, corner_radius=13, font=ff,
+                                     fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER, text_color=T.TEXT,
+                                     command=self._toggle_context)
+        self.ctx_btn.grid(row=0, column=4, padx=(4, 0), sticky="w")
+        self.agent_hint_entry = ctk.CTkEntry(
+            ctx, placeholder_text="Context: e.g. plain HTML/CSS/JS, brand colours...", height=28, border_width=1,
+            border_color=T.BORDER, fg_color=T.BG_ELEV_2, text_color=T.TEXT, placeholder_text_color=T.TEXT_SEC,
+            font=ff, corner_radius=10)
+        self.agent_hint_entry.pack(side="left", fill="x", expand=True)
+        self.agent_hint_entry.bind("<KeyRelease>", lambda e: self._on_hints_edit())
+        self.agent_hint_note = ctk.CTkLabel(ctx, text="", anchor="w", text_color=T.TEXT_SEC, font=ff)
+        self.agent_hint_note.pack(side="left", padx=(8, 0))
         self._run_setting_menus = [self.agent_type_menu, self.agent_tier_menu, self.agent_mode_menu,
                                    self.agent_engine_menu]
-        self._refresh_run_models()
+        self.composer.layout()
+
+    def _toggle_context(self):
+        open_ = not self.composer.ctx_open
+        self.composer.set_context_open(open_)
+        self._refresh_ctx_chip()
+        if open_:
+            self.agent_hint_entry.focus_set()
+
+    def _refresh_ctx_chip(self):
+        has = bool(self.agent_hint_entry.get().strip())
+        self.ctx_btn.configure(text=("− Context" if self.composer.ctx_open else
+                                     ("Context ●" if has else "+ Context")))
 
     def _on_engine(self, value):
         _settings.get().set_orchestration(
@@ -731,25 +692,8 @@ class AgentGUI(AppShell, ctk.CTk):
             self.log_terminal("Trio engine arrives in phase M1: this run uses Solo (Reviewer checks files that fail "
                               "their checks).", tag="info")
 
-    def _refresh_run_models(self):
-        try:
-            cfgs = llm.configs()
-            for role, lbl in self.model_info.items():
-                r = _settings.get().role(role)
-                if role == "reviewer" and (r.get("use_planner") or not r.get("model")):
-                    lbl.configure(text="Same as Planner")
-                    continue
-                name = cfgs[r["provider"]].name if r["provider"] in cfgs else r["provider"]
-                text = f"{name} \u00b7 {r['model'] or 'no model'}"
-                lbl.configure(text=text if len(text) <= 34 else text[:33] + "\u2026")
-        except Exception:
-            pass
-
     def _on_plan_toggle(self, _open):
         pass                                        # the splitter, not collapsing, shares the height now
-
-    def _on_cfg_toggle(self, open_):
-        self._cfg_open = open_
 
     def _balance_right_panel(self):
         pass
@@ -782,7 +726,7 @@ class AgentGUI(AppShell, ctk.CTk):
         head = ctk.CTkFrame(files_pane, fg_color="transparent")
         head.pack(fill="x", padx=12, pady=(10, 0))
         ctk.CTkLabel(head, text="WORKSPACE FILES", text_color=T.TEXT_TERT,
-                     font=ctk.CTkFont(family=T.ui_family(), size=10, weight="bold")).pack(side="left")
+                     font=ctk.CTkFont(family=T.ui_family(), size=11, weight="bold")).pack(side="left")
         for text, cmd in (("\U0001F4C1", self.browse_workspace_folder), ("\u21bb", self.refresh_file_tree)):
             ctk.CTkButton(head, text=text, width=26, height=22, corner_radius=6, fg_color="transparent",
                           hover_color=T.BG_HOVER, text_color=T.TEXT_SEC, font=ctk.CTkFont(size=12),
@@ -951,13 +895,13 @@ class AgentGUI(AppShell, ctk.CTk):
         self.footer = footer
         ctk.CTkFrame(footer, height=1, fg_color=T.BORDER, corner_radius=0).place(x=0, y=0, relwidth=1.0)
 
-        self.hdr_state = Badge(footer, "Idle", T.TEXT_SEC, dot=True, size=10)
+        self.hdr_state = Badge(footer, "Idle", T.TEXT_SEC, dot=True, size=11)
         self.hdr_state.grid(row=0, column=0, padx=(10, 3), pady=(3, 1))
-        self.hdr_agents = Badge(footer, "3 Agents Online", T.GREEN, dot=True, size=10)
+        self.hdr_agents = Badge(footer, "3 Agents Online", T.GREEN, dot=True, size=11)
         self.hdr_agents.configure(cursor="hand2")
         self.hdr_agents.bind("<Button-1>", lambda e: self.open_agent_map())
         self.hdr_agents.grid(row=0, column=1, padx=3, pady=(3, 1))
-        self.hdr_workspace = Badge(footer, "Workspace", T.BLUE, size=10)
+        self.hdr_workspace = Badge(footer, "Workspace", T.BLUE, size=11)
         self.hdr_workspace.configure(cursor="hand2")
         self.hdr_workspace.bind("<Button-1>", lambda e: self.browse_workspace_folder())
         self.hdr_workspace.grid(row=0, column=2, padx=3, pady=(3, 1))
@@ -1238,7 +1182,7 @@ class AgentGUI(AppShell, ctk.CTk):
             for fname in sorted(files):
                 if count >= max_items:
                     ctk.CTkLabel(self.file_tree, text="\u2026 and more", text_color=T.TEXT_TERT,
-                                 font=ctk.CTkFont(size=10)).pack(anchor="w", padx=8)
+                                 font=ctk.CTkFont(size=11)).pack(anchor="w", padx=8)
                     return
                 full_path = Path(root) / fname
                 ext = os.path.splitext(fname)[1].lower()
@@ -1252,7 +1196,7 @@ class AgentGUI(AppShell, ctk.CTk):
                 name.grid(row=0, column=1, sticky="ew")
                 if fname in touched:
                     ctk.CTkLabel(row, text="\u25cf", width=14, text_color=T.ORANGE,
-                                 font=ctk.CTkFont(size=9)).grid(row=0, column=2, padx=(0, 6))
+                                 font=ctk.CTkFont(size=11)).grid(row=0, column=2, padx=(0, 6))
                 for w in (row, name):
                     w.bind("<Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp, preview=True))
                     w.bind("<Double-Button-1>", lambda e, fp=full_path: self.open_file_in_editor(fp))
@@ -1286,7 +1230,7 @@ class AgentGUI(AppShell, ctk.CTk):
             lbl.grid(row=0, column=0, sticky="w")
             ctk.CTkButton(row, text="🗑", width=24, height=20,
                           fg_color="transparent", hover_color="#5a2424",
-                          font=ctk.CTkFont(size=10),
+                          font=ctk.CTkFont(size=11),
                           command=lambda i=idx: self._delete_fact(i)).grid(row=0, column=1, padx=2)
 
     def _add_fact(self, text: str):
@@ -1336,7 +1280,6 @@ class AgentGUI(AppShell, ctk.CTk):
                 self._ui_call(self._apply_telemetry, data)
             threading.Thread(target=work, daemon=True).start()
         self._refresh_header()
-        self._refresh_run_models()
         self.after(1500, self.update_hardware_telemetry)
 
     def _apply_telemetry(self, d):
@@ -1614,6 +1557,16 @@ class AgentGUI(AppShell, ctk.CTk):
             "Understanding the request, deciding the approach, decomposing the work.",
             role=T.ROLE_BRAINSTORMING)
         start_planning_thread(self, goal, goal_type, context_hints)
+
+    def _use_starter(self, prompt: str, mode: str):
+        """A starter card was clicked: fill the composer (and the Mode chip); the user still presses Run."""
+        self._composer_placeholder_off()
+        self.agent_goal_box.delete("1.0", "end")
+        self.agent_goal_box.insert("1.0", prompt)
+        self.agent_goal_box.configure(fg=T.TEXT)
+        self.goal_type_var.set(mode)
+        self.composer.recount()
+        self.agent_goal_box.focus_set()
 
     def _refuse_run(self, reason: str, detail: str = "", source: str = "agent_mode"):
         """Say why a Run did nothing, in the panel the user is actually looking at."""
@@ -1977,8 +1930,11 @@ class AgentGUI(AppShell, ctk.CTk):
                               payload_label="Detail", prose=False, role=c["role"])
         self.ai_feed.set_result(False, f"{c['role'].title()} call failed: {c['kind']}")
 
+    RECOMMENDED_CODER = "qwen2.5-coder:7b-instruct-q4_K_M"
+
     def _check_vram(self):
-        """Non-blocking VRAM warning for local models that probably won't fit."""
+        """Non-blocking warnings as a small badge on the affected agent row (popover with the message and, for the
+        Coder, a 'Use recommended' button), never a text block in the sidebar."""
         import vram
         from telemetry import gpu_stats
         try:
@@ -1986,25 +1942,38 @@ class AgentGUI(AppShell, ctk.CTk):
         except Exception:
             total_mb = 0
         limit = round(total_mb / 1024, 1) if total_mb else 8.0
-        msgs = []
         cfgs = llm.configs()
+        logged = []
         for role in _settings.ROLES:
             r = llm.resolve_role(role)
             cfg = cfgs.get(r["provider"])
+            msgs = []
             if cfg and cfg.local:
                 w = vram.warning(r["model"], r.get("num_ctx") or 0, limit)
-                if w and w not in msgs:
+                if w:
                     msgs.append(w)
                 if role == "coder" and (llm.is_thinking_model(r["model"]) or "gpt-oss" in (r["model"] or "").lower()):
-                    m = (f"{r['model']} is a reasoning model: as the local Coder it spends time and tokens thinking "
-                         "before each file. Recommended: qwen2.5-coder:7b-instruct-q4_K_M.")
-                    if m not in msgs:
-                        msgs.append(m)
-        text = "\n".join("⚠ " + m for m in msgs)
-        self.vram_warn_lbl.configure(text=text)
+                    msgs.append(f"{r['model']} is a reasoning model: as the local Coder it spends time and tokens "
+                                f"thinking before each file. Recommended: {self.RECOMMENDED_CODER}.")
+            fix = None
+            if role == "coder" and msgs and r["model"] != self.RECOMMENDED_CODER and cfg and cfg.kind == "ollama":
+                fix = self._use_recommended_coder
+            try:
+                self.role_panel.set_warning(role, os.linesep.join(msgs), fix)
+            except Exception:
+                pass
+            logged += msgs
+        text = os.linesep.join("⚠ " + m for m in logged)
         if text and text != getattr(self, "_last_vram_msg", ""):
             self.log_terminal(text, tag="error")
         self._last_vram_msg = text
+
+    def _use_recommended_coder(self):
+        _settings.get().set_role("coder", provider="ollama", model=self.RECOMMENDED_CODER, use_planner=False)
+        self.role_panel.refresh()
+        self._check_vram()
+        self.log_terminal(f"Coder set to {self.RECOMMENDED_CODER}. If it is not installed yet: "
+                          f"ollama pull {self.RECOMMENDED_CODER}", tag="info")
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

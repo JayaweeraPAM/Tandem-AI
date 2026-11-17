@@ -21,8 +21,8 @@ BORDER_ERR = "#4A2C30"  # failed card edge: readable, not an alarm
 
 # ── Text ──────────────────────────────────────────────────────────────────
 TEXT      = "#F5F5F7"   # primary
-TEXT_SEC  = "#9C9CA6"   # secondary / labels
-TEXT_TERT = "#6B6B75"   # timestamps, hints
+TEXT_SEC  = "#B0B0BA"   # secondary / labels
+TEXT_TERT = "#8A8A96"   # timestamps, hints
 
 # ── Accents (Apple system colours) ────────────────────────────────────────
 BLUE   = "#0A84FF"

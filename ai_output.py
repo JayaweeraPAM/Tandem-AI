@@ -441,27 +441,58 @@ class StepFeed(ctk.CTkScrollableFrame):
         self._current = None
         self._empty = None
         self.token_source = None          # callable -> running token total, set by the app
+        self.on_starter = None            # callable(prompt, mode): a starter card was clicked
         self._last_tokens = 0
         self._show_empty()
 
     # ── empty state ───────────────────────────────────────────────────────
 
+    STARTERS = (("Premium landing page", "A premium landing page for a specialty coffee shop: hero, menu cards, about, "
+                                         "contact footer. Warm dark palette, responsive, plain HTML/CSS/JS.", "Web Design"),
+                ("Portfolio site", "A personal portfolio site with a hero, selected projects grid, about section and "
+                                   "contact form. Clean typography, responsive, plain HTML/CSS/JS.", "Web Design"),
+                ("Dashboard UI", "A dashboard UI with a sidebar, KPI cards, a chart area and a data table. "
+                                 "Responsive, accessible, plain HTML/CSS/JS.", "Web Design"),
+                ("Fix bugs in this folder", "Find and fix the bugs in this folder. Run the project, reproduce each "
+                                            "problem, fix the cause and verify.", "Fix bug"))
+
     def _show_empty(self):
         if self._empty is not None:
             return
         self._empty = ctk.CTkFrame(self, fg_color="transparent")
-        self._empty.grid(row=0, column=0, sticky="ew", pady=(80, 0))
-        self._empty.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(self._empty, text="◇", text_color=T.BORDER_HI,
-                     font=ctk.CTkFont(size=40)).grid(row=0, column=0)
-        ctk.CTkLabel(self._empty, text="No steps yet", text_color=T.TEXT_SEC,
-                     font=ctk.CTkFont(family=T.ui_family(), size=15, weight="bold")
-                     ).grid(row=1, column=0, pady=(10, 2))
-        ctk.CTkLabel(self._empty,
-                     text="Each action the agent takes will appear here as a card.",
-                     text_color=T.TEXT_TERT,
-                     font=ctk.CTkFont(family=T.ui_family(), size=11)
-                     ).grid(row=2, column=0)
+        self._empty.grid(row=0, column=0, sticky="ew", pady=(40, 0))
+        self._empty.grid_columnconfigure((0, 1), weight=1, uniform="starter")
+        ff = T.ui_family()
+        ctk.CTkLabel(self._empty, text="What should we build?", text_color=T.TEXT,
+                     font=ctk.CTkFont(family=ff, size=20, weight="bold")).grid(row=0, column=0, columnspan=2)
+        # the flow, so a new user sees who does what
+        flow = ctk.CTkFrame(self._empty, fg_color="transparent")
+        flow.grid(row=1, column=0, columnspan=2, pady=(8, 18))
+        for k, role in enumerate(("planner", "coder", "reviewer")):
+            if k:
+                ctk.CTkLabel(flow, text="→", text_color=T.TEXT_SEC, font=ctk.CTkFont(size=13)).pack(side="left", padx=6)
+            ctk.CTkLabel(flow, text=T.AGENT_LABEL[role], text_color=T.AGENT_COLOR[role],
+                         font=ctk.CTkFont(family=ff, size=12, weight="bold")).pack(side="left")
+        ctk.CTkLabel(flow, text="  plans, writes, then checks", text_color=T.TEXT_SEC,
+                     font=ctk.CTkFont(family=ff, size=12)).pack(side="left")
+        for n, (title, prompt, mode) in enumerate(self.STARTERS):
+            card = ctk.CTkFrame(self._empty, fg_color=T.BG_ELEV, corner_radius=T.R_PANEL, border_width=1,
+                                border_color=T.BORDER, cursor="hand2")
+            card.grid(row=2 + n // 2, column=n % 2, sticky="ew", padx=6, pady=6)
+            t = ctk.CTkLabel(card, text=title, anchor="w", text_color=T.TEXT, cursor="hand2",
+                             font=ctk.CTkFont(family=ff, size=13, weight="bold"))
+            t.pack(fill="x", padx=14, pady=(12, 2))
+            d = ctk.CTkLabel(card, text=prompt, anchor="w", justify="left", wraplength=230, text_color=T.TEXT_SEC,
+                             cursor="hand2", font=ctk.CTkFont(family=ff, size=11))
+            d.pack(fill="x", padx=14, pady=(0, 12))
+            for w in (card, t, d):
+                w.bind("<Button-1>", lambda e, p=prompt, m=mode: self._pick_starter(p, m))
+                w.bind("<Enter>", lambda e, c=card: c.configure(border_color=T.BLUE))
+                w.bind("<Leave>", lambda e, c=card: c.configure(border_color=T.BORDER))
+
+    def _pick_starter(self, prompt: str, mode: str):
+        if self.on_starter:
+            self.on_starter(prompt, mode)
 
     def _hide_empty(self):
         if self._empty is not None:

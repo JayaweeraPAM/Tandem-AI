@@ -40,8 +40,8 @@ def go():
     res["composer_menus"] = [w for w in walk(composer) if isinstance(w, (ctk.CTkOptionMenu, ctk.CTkEntry))]
     res["composer_hint"] = "Enter to run · Shift+Enter for a new line" in a.agent_hint_lbl.cget("text")
     res["panel_w"] = a.right_panel.winfo_width()
-    res["settings_in_right"] = all(m.winfo_toplevel() is a and a.sb_outer in _parents(m)
-                                   for m in a._run_setting_menus)        # Run configuration is in the LEFT sidebar now
+    res["settings_in_right"] = all(m.winfo_toplevel() is a and a.composer.band in _parents(m)
+                                   for m in a._run_setting_menus)        # Mode/Tier/Run/Engine are chips in the composer
     # right sidebar: files on top, plan below; composer centred, 420-760 px, inside the timeline pane
     res["files_over_plan"] = a.file_tree.winfo_rooty() < a.plan_section.winfo_rooty()
     pane = a.composer.host
@@ -136,7 +136,8 @@ a.after(800, go)
 a.update()
 a.mainloop()
 print(res)
-assert res["composer_menus"] == [] and res["composer_hint"], res                 # chat box + Run/Stop only
+kinds = [type(w).__name__ for w in res["composer_menus"]]
+assert kinds.count("CTkOptionMenu") == 4 and kinds.count("CTkEntry") == 1 and res["composer_hint"], res   # 4 chips + Context
 assert res["panel_w"] == 340 and res["settings_in_right"] and res["sidebar_ok"], res
 assert res["files_over_plan"] and res["composer_geom"] == (True, True) and res["footer_full"], res
 assert res["credit"] == ("#FFFFFF", True), res
