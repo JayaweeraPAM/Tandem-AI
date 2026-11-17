@@ -63,6 +63,8 @@ class WebDelegate:
 
     def __init__(self, events: EventQueue, workspace: Optional[str] = None):
         self.ev = events
+        self.changes: Dict[str, dict] = {}
+        self._changes_lock = threading.Lock()
         self.current_workspace_path = workspace or str(new_build_workspace())
         self._stop_requested = False
         self.session_history: List[str] = []
@@ -126,6 +128,16 @@ class WebDelegate:
 
     def _show_diff(self, filepath: str):
         self.ev.push("diff", path=str(filepath))
+
+    def record_change(self, path: str, before, after: str):
+        """The agent wrote `path`: keep the first `before` (for reject) and the latest `after`."""
+        key = os.path.normcase(os.path.abspath(path))
+        with self._changes_lock:
+            ch = self.changes.get(key)
+            if ch is None:
+                ch = self.changes[key] = {"path": os.path.abspath(path), "before": before, "status": "pending"}
+            ch["after"], ch["status"], ch["t"] = after, "pending", time.time()
+        self.ev.push("change", path=os.path.abspath(path))
 
     def set_running(self, running: bool):
         self.running = bool(running)
@@ -404,3 +416,156 @@ class Api:
         import wallpaper
         w, h = max(640, min(int(width), 2560)), max(400, min(int(height), 1600))
         return wallpaper.web_backdrop(_settings.get().wallpaper(), (w, h))
+
+    # ── workspace files (inspector, editor) ───────────────────────────────────────
+    SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".idea"}
+
+    def _abs(self, rel: str) -> Path:
+        root = Path(self.ui.current_workspace_path).resolve()
+        p = (root / (rel or "")).resolve()
+        if p != root and root not in p.parents:
+            raise ValueError("path is outside the workspace")
+        return p
+
+    def _rel(self, p) -> str:
+        return os.path.relpath(p, self.ui.current_workspace_path).replace(os.sep, "/")
+
+    def files(self) -> List[dict]:
+        root, out = self.ui.current_workspace_path, []
+        for d, dirs, fnames in os.walk(root):
+            dirs[:] = sorted(x for x in dirs if x not in self.SKIP_DIRS and not x.startswith(".tandem"))
+            rd = os.path.relpath(d, root).replace(os.sep, "/")
+            if rd != ".":
+                out.append({"path": rd, "dir": True})
+            for f in sorted(fnames):
+                try:
+                    size = os.path.getsize(os.path.join(d, f))
+                except OSError:
+                    size = 0
+                out.append({"path": f if rd == "." else f"{rd}/{f}", "dir": False, "size": size})
+            if len(out) > 3000:
+                break
+        return out
+
+    def read_file(self, rel: str) -> dict:
+        try:
+            p = self._abs(rel)
+            if p.stat().st_size > 2_000_000:
+                return {"ok": False, "error": "File is larger than 2 MB."}
+            raw = p.read_bytes()
+            if b"\0" in raw[:4096]:
+                return {"ok": False, "error": "Binary file."}
+            return {"ok": True, "path": rel, "text": raw.decode("utf-8", errors="replace")}
+        except (OSError, ValueError) as e:
+            return {"ok": False, "error": str(e)}
+
+    def save_file(self, rel: str, text: str) -> dict:
+        try:
+            import write_guard
+            write_guard.atomic_write(self._abs(rel), text)
+            self.events_q.push("files_changed")
+            return {"ok": True}
+        except (OSError, ValueError) as e:
+            return {"ok": False, "error": str(e)}
+
+    # ── changes / diff ────────────────────────────────────────────────────────────
+    def changes(self) -> List[dict]:
+        from diff_view import build_diff
+        with self.ui._changes_lock:
+            items = list(self.ui.changes.values())
+        out = []
+        for ch in sorted(items, key=lambda c: -c.get("t", 0)):
+            _rows, a, r = build_diff(ch["before"], ch["after"])
+            out.append({"path": self._rel(ch["path"]), "added": a, "removed": r, "status": ch["status"],
+                        "new": ch["before"] is None})
+        return out
+
+    def _change(self, rel: str):
+        return self.ui.changes.get(os.path.normcase(str(self._abs(rel))))
+
+    def diff(self, rel: str) -> dict:
+        from diff_view import build_diff
+        try:
+            ch = self._change(rel)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        if not ch:
+            return {"ok": False, "error": "No recorded change for this file."}
+        rows, a, r = build_diff(ch["before"], ch["after"])
+        return {"ok": True, "path": rel, "added": a, "removed": r, "status": ch["status"], "new": ch["before"] is None,
+                "rows": [{"k": k, "o": o, "n": n, "t": redact.redact(t)} for k, o, n, t in rows[:5000]]}
+
+    def decide_change(self, rel: str, accept: bool) -> dict:
+        """accept keeps the file; reject restores the original (deletes it if the agent created it).
+        rel '*' applies to every pending change."""
+        import write_guard
+        if rel == "*":
+            targets = [c for c in self.ui.changes.values() if c["status"] == "pending"]
+        else:
+            targets = [self._change(rel)]
+        for ch in filter(None, targets):
+            if not accept:
+                try:
+                    if ch["before"] is None:
+                        if os.path.exists(ch["path"]):
+                            os.remove(ch["path"])
+                    else:
+                        write_guard.atomic_write(Path(ch["path"]), ch["before"])
+                except OSError as e:
+                    return {"ok": False, "error": str(e)}
+            ch["status"] = "accepted" if accept else "rejected"
+        self.events_q.push("files_changed")
+        return {"ok": True, "changes": self.changes()}
+
+    # ── model monitor ─────────────────────────────────────────────────────────────
+    def monitor(self, limit: int = 400) -> dict:
+        """Drain the engine's monitor bus (what each model receives and returns; the bus already redacts)."""
+        from monitor import bus
+        out = []
+        while len(out) < limit:
+            try:
+                ev = dict(bus.q.get_nowait())
+            except Exception:
+                break
+            for k in ("prompt", "text", "thinking", "raw", "result"):
+                if isinstance(ev.get(k), str) and len(ev[k]) > 20000:
+                    ev[k] = ev[k][:20000] + "\n... [truncated in view]"
+            out.append(ev)
+        return {"events": json.loads(json.dumps(out, default=str)), "state": dict(bus.state),
+                "tokens": dict(bus.tokens_by_role)}
+
+    # ── terminal ──────────────────────────────────────────────────────────────────
+    def terminal_run(self, command: str) -> dict:
+        """Run a command the user typed, in the workspace; output streams back as 'term' events."""
+        import subprocess
+        command = (command or "").strip()
+        if not command:
+            return {"ok": False}
+        if getattr(self, "_proc", None) is not None and self._proc.poll() is None:
+            return {"ok": False, "error": "A command is still running."}
+
+        def run():
+            code = -1
+            try:
+                self._proc = subprocess.Popen(command, shell=True, cwd=self.ui.current_workspace_path,
+                                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                              encoding="utf-8", errors="replace")
+                for line in self._proc.stdout:
+                    self.events_q.push("term", text=redact.redact(line.rstrip("\n")))
+                code = self._proc.wait()
+            except OSError as e:
+                self.events_q.push("term", text=str(e), kind="err")
+            self.events_q.push("term_done", code=code)
+            self.events_q.push("files_changed")
+        threading.Thread(target=run, daemon=True).start()
+        return {"ok": True}
+
+    def terminal_stop(self) -> dict:
+        import subprocess
+        p = getattr(self, "_proc", None)
+        if p is not None and p.poll() is None:
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=5)
+            except Exception:
+                p.kill()
+        return {"ok": True}

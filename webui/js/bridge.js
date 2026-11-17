@@ -31,6 +31,34 @@
     async set_role() { return { ok: true, agents: await this.agents() }; },
     async use_recommended_coder() { const a = await this.agents(); a[1].model = "qwen2.5-coder:7b-instruct-q4_K_M"; delete a[1].warning; return { ok: true, agents: a }; },
     async perf() { return { cpu: 14, gpu: 62, vram: 71, ram: 44, vram_text: "5.7 / 8 GB", gpu_temp: 61, cpu_temp: null, power: 112.4 }; },
+    async files() { return [{ path: "assets", dir: true }, { path: "assets/hero.webp", size: 81234 }, { path: "css", dir: true }, { path: "css/style.css", size: 5120 },
+      { path: "index.html", size: 4210 }, { path: "app.js", size: 1530 }, { path: "README.md", size: 300 }]; },
+    async changes() { return [{ path: "css/style.css", added: 6, removed: 2, status: "pending" }, { path: "index.html", added: 41, removed: 0, status: "pending", new: true },
+      { path: "app.js", added: 3, removed: 1, status: "accepted" }]; },
+    async diff(p) { return { ok: true, path: p, added: 6, removed: 2, status: "pending", rows: [
+      { k: "hunk", t: "@@ -12,7 +12,11 @@" }, { k: "ctx", o: 12, n: 12, t: ".hero {" }, { k: "del", o: 13, t: "  background: #333;" },
+      { k: "add", n: 13, t: "  background: var(--surface);" }, { k: "add", n: 14, t: "  min-height: 72vh;" }, { k: "ctx", o: 14, n: 15, t: "  display: grid;" },
+      { k: "del", o: 15, t: "  color: #999;" }, { k: "add", n: 16, t: "  color: var(--text);" }, { k: "add", n: 17, t: "  place-items: center;" },
+      { k: "ctx", o: 16, n: 18, t: "}" }, { k: "add", n: 19, t: ".hero.is-open { outline: 2px solid var(--accent); }" }, { k: "add", n: 20, t: "" }] }; },
+    async decide_change() { return { ok: true }; },
+    async read_file(p) { return { ok: true, path: p, text: "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <title>Kiln Coffee</title>\n  <link rel=\"stylesheet\" href=\"css/style.css\">\n</head>\n<body>\n  <header class=\"hero\">\n    <h1>Kiln Coffee</h1>\n  </header>\n</body>\n</html>\n" }; },
+    async save_file() { return { ok: true }; },
+    _mon: true,
+    async monitor() {
+      if (!this._mon) return { events: [], state: {}, tokens: {} };
+      this._mon = false;
+      return { state: { planner: "idle", coder: "streaming", reviewer: "idle" }, tokens: { planner: 3120, coder: 9840, reviewer: 1210 }, events: [
+        { type: "step", role: "", step: "Step 2 · Style it" },
+        { type: "call_start", role: "planner", call_id: 1, model: "openai/gpt-oss-120b", tokens_est: 2100, prompt: "Plan the build…" },
+        { type: "call_end", role: "planner", call_id: 1, ok: true, text: "{\"steps\": [3 steps]}", tokens_in: 2100, tokens_out: 1020, total_ms: 4200, ttft_ms: 600 },
+        { type: "call_start", role: "coder", call_id: 2, model: "gpt-oss:20b", tokens_est: 3400, prompt: "Write css/style.css…" },
+        { type: "chunk", role: "coder", call_id: 2, text: ":root {\n  --surface: #1a1410;\n  --text: #f4ede4;\n}\n.hero {\n  min-height: 72vh;" },
+        { type: "tool_call", role: "coder", name: "write_file", args: { path: "index.html" }, duration_ms: 12, ok: true },
+        { type: "parse", role: "coder", outcome: "block", path: "index.html" },
+        { type: "call_start", role: "reviewer", call_id: 3, model: "nemotron-3.5", tokens_est: 900, prompt: "Review index.html…" },
+        { type: "call_end", role: "reviewer", call_id: 3, ok: true, text: "{\"ok\": true, \"issues\": []}", tokens_in: 900, tokens_out: 310, total_ms: 2100 }] };
+    },
+    async terminal_run() { return { ok: true }; }, async terminal_stop() { return { ok: true }; },
     async memory() { return { sessions: 3, files: 12, facts: ["Uses Inter"], last_goal: "Kiln coffee landing page" }; },
   };
 
