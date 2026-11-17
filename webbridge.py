@@ -1,0 +1,335 @@
+"""Bridge between the Python engine and the web UI (webui/).
+
+WebDelegate is the engine's `ui` object (the same methods agent_core calls on the Tk window). Every call becomes a
+JSON event in a thread-safe queue; the page polls Api.events() every ~100 ms, so engine threads never touch the
+window. Questions that block the engine (ask_user) wait on a threading.Event that Api.answer() resolves.
+Api is exposed to JavaScript as window.pywebview.api."""
+from __future__ import annotations
+
+import datetime
+import itertools
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import llm
+import redact
+import settings as _settings
+from config import WORKSPACE_ROOT
+
+GOAL_TYPES = ["Write code", "Fix bug", "Refactor", "Research", "Web Design"]
+RUN_MODES = {"review": "Review plan then run", "auto": "Auto-run"}
+ENGINES = {"solo": "Solo", "trio": "Trio", "team": "Team"}
+
+
+def new_build_workspace() -> Path:
+    WORKSPACE_ROOT.mkdir(parents=True, exist_ok=True)
+    path = WORKSPACE_ROOT / ("build-" + datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def plan_to_dict(plan) -> dict:
+    if plan is None:
+        return {}
+    return {"complexity": getattr(plan, "complexity", ""), "reasoning": getattr(plan, "reasoning", ""),
+            "generic": bool(getattr(plan, "generic", False)),
+            "steps": [{"id": s.id, "title": s.title, "instruction": s.instruction, "files": list(s.files or []),
+                       "status": getattr(s, "status", "pending")} for s in plan.steps]}
+
+
+class EventQueue:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._items: List[dict] = []
+        self._seq = itertools.count(1)
+
+    def push(self, kind: str, **data) -> None:
+        with self._lock:
+            self._items.append({"seq": next(self._seq), "type": kind, "t": time.time(), **data})
+
+    def drain(self, limit: int = 500) -> List[dict]:
+        with self._lock:
+            out, self._items = self._items[:limit], self._items[limit:]
+        return out
+
+
+class WebDelegate:
+    """The engine's view of the UI. Attribute names mirror the Tk window so agent_core needs no changes."""
+
+    def __init__(self, events: EventQueue, workspace: Optional[str] = None):
+        self.ev = events
+        self.current_workspace_path = workspace or str(new_build_workspace())
+        self._stop_requested = False
+        self.session_history: List[str] = []
+        self.current_turns: List[str] = []
+        self.planner_calls = 0
+        self.verify_state: dict = {}
+        self.plan_brief: dict = {}
+        self.design_system = ""
+        self.design_ctx: dict = {}
+        self.plan = None
+        self.running = False
+        self.tokens = 0
+        self.run_started = 0.0
+        self._questions: Dict[str, dict] = {}
+        self._qid = itertools.count(1)
+        self._pending_plan: Optional[dict] = None
+
+    # ── log + status ────────────────────────────────────────────────────────────
+    def log_terminal(self, msg, tag: str = "info"):
+        self.ev.push("log", text=redact.redact(str(msg)), tag=tag,
+                     ts=datetime.datetime.now().strftime("%H:%M:%S"))
+
+    def log_ai_status(self, status: str, meta: str = ""):
+        self.ev.push("status", status=status, meta=redact.redact(meta or ""))
+
+    def log_ai_step(self, index, total, tool_json, preamble: str = "", attempt: int = 1):
+        try:
+            data = json.loads(tool_json) if isinstance(tool_json, str) else dict(tool_json or {})
+        except ValueError:
+            data = {"raw": str(tool_json)[:2000]}
+        self.ev.push("step", index=index, total=total, tool=data.get("tool", ""), path=data.get("path", ""),
+                     detail=redact.redact(str(data.get("content") or data.get("command") or data.get("message") or "")[:1500]),
+                     preamble=redact.redact(preamble or "")[:800], attempt=attempt)
+
+    def log_ai_result(self, ok: bool, result: str):
+        self.ev.push("step_result", ok=bool(ok), text=redact.redact(str(result))[:1500])
+
+    def log_tool_call(self, tool: str, detail: str):
+        self.ev.push("tool", tool=tool, detail=redact.redact(str(detail))[:800])
+
+    def log_plan_change(self, kind: str, text: str):
+        self.ev.push("plan_change", kind=kind, text=redact.redact(text))
+
+    def set_status_text(self, line: str):
+        self.ev.push("efficiency", text=line)
+
+    def show_llm_error(self, data: dict):
+        card = data.get("error_card") or {}
+        if isinstance(card, str):
+            card = {"message": card}
+        self.ev.push("llm_error", error=redact.redact(str(data.get("error", ""))), card={
+            k: redact.redact(str(v)) for k, v in card.items() if k in ("role", "provider", "model", "kind", "status",
+                                                                         "message", "hint")})
+
+    def _increment_tokens(self, n):
+        self.tokens += int(n or 0)
+        self.ev.push("tokens", total=self.tokens)
+
+    def refresh_file_tree(self, *_a):
+        self.ev.push("files_changed")
+
+    def _show_diff(self, filepath: str):
+        self.ev.push("diff", path=str(filepath))
+
+    def set_running(self, running: bool):
+        self.running = bool(running)
+        if running and not self.run_started:
+            self.run_started = time.time()
+        if not running:
+            self.run_started = 0.0
+        self.ev.push("running", running=self.running)
+
+    def update_checklist(self, plan):
+        self.plan = plan
+        self.ev.push("plan", plan=plan_to_dict(plan), review=False)
+
+    # ── models ──────────────────────────────────────────────────────────────────
+    def get_brainstorming_model(self) -> str:
+        return llm.resolve_role("planner").get("model", "")
+
+    def get_coding_model(self) -> str:
+        return llm.resolve_role("coder").get("model", "")
+
+    # ── blocking questions ──────────────────────────────────────────────────────
+    def ask_user(self, title: str, message: str, buttons) -> str:
+        buttons = list(buttons)
+        qid = str(next(self._qid))
+        box = {"event": threading.Event(), "choice": None}
+        self._questions[qid] = box
+        self.ev.push("ask", id=qid, title=title, message=redact.redact(message), buttons=buttons)
+        while not box["event"].wait(0.25):
+            if self._stop_requested and buttons:
+                box["choice"] = buttons[-1]              # Stop answers with the safe (last) option
+                break
+        self._questions.pop(qid, None)
+        return box["choice"] or buttons[-1]
+
+    def answer(self, qid: str, choice: str) -> bool:
+        box = self._questions.get(str(qid))
+        if not box:
+            return False
+        box["choice"] = choice
+        box["event"].set()
+        return True
+
+    # ── planning flow ───────────────────────────────────────────────────────────
+    def show_plan(self, plan, goal, goal_type, context_hints: str = "", brief: dict = None):
+        self.plan = plan
+        if self._stop_requested:
+            self.log_ai_status("Stopped", "stopped while planning")
+            self.set_running(False)
+            return
+        auto = _settings.get().run_mode == "auto" and not getattr(plan, "generic", False)
+        self._pending_plan = {"plan": plan, "goal": goal, "goal_type": goal_type, "hints": context_hints}
+        self.ev.push("plan", plan=plan_to_dict(plan), review=not auto,
+                     brief={k: redact.redact(str(v)) for k, v in (brief or {}).items()})
+        if auto:
+            self.approve_plan()
+
+    def show_planner_failure(self, data, reason, goal, goal_type, context_hints):
+        self._pending_retry = {"goal": goal, "goal_type": goal_type, "hints": context_hints}
+        card = (data or {}).get("error_card") or {}
+        if isinstance(card, str):
+            card = {"message": card}
+        self.ev.push("planner_failed", reason=redact.redact(str(reason)),
+                     card={k: redact.redact(str(v)) for k, v in card.items()})
+        self.set_running(False)
+
+    def approve_plan(self) -> bool:
+        from agent_core import start_agent_thread
+        p = self._pending_plan
+        if not p:
+            return False
+        self._pending_plan = None
+        plan = p["plan"]
+        if getattr(plan, "edited", False):
+            plan.finalize_user_edits()
+        self.log_terminal(f"Plan approved: the coding model takes over ({self.get_coding_model()}).")
+        self.update_checklist(plan)
+        start_agent_thread(self, p["goal"], p["goal_type"], plan, p["hints"])
+        return True
+
+    def reject_plan(self) -> bool:
+        if not self._pending_plan:
+            return False
+        self._pending_plan = None
+        self.log_ai_status("Stopped", "plan rejected")
+        self.set_running(False)
+        return True
+
+
+class Api:
+    """window.pywebview.api.* : every method returns JSON-serialisable data."""
+
+    def __init__(self, workspace: Optional[str] = None):
+        self.events_q = EventQueue()
+        self.ui = WebDelegate(self.events_q, workspace)
+        self._window = None
+
+    def bind_window(self, window):
+        self._window = window
+
+    # ── state ────────────────────────────────────────────────────────────────────
+    def init(self) -> dict:
+        S = _settings.get()
+        orch = S.orchestration() if hasattr(S, "orchestration") else {}
+        return {"workspace": self.ui.current_workspace_path,
+                "workspace_name": os.path.basename(self.ui.current_workspace_path),
+                "agents": self.agents(), "goal_types": GOAL_TYPES,
+                "tiers": S.tier_labels(), "tier": S.tier, "run_modes": RUN_MODES, "run_mode": S.run_mode,
+                "engines": ENGINES, "engine": orch.get("engine", "solo"),
+                "wallpaper": S.wallpaper(), "running": self.ui.running}
+
+    def probe_agents(self) -> dict:
+        """Test each provider in use in the background, then push an 'agents' event (status dots)."""
+        def run():
+            pids = {llm.resolve_role(r).get("provider", "") for r in _settings.ROLES}
+            for pid in filter(None, pids):
+                try:
+                    llm.test_connection(pid)
+                except Exception:
+                    pass
+            self.events_q.push("agents", agents=self.agents())
+        threading.Thread(target=run, daemon=True).start()
+        return {"ok": True}
+
+    def agents(self) -> List[dict]:
+        cfgs = llm.configs()
+        out = []
+        for role in _settings.ROLES:
+            r = _settings.get().role(role)
+            same = role == "reviewer" and (r.get("use_planner") or not r.get("model"))
+            eff = llm.resolve_role(role)
+            pid = eff.get("provider", "")
+            out.append({"role": role, "same_as_planner": bool(same), "provider": pid,
+                        "provider_name": cfgs[pid].name if pid in cfgs else pid, "model": eff.get("model", ""),
+                        "online": llm.status.get(pid, ("",))[0] == "ok"})
+        return out
+
+    def events(self) -> dict:
+        ui = self.ui
+        return {"events": self.events_q.drain(), "running": ui.running, "tokens": ui.tokens,
+                "elapsed": round(time.time() - ui.run_started, 1) if ui.run_started else 0}
+
+    # ── runs ─────────────────────────────────────────────────────────────────────
+    def run(self, goal: str, goal_type: str = "Write code", hints: str = "") -> dict:
+        from agent_core import start_planning_thread
+        goal = (goal or "").strip()
+        if not goal:
+            return {"ok": False, "error": "Type what you want to build first."}
+        if self.ui.running:
+            return {"ok": False, "error": "A run is already in progress."}
+        self.ui._stop_requested = False
+        self.ui.tokens = 0
+        self.ui.set_running(True)
+        self.ui.log_ai_status("Planning", "the Planner is deciding what the goal needs")
+        self.ui.ev.push("goal", text=goal, goal_type=goal_type)
+        start_planning_thread(self.ui, goal, goal_type if goal_type in GOAL_TYPES else "Write code", hints or "")
+        return {"ok": True}
+
+    def stop(self) -> dict:
+        self.ui._stop_requested = True
+        self.ui.log_terminal("Stop requested.")
+        return {"ok": True}
+
+    def approve_plan(self) -> dict:
+        return {"ok": self.ui.approve_plan()}
+
+    def reject_plan(self) -> dict:
+        return {"ok": self.ui.reject_plan()}
+
+    def answer(self, qid: str, choice: str) -> dict:
+        return {"ok": self.ui.answer(qid, choice)}
+
+    # ── run options ──────────────────────────────────────────────────────────────
+    def set_option(self, key: str, value: str) -> dict:
+        S = _settings.get()
+        if key == "tier" and value in S.tier_labels():
+            S.data["ui"]["tier"] = value
+        elif key == "run_mode" and value in RUN_MODES:
+            S.data["ui"]["run_mode"] = value
+        elif key == "engine" and value in ENGINES:
+            S.set_orchestration(engine=value)
+            return {"ok": True}
+        else:
+            return {"ok": False}
+        S.save()
+        return {"ok": True}
+
+    # ── window (frameless) ────────────────────────────────────────────────────────
+    def window_action(self, action: str) -> dict:
+        w = self._window
+        if w is None:
+            return {"ok": False}
+        if action == "minimize":
+            w.minimize()
+        elif action == "maximize":
+            if getattr(self, "_max", False):
+                w.restore()
+            else:
+                w.maximize()
+            self._max = not getattr(self, "_max", False)
+        elif action == "close":
+            self.ui._stop_requested = True
+            w.destroy()
+        return {"ok": True}
+
+    def backdrop(self, width: int = 1920, height: int = 1080) -> Optional[dict]:
+        import wallpaper
+        w, h = max(640, min(int(width), 2560)), max(400, min(int(height), 1600))
+        return wallpaper.web_backdrop(_settings.get().wallpaper(), (w, h))

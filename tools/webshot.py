@@ -54,7 +54,8 @@ def shoot(page_rel: str, out: str, size=(1280, 800), wall="Ember", reduce=False,
             errors = []
             pg.on("pageerror", lambda e: errors.append(str(e)))
             pg.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-            pg.goto(f"http://127.0.0.1:{port}/{page_rel}", wait_until="load")
+            sep = "&" if "?" in page_rel else "?"
+            pg.goto(f"http://127.0.0.1:{port}/{page_rel}{sep}mock=1", wait_until="load")
             pre = backdrop_js(wall)
             if reduce:
                 pre += "document.documentElement.classList.add('reduce-effects');"

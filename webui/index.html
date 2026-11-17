@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tandem AI</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/base.css">
+<link rel="stylesheet" href="css/components.css">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div class="backdrop"></div><div class="backdrop-dim"></div>
+
+<div class="app">
+  <!-- ── Toolbar: app identity left, view switcher centred, settings + window controls right ── -->
+  <header class="toolbar mat-regular pywebview-drag-region" id="toolbar">
+    <div class="tb-left">
+      <img class="app-icon" src="assets/logo.png" alt="" width="20" height="20">
+      <span class="app-title">Tandem AI</span>
+      <button class="btn icon-btn" id="sidebarToggle" data-tip="Toggle sidebar (Ctrl+B)" aria-label="Toggle sidebar"></button>
+    </div>
+    <nav class="segmented tb-views" id="views" aria-label="Views">
+      <button data-value="agent" aria-selected="true" data-icon="sparkles">Agent</button>
+      <button data-value="diff" data-icon="git-compare">Diff</button>
+      <button data-value="monitor" data-icon="activity">Monitor</button>
+      <button data-value="editor" data-icon="code-xml">Editor</button>
+      <button data-value="terminal" data-icon="square-terminal">Terminal</button>
+    </nav>
+    <div class="tb-right">
+      <button class="btn icon-btn" id="paletteBtn" data-tip="Command palette (Ctrl+K)" aria-label="Command palette" data-icon="search"></button>
+      <button class="btn icon-btn" id="settingsBtn" data-tip="Settings" aria-label="Settings" data-icon="settings"></button>
+      <span class="tb-sep"></span>
+      <button class="btn icon-btn win" data-win="minimize" aria-label="Minimize" data-icon="minus"></button>
+      <button class="btn icon-btn win" data-win="maximize" aria-label="Maximize" data-icon="square"></button>
+      <button class="btn icon-btn win close" data-win="close" aria-label="Close" data-icon="x"></button>
+    </div>
+  </header>
+
+  <!-- ── Work area: sidebar | view | inspector (filled in later phases) ── -->
+  <div class="work">
+    <aside class="sidebar mat-regular" id="sidebar" aria-label="Sidebar"></aside>
+    <main class="stage" id="stage">
+      <section class="view active" data-view="agent" aria-label="Agent"></section>
+      <section class="view" data-view="diff" aria-label="Diff"></section>
+      <section class="view" data-view="monitor" aria-label="Model Monitor"></section>
+      <section class="view" data-view="editor" aria-label="Editor"></section>
+      <section class="view" data-view="terminal" aria-label="Terminal"></section>
+    </main>
+    <aside class="inspector mat-regular" id="inspector" aria-label="Inspector"></aside>
+  </div>
+
+  <!-- ── Status bar ── -->
+  <footer class="statusbar mat-thin" id="statusbar">
+    <span class="sb-item" id="sbStatus"><span class="dot"></span><span>Idle</span></span>
+    <span class="sb-item" id="sbAgents"></span>
+    <button class="chip sb-ws" id="sbWorkspace" data-icon="folder"></button>
+    <span class="sb-spacer"></span>
+    <span class="sb-item" id="sbTimer" data-icon="timer">00:00</span>
+    <span class="sb-item" id="sbTokens">0 tokens</span>
+  </footer>
+</div>
+
+<script src="js/ui.js"></script>
+<script src="js/bridge.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

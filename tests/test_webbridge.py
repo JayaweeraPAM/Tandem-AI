@@ -1,0 +1,98 @@
+"""Web bridge: engine calls become events, a run goes plan -> review -> approve -> execute, ask_user blocks until
+the page answers (Stop answers with the safe option), keys never reach the page. Run: python tests/test_webbridge.py"""
+import os
+import sys
+import tempfile
+import threading
+import time
+
+tmp = tempfile.mkdtemp()
+os.environ["APPDATA"] = tmp
+os.environ["USERPROFILE"] = tmp
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import agent_core  # noqa: E402
+import settings  # noqa: E402
+import webbridge  # noqa: E402
+from plan import Plan  # noqa: E402
+
+api = webbridge.Api(workspace=tmp)
+st = api.init()
+assert st["workspace"] == tmp and len(st["agents"]) == 3 and "premium" in st["tiers"]
+
+# a stand-in engine: planning shows a plan; execution asks one question, writes a log, finishes
+calls = {}
+
+
+def fake_planning(ui, goal, goal_type, hints):
+    def go():
+        ui.log_terminal("planning " + goal + " key sk-abcdefghijklmnopqrstuvwxyz0123")
+        plan = Plan.from_data({"complexity": "low", "reasoning": "r", "steps": [
+            {"id": "s1", "title": "Write index.html", "instruction": "markup", "files": ["index.html"]}]})
+        ui.show_plan(plan, goal, goal_type, hints, {"analysis": "small"})
+    threading.Thread(target=go, daemon=True).start()
+
+
+def fake_agent(ui, goal, goal_type, plan=None, hints=""):
+    def go():
+        calls["answer"] = ui.ask_user("Limit reached", "4 steps failed", ["Continue", "Stop"])
+        ui.log_ai_step(1, 1, '{"tool":"write_file","path":"index.html","content":"<h1>x</h1>"}')
+        ui.log_ai_result(True, "Written -> index.html")
+        ui._increment_tokens(1234)
+        ui.log_ai_status("Complete", "1 step")
+        ui.set_running(False)
+    threading.Thread(target=go, daemon=True).start()
+
+
+agent_core.start_planning_thread = fake_planning
+agent_core.start_agent_thread = fake_agent
+settings.get().data["ui"]["run_mode"] = "review"
+
+assert api.run("  ")["ok"] is False
+assert api.run("Kiln landing page", "Web Design", "warm")["ok"]
+assert api.run("again")["ok"] is False, "one run at a time"
+
+
+def wait_for(kind, timeout=5):
+    t0, seen = time.time(), []
+    while time.time() - t0 < timeout:
+        evs = api.events()["events"]
+        seen += evs
+        hit = [e for e in seen if e["type"] == kind]
+        if hit:
+            return hit[-1], seen
+        time.sleep(0.05)
+    raise AssertionError(f"no {kind} event; saw {[e['type'] for e in seen]}")
+
+
+plan_ev, seen = wait_for("plan")
+assert plan_ev["review"] is True and plan_ev["plan"]["steps"][0]["title"] == "Write index.html"
+assert any(e["type"] == "goal" for e in seen) and any(e["type"] == "running" and e["running"] for e in seen)
+logs = [e["text"] for e in seen if e["type"] == "log"]
+assert logs and all("sk-abcdefghijklmnopqrstuvwxyz0123" not in t for t in logs), "keys are redacted before the page"
+
+assert api.approve_plan()["ok"]
+ask, _ = wait_for("ask")
+assert ask["buttons"] == ["Continue", "Stop"] and api.answer(ask["id"], "Continue")["ok"]
+done, seen = wait_for("status")
+time.sleep(0.2)
+seen += api.events()["events"]
+assert calls["answer"] == "Continue"
+assert any(e["type"] == "step" and e["path"] == "index.html" for e in seen)
+assert api.events()["tokens"] == 1234 and api.ui.running is False
+
+# Stop while a question is open: the engine gets the safe (last) answer without the page
+api.ui._stop_requested = False
+box = {}
+th = threading.Thread(target=lambda: box.setdefault("a", api.ui.ask_user("Q", "m", ["Keep going", "Stop"])))
+th.start()
+time.sleep(0.3)
+api.stop()
+th.join(3)
+assert box.get("a") == "Stop"
+
+# options persist
+assert api.set_option("tier", "premium")["ok"] and settings.get().tier == "premium"
+assert api.set_option("engine", "trio")["ok"] and settings.get().orchestration()["engine"] == "trio"
+assert api.set_option("tier", "nonsense")["ok"] is False
+print("web bridge tests passed")
