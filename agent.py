@@ -76,6 +76,9 @@ NARROW_BELOW = 1300            # below this window width the column becomes a dr
 # ║  MAIN GUI
 # ╚══════════════════════════════════════════════════════════════════════════════
 
+ENGINE_LABELS = {"solo": "Solo (Planner + Reviewer + Coder)", "trio": "Trio (Planner + Reviewer + Coder, per file)",
+                 "team": "Team (spawned agents)"}
+
 class _ChipAdapter:
     """Keeps the CTkLabel-style goal_chip API (configure/grid/grid_remove/cget/winfo_ismapped)."""
 
@@ -673,9 +676,9 @@ class AgentGUI(AppShell, ctk.CTk):
         self.agent_hint_note.grid(row=6, column=0, columnspan=2, sticky="w", pady=(0, 6))
         ctk.CTkLabel(body, text="Engine", **lab).grid(row=7, column=0, sticky="w", padx=(2, 8), pady=4)
         eng = _settings.get().orchestration().get("engine", "solo")
-        self.engine_var = ctk.StringVar(value="Team (spawned agents)" if eng == "team" else "Solo (Planner + Coder)")
+        self.engine_var = ctk.StringVar(value=ENGINE_LABELS.get(eng, ENGINE_LABELS["solo"]))
         self.agent_engine_menu = ctk.CTkOptionMenu(
-            body, values=["Solo (Planner + Coder)", "Team (spawned agents)"], variable=self.engine_var, width=190,
+            body, values=list(ENGINE_LABELS.values()), variable=self.engine_var, width=190,
             height=30, command=self._on_engine, font=ctk.CTkFont(family=T.ui_family(), size=12),
             dropdown_font=ctk.CTkFont(family=T.ui_family(), size=12), fg_color=T.BG_ELEV_2,
             button_color=T.BG_ELEV_2, button_hover_color=T.BG_HOVER, text_color=T.TEXT,
@@ -687,7 +690,11 @@ class AgentGUI(AppShell, ctk.CTk):
         self._refresh_run_models()
 
     def _on_engine(self, value):
-        _settings.get().set_orchestration(engine="team" if value.startswith("Team") else "solo")
+        _settings.get().set_orchestration(
+            engine=next((k for k, v in ENGINE_LABELS.items() if v == value), "solo"))
+        if value.startswith("Trio"):
+            self.log_terminal("Trio engine arrives in phase M1: this run uses Solo (Reviewer checks files that fail "
+                              "their checks).", tag="info")
 
     def _refresh_run_models(self):
         try:
