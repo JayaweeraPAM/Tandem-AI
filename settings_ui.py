@@ -1,9 +1,11 @@
 """Settings window: Providers tab (one card per provider) + General tab."""
 import threading
+from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+from PIL import Image
 
 import llm
 import redact
@@ -488,7 +490,144 @@ class SettingsWindow(ctk.CTkToplevel):
                                          font=ctk.CTkFont(size=11), wraplength=640, justify="left")
         self.skill_status.pack(anchor="w", padx=12, pady=(4, 0))
         self.reload_skill()
+        self._build_wallpaper_section(tab)
         self._build_reactbits_section(tab)
+
+    # ── Wallpaper ──────────────────────────────────────────────────────────
+    def _apply_wallpaper_live(self):
+        app = self.master
+        if hasattr(app, "apply_wallpaper"):
+            app.apply_wallpaper()
+
+    def _build_wallpaper_section(self, tab):
+        import wallpaper
+        from PIL import ImageTk
+        self._wp_ImageTk = ImageTk
+        ctk.CTkLabel(tab, text="Wallpaper", text_color=T.TEXT,
+                     font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=12, pady=(18, 0))
+        ctk.CTkLabel(tab, text="A blurred background behind glass panels. Changes apply live. Reduce effects uses "
+                               "solid panels and skips the blur (for low-VRAM machines).",
+                     text_color=T.TEXT_SEC, font=ctk.CTkFont(size=11), wraplength=640,
+                     justify="left").pack(anchor="w", padx=12, pady=(0, 6))
+        top = ctk.CTkFrame(tab, fg_color="transparent")
+        top.pack(fill="x", padx=12)
+        self.wp_preview = ctk.CTkLabel(top, text="No wallpaper", width=200, height=112, corner_radius=8,
+                                       fg_color=T.BG_ELEV_2, text_color=T.TEXT_SEC, font=ctk.CTkFont(size=11))
+        self.wp_preview.pack(side="left")
+        btns = ctk.CTkFrame(top, fg_color="transparent")
+        btns.pack(side="left", padx=12, anchor="n")
+        ctk.CTkButton(btns, text="Choose image…", width=130, height=28, command=self._wp_choose).pack(anchor="w")
+        ctk.CTkButton(btns, text="Remove", width=130, height=28, fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
+                      command=self._wp_remove).pack(anchor="w", pady=6)
+        self.wp_status = ctk.CTkLabel(btns, text="", text_color=T.TEXT_SEC, font=ctk.CTkFont(size=11),
+                                      wraplength=260, justify="left")
+        self.wp_status.pack(anchor="w")
+        pre = ctk.CTkFrame(tab, fg_color="transparent")
+        pre.pack(fill="x", padx=12, pady=(8, 0))
+        ctk.CTkLabel(pre, text="Presets", text_color=T.TEXT_SEC, font=ctk.CTkFont(size=11)).pack(side="left", padx=(0, 8))
+        self._wp_thumbs = []
+        for name in wallpaper.PRESETS:
+            im = self._wp_ImageTk.PhotoImage(wallpaper.thumbnail({"preset": name, "blur": 0, "dim": 0}, (56, 32)))
+            self._wp_thumbs.append(im)
+            b = ctk.CTkButton(pre, text="", image=im, width=60, height=36, fg_color=T.BG_ELEV_2,
+                              hover_color=T.BG_HOVER, corner_radius=6, border_width=1, border_color=T.BORDER,
+                              command=lambda n=name: self._wp_preset(n))
+            b.pack(side="left", padx=2)
+        self.wp_sliders = {}
+        grid = ctk.CTkFrame(tab, fg_color="transparent")
+        grid.pack(fill="x", padx=12, pady=(10, 0))
+        for i, (key, label, lo, hi, fmt) in enumerate((("blur", "Blur", 0, 40, "{:.0f}px"),
+                                                       ("dim", "Dim", 0.0, 0.9, "{:.2f}"),
+                                                       ("panel_alpha", "Panel opacity", 0.2, 0.9, "{:.2f}"),
+                                                       ("panel_blur", "Panel blur", 0, 30, "{:.0f}px"))):
+            ctk.CTkLabel(grid, text=label, text_color=T.TEXT_SEC, anchor="w", width=110,
+                         font=ctk.CTkFont(size=11)).grid(row=i, column=0, sticky="w", pady=3)
+            val = ctk.CTkLabel(grid, text="", text_color=T.TEXT, width=56, font=ctk.CTkFont(size=11))
+            sl = ctk.CTkSlider(grid, from_=lo, to=hi, width=260, number_of_steps=int((hi - lo) * (100 if hi <= 1 else 1)),
+                               command=lambda v, k=key: self._wp_slide(k, v))
+            sl.grid(row=i, column=1, padx=8)
+            val.grid(row=i, column=2, sticky="w")
+            self.wp_sliders[key] = (sl, val, fmt)
+        self.wp_reduce_var = ctk.BooleanVar(value=False)
+        ctk.CTkSwitch(tab, text="Reduce effects (solid panels, no blur)", variable=self.wp_reduce_var,
+                      command=lambda: self._wp_set(reduce_effects=bool(self.wp_reduce_var.get()))
+                      ).pack(anchor="w", padx=12, pady=(8, 4))
+        self._wp_job = None
+        self._wp_refresh()
+
+    def _wp_refresh(self):
+        import wallpaper
+        cfg = self.S.wallpaper()
+        for key, (sl, val, fmt) in self.wp_sliders.items():
+            sl.set(cfg[key])
+            val.configure(text=fmt.format(cfg[key]))
+        self.wp_reduce_var.set(cfg["reduce_effects"])
+        th = wallpaper.thumbnail(cfg)
+        if th is None:
+            missing = bool(cfg["path"])
+            if getattr(self, "_wp_blank", None) is None:
+                self._wp_blank = self._wp_ImageTk.PhotoImage(Image.new("RGB", (1, 1), self._wp_bg()))
+            self.wp_preview.configure(image=self._wp_blank,
+                                      text="File missing: no wallpaper" if missing else "No wallpaper")
+            self._wp_photo = None
+        else:
+            self._wp_photo = self._wp_ImageTk.PhotoImage(th)
+            self.wp_preview.configure(image=self._wp_photo, text="")
+        src = cfg["path"] and Path(cfg["path"]).name or (cfg["preset"] and f"preset: {cfg['preset']}") or ""
+        self.wp_status.configure(text=src)
+
+    @staticmethod
+    def _wp_bg():
+        h = T.BG_ELEV_2.lstrip("#")
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+    def _wp_set(self, **fields):
+        self.S.set_wallpaper(**fields)
+        self._wp_refresh()
+        self._apply_wallpaper_live()
+
+    def _wp_slide(self, key, v):
+        """Sliders apply live but are throttled (re-rendering the blur is not free); the value is saved each time."""
+        self.S.set_wallpaper(**{key: v})
+        sl, val, fmt = self.wp_sliders[key]
+        val.configure(text=fmt.format(self.S.wallpaper()[key]))
+        if self._wp_job:
+            self.after_cancel(self._wp_job)
+        self._wp_job = self.after(120, self._wp_flush)
+
+    def _wp_flush(self):
+        self._wp_job = None
+        self._wp_refresh_preview_only()
+        self._apply_wallpaper_live()
+
+    def _wp_refresh_preview_only(self):
+        import wallpaper
+        th = wallpaper.thumbnail(self.S.wallpaper())
+        if th is not None:
+            self._wp_photo = self._wp_ImageTk.PhotoImage(th)
+            self.wp_preview.configure(image=self._wp_photo, text="")
+
+    def _wp_choose(self):
+        import wallpaper
+        f = filedialog.askopenfilename(parent=self, title="Choose a wallpaper",
+                                       filetypes=[("Images", "*.jpg *.jpeg *.png *.webp"), ("All files", "*.*")])
+        if not f:
+            return
+        rev = self.S.wallpaper()["rev"] + 1                 # cache-bust: a new file name on every change
+        try:
+            stored = wallpaper.import_image(f, rev)
+        except Exception as e:
+            messagebox.showerror("Wallpaper", f"Could not use that image: {e}", parent=self)
+            return
+        self._wp_set(path=stored, preset="", rev=rev)
+
+    def _wp_preset(self, name):
+        self._wp_set(path="", preset=name, rev=self.S.wallpaper()["rev"] + 1)
+
+    def _wp_remove(self):
+        import wallpaper
+        wallpaper.remove_stored()
+        self._wp_set(path="", preset="", rev=self.S.wallpaper()["rev"] + 1)
 
     def _build_reactbits_section(self, tab):
         import reactbits

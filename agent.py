@@ -213,6 +213,8 @@ class AgentGUI(AppShell, ctk.CTk):
         """Re-render the backdrop and recolour the panels; called by Settings > Design on every change."""
         try:
             self.backdrop.apply()
+            cfg = _settings.get().wallpaper()
+            glass.BLUR, glass.GLASS_ALPHA = cfg["panel_blur"], cfg["panel_alpha"]   # the composer follows the sliders
             if hasattr(self, "composer"):
                 self.composer.set_reduced(bool(_settings.get().wallpaper()["reduce_effects"]))
                 self.after(100, self.composer.layout)        # re-bake the glass over the new backdrop
