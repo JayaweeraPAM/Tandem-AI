@@ -46,8 +46,18 @@
     ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); runOrStop(); } });
     $("#runBtn").addEventListener("click", runOrStop);
     $("#cCtx").addEventListener("click", () => {
-      const h = prompt("Extra context or hints for the Planner:", S.hints || "");
-      if (h !== null) { S.hints = h; $("#cCtx").classList.toggle("on", !!h); }
+      const pop = UI.menu([], $("#cCtx"));
+      pop.classList.add("info-pop", "ctx-pop");
+      pop.innerHTML = `<div class="info-body"><div class="t-body-strong" style="font:var(--t-body-strong)">Context for the Planner</div>
+        <textarea class="field ctx-text" rows="5" placeholder="Constraints, file names, style notes, links…">${UI.esc(S.hints || "")}</textarea>
+        <div class="tl-actions"><button class="btn" data-a="clear">Clear</button><button class="btn primary" data-a="done">Done</button></div></div>`;
+      const ta = pop.querySelector("textarea");
+      const done = (v) => { S.hints = v.trim(); $("#cCtx").classList.toggle("on", !!S.hints);
+        $("#cCtx").innerHTML = UI.icon(S.hints ? "check" : "plus", "sm") + "<span>Context</span>"; UI.closePopover(); };
+      pop.querySelector('[data-a="done"]').onclick = () => done(ta.value);
+      pop.querySelector('[data-a="clear"]').onclick = () => done("");
+      ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.ctrlKey) done(ta.value); });
+      setTimeout(() => ta.focus(), 30);
     });
   }
 

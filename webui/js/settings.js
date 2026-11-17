@@ -1,0 +1,189 @@
+/* Settings sheet (Providers, Appearance, General, About) and the Ctrl+K command palette. */
+(function () {
+  "use strict";
+  const $ = (s, el = document) => el.querySelector(s);
+  let sheet = null, data = null, tab = "providers";
+
+  /* ── modal plumbing ─────────────────────────────────────────────────── */
+  function overlay(cls, html) {
+    const o = document.createElement("div");
+    o.className = "overlay";
+    o.innerHTML = `<div class="${cls} mat-thick" role="dialog" aria-modal="true">${html}</div>`;
+    o.addEventListener("mousedown", (e) => { if (e.target === o) close(o); });
+    document.body.appendChild(o);
+    requestAnimationFrame(() => o.classList.add("open"));
+    return o;
+  }
+  function close(o) { if (!o) return; o.classList.remove("open"); setTimeout(() => o.remove(), 220); if (o === sheet) sheet = null; if (o === pal) pal = null; }
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (pal) close(pal); else if (sheet) close(sheet); } });
+
+  /* ── Settings ───────────────────────────────────────────────────────── */
+  const TABS = [["providers", "server", "Providers"], ["appearance", "palette", "Appearance"], ["general", "sliders-horizontal", "General"], ["about", "info", "About"]];
+  App.openSettings = async function (which) {
+    if (which) tab = which;
+    data = (await Bridge.call("settings_get")) || { providers: [], presets: [], wallpaper: {}, ui: {} };
+    if (sheet) { render(); return; }
+    sheet = overlay("sheet", `<nav class="sheet-nav"><div class="t-headline sheet-title">Settings</div>${TABS.map(([id, ic, label]) =>
+      `<button class="sheet-tab" data-t="${id}">${UI.icon(ic, "sm")}<span>${label}</span></button>`).join("")}</nav>
+      <div class="sheet-body" id="sheetBody"></div>
+      <button class="btn icon-btn sheet-close" aria-label="Close">${UI.icon("x", "sm")}</button>`);
+    sheet.querySelector(".sheet-close").onclick = () => close(sheet);
+    sheet.querySelectorAll(".sheet-tab").forEach((b) => (b.onclick = () => { tab = b.dataset.t; render(); }));
+    render();
+  };
+  function render() {
+    sheet.querySelectorAll(".sheet-tab").forEach((b) => b.classList.toggle("sel", b.dataset.t === tab));
+    const body = $("#sheetBody");
+    ({ providers, appearance, general, about })[tab](body);
+  }
+
+  function providers(body) {
+    body.innerHTML = `<h2>Providers</h2><p class="text-2 t-callout">API keys are kept in the Windows Credential Manager, never in settings files or logs. Once saved a key is never shown again.</p>
+      <div class="group">${data.providers.map((p) => `<div class="prov-row" data-id="${p.id}">
+        <div class="prov-main"><span class="dot ${p.enabled ? "ok" : ""}"></span><span class="label"><span class="t-body-strong">${UI.esc(p.name)}</span>
+          <span class="sub">${UI.esc(p.base_url)}</span></span>
+          ${p.needs_key ? `<span class="badge ${p.has_key ? "ok" : ""}">${p.has_key ? "Key saved" : "No key"}</span>` : `<span class="badge">Local</span>`}
+          <button class="switch" role="switch" aria-label="Enable ${UI.esc(p.name)}"></button>${UI.icon("chevron-down", "sm")}</div>
+        <div class="prov-edit">
+          <label class="edit-row"><span class="t-callout text-2">Base URL</span><input class="field" data-k="url" value="${UI.esc(p.base_url)}"></label>
+          ${p.needs_key ? `<label class="edit-row"><span class="t-callout text-2">API key</span><input class="field" data-k="key" type="password" autocomplete="off" placeholder="${p.has_key ? "•••••••• saved (type to replace)" : "Paste key"}"></label>` : ""}
+          <div class="tl-actions">${p.needs_key && p.has_key ? `<button class="btn" data-a="forget">Remove key</button>` : ""}<button class="btn" data-a="test">Test</button><button class="btn primary" data-a="save">Save</button></div>
+          <div class="t-callout prov-msg"></div></div></div>`).join("")}</div>`;
+    body.querySelectorAll(".prov-row").forEach((row) => {
+      const p = data.providers.find((x) => x.id === row.dataset.id), msg = row.querySelector(".prov-msg");
+      UI.switch(row.querySelector(".switch"), p.enabled, async (v) => { await Bridge.call("set_provider", p.id, v, null); p.enabled = v; row.querySelector(".dot").className = "dot " + (v ? "ok" : ""); });
+      row.querySelector(".prov-main").addEventListener("click", (e) => { if (!e.target.closest(".switch")) row.classList.toggle("open"); });
+      row.querySelectorAll("[data-a]").forEach((b) => (b.onclick = async () => {
+        msg.className = "t-callout prov-msg text-2"; msg.textContent = "…";
+        if (b.dataset.a === "save") {
+          const url = row.querySelector('[data-k="url"]').value, keyEl = row.querySelector('[data-k="key"]');
+          await Bridge.call("set_provider", p.id, null, url);
+          if (keyEl && keyEl.value) { const r = await Bridge.call("set_key", p.id, keyEl.value); keyEl.value = ""; if (!r || !r.ok) { msg.textContent = (r && r.error) || "Could not save the key"; return; } }
+          msg.textContent = "Saved"; App.openSettings();
+        } else if (b.dataset.a === "forget") {
+          await Bridge.call("set_key", p.id, ""); App.openSettings();
+        } else {
+          const r = await Bridge.call("test_provider", p.id);
+          msg.className = "t-callout prov-msg " + (r && r.ok ? "add" : "err-text");
+          msg.textContent = r ? (r.ok ? "Connected" : `Failed${r.status ? " (" + r.status + ")" : ""}: ${r.message}`) : "Test failed";
+        }
+      }));
+    });
+  }
+
+  function appearance(body) {
+    const w = data.wallpaper;
+    body.innerHTML = `<h2>Appearance</h2>
+      <div class="sheet-label t-callout text-2">Wallpaper</div>
+      <div class="walls">${data.presets.map((p) => `<button class="wall ${w.preset === p.name && !w.path ? "sel" : ""}" data-p="${p.name}" style="background-image:url('${p.thumb}')"><span>${p.name}</span></button>`).join("")}
+        <button class="wall add ${w.path ? "sel" : ""}" data-p="">${UI.icon("image-plus")}<span>${w.path ? "Your image" : "Choose image…"}</span></button></div>
+      <div class="group">
+        <div class="row-item"><span class="label">Blur</span><input type="range" min="0" max="40" value="${w.blur}" data-k="blur"><span class="t-callout text-2 val">${w.blur}</span></div>
+        <div class="row-item"><span class="label">Dim</span><input type="range" min="0" max="90" value="${Math.round(w.dim * 100)}" data-k="dim"><span class="t-callout text-2 val">${Math.round(w.dim * 100)}%</span></div>
+        <div class="row-item"><span class="label">Reduce transparency<span class="sub">Solid panels instead of glass (faster on older GPUs)</span></span><button class="switch" role="switch" data-k="reduce"></button></div>
+        <div class="row-item"><span class="label">Reduce motion</span><button class="switch" role="switch" data-k="motion"></button></div></div>`;
+    body.querySelectorAll(".wall").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.p) await Bridge.call("set_wallpaper", { preset: b.dataset.p });
+      else { const r = await Bridge.call("pick_wallpaper"); if (!r || !r.ok) { if (r && r.error) UI.toast(r.error, "err"); return; } }
+      await App.applyBackdrop(); App.openSettings();
+    }));
+    let t = 0;
+    body.querySelectorAll('input[type="range"]').forEach((r) => (r.oninput = () => {
+      const k = r.dataset.k, v = k === "dim" ? r.value / 100 : +r.value;
+      r.nextElementSibling.textContent = k === "dim" ? r.value + "%" : r.value;
+      clearTimeout(t); t = setTimeout(async () => { await Bridge.call("set_wallpaper", { [k]: v }); App.applyBackdrop(); }, 250);
+    }));
+    UI.switch(body.querySelector('[data-k="reduce"]'), w.reduce_effects, async (v) => { await Bridge.call("set_wallpaper", { reduce_effects: v }); App.applyEffects({ reduce_effects: v }); });
+    UI.switch(body.querySelector('[data-k="motion"]'), !!data.ui.reduce_motion, async (v) => { await Bridge.call("set_ui", "reduce_motion", v); App.applyEffects({ reduce_motion: v }); });
+  }
+
+  function general(body) {
+    body.innerHTML = `<h2>General</h2><div class="group">
+      <div class="row-item"><span class="label">Workspace<span class="sub">${UI.esc(data.workspace)}</span></span><button class="btn" data-a="open">Open</button></div>
+      <div class="row-item"><span class="label">Change folder<span class="sub">Work on an existing project</span></span><button class="btn" data-a="choose">Choose…</button></div>
+      <div class="row-item"><span class="label">New build folder<span class="sub">Start fresh in a new dated folder</span></span><button class="btn" data-a="new">New</button></div>
+      <div class="row-item"><span class="label">Ollama keep-alive</span><span class="t-callout text-2">${UI.esc(data.keep_alive)}</span></div></div>
+      <div class="sheet-label t-callout text-2">Keyboard</div><div class="group kbd-list">
+      ${[["Ctrl K", "Command palette"], ["Ctrl B", "Toggle sidebar"], ["Ctrl 1–5", "Switch view"], ["Ctrl ,", "Settings"], ["Ctrl S", "Save file (Editor)"], ["Return", "Run goal"], ["Esc", "Close"]]
+        .map(([k, d]) => `<div class="row-item"><span class="label">${d}</span><span>${k.split(" ").map((x) => `<kbd class="kbd">${x}</kbd>`).join(" ")}</span></div>`).join("")}</div>`;
+    body.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => workspaceAction(b.dataset.a)));
+  }
+  async function workspaceAction(a) {
+    const r = await Bridge.call({ open: "open_folder", choose: "choose_workspace", new: "new_workspace" }[a]);
+    if (r && r.error) UI.toast(r.error, "err");
+    if (sheet && tab === "general") App.openSettings();
+  }
+
+  function about(body) {
+    body.innerHTML = `<div class="about"><img src="assets/logo.png" width="64" height="64" alt="">
+      <div class="t-title" style="font:var(--t-title)">Tandem AI</div>
+      <div class="t-callout text-2">Local + cloud multi-model coding agent.</div>
+      <div class="group about-credits">
+        <div class="row-item"><span class="label">Typeface</span><span class="t-callout text-2">Inter · SIL Open Font License</span></div>
+        <div class="row-item"><span class="label">Icons</span><span class="t-callout text-2">Lucide · ISC License</span></div>
+        <div class="row-item"><span class="label">Rendering</span><span class="t-callout text-2">pywebview · Microsoft Edge WebView2</span></div></div></div>`;
+  }
+
+  /* ── command palette ───────────────────────────────────────────────── */
+  let pal = null;
+  function commands() {
+    const v = (name, label, icon, n) => ({ label: `Go to ${label}`, icon, hint: `Ctrl ${n}`, run: () => App.showView(name) });
+    return [
+      { label: "New goal", icon: "sparkles", run: () => { App.showView("agent"); setTimeout(() => $("#goal") && $("#goal").focus(), 50); } },
+      { label: App.state.running ? "Stop the run" : "Stop the run (not running)", icon: "square", run: () => Bridge.call("stop") },
+      v("agent", "Agent", "sparkles", 1), v("diff", "Diff", "git-compare", 2), v("monitor", "Monitor", "activity", 3), v("editor", "Editor", "code-xml", 4), v("terminal", "Terminal", "square-terminal", 5),
+      { label: "Accept all changes", icon: "check-check", run: () => Bridge.call("decide_change", "*", true).then(() => { UI.toast("Kept all changes", "ok"); App.emit({ type: "files_changed" }); }) },
+      { label: "Toggle sidebar", icon: "panel-left", hint: "Ctrl B", run: () => $(".app").classList.toggle("sidebar-collapsed") },
+      { label: "Settings", icon: "settings", hint: "Ctrl ,", run: () => App.openSettings("providers") },
+      { label: "Change wallpaper", icon: "image", run: () => App.openSettings("appearance") },
+      { label: "Open workspace folder", icon: "folder-open", run: () => workspaceAction("open") },
+      { label: "Choose workspace folder…", icon: "folder-search", run: () => workspaceAction("choose") },
+      { label: "New build folder", icon: "folder-plus", run: () => workspaceAction("new") },
+      { label: "Test agent connections", icon: "plug-zap", run: () => { Bridge.call("probe_agents"); UI.toast("Testing connections…"); } },
+      { label: "About Tandem AI", icon: "info", run: () => App.openSettings("about") },
+    ];
+  }
+  App.openPalette = function () {
+    if (pal) { close(pal); return; }
+    const all = commands();
+    let sel = 0, list = all;
+    pal = overlay("palette", `<div class="pal-in">${UI.icon("search", "sm")}<input id="palQ" placeholder="Type a command…" aria-label="Command" autocomplete="off"></div><div class="pal-list" id="palList" role="listbox"></div>`);
+    const q = $("#palQ"), box = $("#palList");
+    const draw = () => {
+      box.innerHTML = list.length ? list.map((c, i) => `<button class="pal-item ${i === sel ? "sel" : ""}" data-i="${i}" role="option">${UI.icon(c.icon, "sm")}<span class="label">${UI.esc(c.label)}</span>${c.hint ? `<span class="t-caption text-3">${c.hint}</span>` : ""}</button>`).join("")
+        : `<div class="t-callout text-3 pad">No matching command</div>`;
+      box.querySelectorAll(".pal-item").forEach((b) => { b.onclick = () => go(+b.dataset.i); b.onmousemove = () => { if (sel !== +b.dataset.i) { sel = +b.dataset.i; draw(); } }; });
+      const s = box.querySelector(".sel"); if (s) s.scrollIntoView({ block: "nearest" });
+    };
+    const go = (i) => { const c = list[i]; close(pal); if (c) c.run(); };
+    q.oninput = () => {
+      const t = q.value.toLowerCase().trim();
+      list = !t ? all : all.map((c) => { const l = c.label.toLowerCase(); let j = 0, score = l.includes(t) ? 100 - l.indexOf(t) : 0;
+        if (!score) { for (const ch of l) if (ch === t[j]) j++; score = j === t.length ? 10 : 0; } return [score, c]; })
+        .filter(([s]) => s).sort((a, b) => b[0] - a[0]).map(([, c]) => c);
+      sel = 0; draw();
+    };
+    q.onkeydown = (e) => {
+      if (e.key === "ArrowDown") { sel = Math.min(list.length - 1, sel + 1); draw(); e.preventDefault(); }
+      if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+      if (e.key === "Enter") { go(sel); e.preventDefault(); }
+    };
+    draw(); setTimeout(() => q.focus(), 30);
+  };
+
+  /* ── wiring ────────────────────────────────────────────────────────── */
+  App.on("init", (e) => {
+    $("#settingsBtn").onclick = () => App.openSettings();
+    $("#paletteBtn").onclick = App.openPalette;
+    App.applyEffects({ reduce_effects: e.state.wallpaper && e.state.wallpaper.reduce_effects, reduce_motion: e.state.reduce_motion });
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey && e.key.toLowerCase() === "k") { e.preventDefault(); App.openPalette(); }
+    if (e.ctrlKey && e.key === ",") { e.preventDefault(); App.openSettings(); }
+  });
+  App.applyEffects = function (o) {
+    const r = document.documentElement.classList;
+    if ("reduce_effects" in o) r.toggle("reduce-effects", !!o.reduce_effects);
+    if ("reduce_motion" in o) r.toggle("reduce-motion", !!o.reduce_motion || matchMedia("(prefers-reduced-motion: reduce)").matches);
+  };
+})();

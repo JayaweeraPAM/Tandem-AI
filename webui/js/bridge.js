@@ -58,6 +58,20 @@
         { type: "call_start", role: "reviewer", call_id: 3, model: "nemotron-3.5", tokens_est: 900, prompt: "Review index.html…" },
         { type: "call_end", role: "reviewer", call_id: 3, ok: true, text: "{\"ok\": true, \"issues\": []}", tokens_in: 900, tokens_out: 310, total_ms: 2100 }] };
     },
+    async settings_get() {
+      const prov = (id, name, url, o = {}) => Object.assign({ id, name, base_url: url, enabled: true, needs_key: true, has_key: false, builtin: true }, o);
+      const sw = ["#7a3a1c", "#283c9e", "#1e7d70", "#8a2f68", "#454a56", "#2c6a42"];
+      return { workspace: "C:\\Users\\you\\Documents\\AI Agent Builds\\build-20261117-152039", keep_alive: "30m", ui: {},
+        wallpaper: { preset: "Ember", path: "", blur: 18, dim: 0.55, reduce_effects: false },
+        presets: ["Ember", "Midnight", "Aurora", "Dusk", "Graphite", "Forest"].map((n, i) => ({ name: n, thumb: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><defs><radialGradient id='g' cx='.3' cy='.3'><stop offset='0' stop-color='#fff' stop-opacity='.35'/><stop offset='1' stop-color='#000' stop-opacity='0'/></radialGradient></defs><rect width='160' height='90' fill='${sw[i]}'/><rect width='160' height='90' fill='url(#g)'/></svg>`).replace(/'/g, "%27")}` })),
+        providers: [prov("ollama", "Ollama", "http://localhost:11434", { local: true, needs_key: false }), prov("groq", "Groq", "https://api.groq.com/openai/v1", { has_key: true }),
+          prov("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", { has_key: true }), prov("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1"),
+          prov("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", { enabled: false }), prov("anthropic", "Anthropic", "https://api.anthropic.com", { enabled: false })] };
+    },
+    async set_provider() { return { ok: true }; }, async set_key() { return { ok: true }; },
+    async test_provider() { return { ok: true, status: 200, message: "ok" }; },
+    async set_wallpaper(f) { return f; }, async pick_wallpaper() { return { ok: false }; }, async set_ui() { return { ok: true }; },
+    async open_folder() { return { ok: true }; }, async new_workspace() { return { ok: true }; }, async choose_workspace() { return { ok: false }; },
     async terminal_run() { return { ok: true }; }, async terminal_stop() { return { ok: true }; },
     async memory() { return { sessions: 3, files: 12, facts: ["Uses Inter"], last_goal: "Kiln coffee landing page" }; },
   };

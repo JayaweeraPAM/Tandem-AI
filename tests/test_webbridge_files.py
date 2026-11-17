@@ -53,4 +53,16 @@ for _ in range(100):
     time.sleep(0.05)
 assert done and any("tandem-term" in t for t in out), out
 assert isinstance(api.monitor()["events"], list)
+# settings sheet: a saved key is reported as present, never returned
+import json  # noqa: E402
+import secrets_store  # noqa: E402
+_store = {}
+secrets_store.set_key = lambda pid, k: _store.__setitem__(pid, k)
+secrets_store.has_key = lambda pid: pid in _store
+secrets_store.delete_key = lambda pid: _store.pop(pid, None)
+assert api.set_key("groq", "gsk_TESTSECRET123")["ok"]
+blob = json.dumps(api.settings_get())
+assert "gsk_TESTSECRET123" not in blob
+assert [p for p in api.settings_get()["providers"] if p["id"] == "groq"][0]["has_key"]
+assert api.set_wallpaper({"preset": "Aurora", "evil": 1})["preset"] == "Aurora"
 print("web bridge file tests passed")

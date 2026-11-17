@@ -69,12 +69,16 @@
     document.body.appendChild(pop);
     pop.classList.add("open");
     const r = at instanceof Element ? at.getBoundingClientRect() : { left: at.x, bottom: at.y, top: at.y, width: 0 };
-    const pw = Math.max(pop.offsetWidth, at instanceof Element ? r.width : 0);
-    pop.style.minWidth = pw + "px";
-    let x = r.left, y = r.bottom + 4;
-    if (x + pw > innerWidth - 8) x = innerWidth - pw - 8;
-    if (y + pop.offsetHeight > innerHeight - 8) y = Math.max(8, r.top - pop.offsetHeight - 4);
-    pop.style.left = x + "px"; pop.style.top = y + "px";
+    pop.style.minWidth = Math.max(pop.offsetWidth, at instanceof Element ? r.width : 0) + "px";
+    const place = () => {   // also re-run after callers fill custom content into the popover
+      const pw = pop.offsetWidth;
+      let x = r.left, y = r.bottom + 4;
+      if (x + pw > innerWidth - 8) x = innerWidth - pw - 8;
+      if (y + pop.offsetHeight > innerHeight - 8) y = Math.max(8, r.top - pop.offsetHeight - 4);
+      pop.style.left = Math.max(8, x) + "px"; pop.style.top = y + "px";
+    };
+    place();
+    requestAnimationFrame(place);
     const btns = [...pop.querySelectorAll(".menu-item")];
     let k = Math.max(0, btns.findIndex((b) => b.getAttribute("aria-checked") === "true"));
     const focus = () => { btns.forEach((b, i) => b.classList.toggle("active", i === k)); btns[k]?.focus(); };

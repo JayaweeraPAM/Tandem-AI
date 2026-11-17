@@ -246,7 +246,8 @@ class Api:
                 "agents": self.agents(), "goal_types": GOAL_TYPES,
                 "tiers": S.tier_labels(), "tier": S.tier, "run_modes": RUN_MODES, "run_mode": S.run_mode,
                 "engines": ENGINES, "engine": orch.get("engine", "solo"),
-                "wallpaper": S.wallpaper(), "running": self.ui.running}
+                "wallpaper": S.wallpaper(), "running": self.ui.running,
+                "reduce_motion": bool(S.data.get("ui", {}).get("reduce_motion"))}
 
     def probe_agents(self) -> dict:
         """Test each provider in use in the background, then push an 'agents' event (status dots)."""
@@ -417,6 +418,114 @@ class Api:
         w, h = max(640, min(int(width), 2560)), max(400, min(int(height), 1600))
         return wallpaper.web_backdrop(_settings.get().wallpaper(), (w, h))
 
+    # ── settings sheet ────────────────────────────────────────────────────────────
+    def settings_get(self) -> dict:
+        """Everything the Settings sheet shows. Keys are reported only as present/absent, never as values."""
+        import secrets_store
+        import wallpaper
+        S = _settings.get()
+        provs = []
+        for pid, c in S.provider_configs().items():
+            provs.append({"id": pid, "name": c.name, "kind": c.kind, "base_url": c.base_url, "enabled": c.enabled,
+                          "local": c.local, "needs_key": c.needs_key, "builtin": c.builtin,
+                          "has_key": bool(c.needs_key and secrets_store.has_key(pid))})
+        presets = []
+        for name in wallpaper.PRESETS:
+            try:
+                presets.append({"name": name, "thumb": _img_data_url(wallpaper.thumbnail({"preset": name, "blur": 6, "dim": 0.2}, (160, 90)))})
+            except Exception:
+                presets.append({"name": name, "thumb": ""})
+        return {"providers": provs, "wallpaper": S.wallpaper(), "presets": presets,
+                "ui": {k: v for k, v in S.data.get("ui", {}).items() if isinstance(v, (bool, int, float, str))},
+                "keep_alive": S.keep_alive, "workspace": self.ui.current_workspace_path}
+
+    def set_provider(self, pid: str, enabled: Optional[bool] = None, base_url: Optional[str] = None) -> dict:
+        fields = {}
+        if enabled is not None:
+            fields["enabled"] = bool(enabled)
+        if base_url is not None:
+            fields["base_url"] = str(base_url).strip()
+        _settings.get().set_provider(pid, **fields)
+        return {"ok": True}
+
+    def set_key(self, pid: str, key: str) -> dict:
+        """Stored in the OS keychain (secrets_store), never in settings.json; the value is never sent back."""
+        import secrets_store
+        key = (key or "").strip()
+        try:
+            if key:
+                secrets_store.set_key(pid, key)
+            else:
+                secrets_store.delete_key(pid)
+        except Exception as e:
+            return {"ok": False, "error": redact.redact(str(e))}
+        return {"ok": True, "has_key": bool(key)}
+
+    def test_provider(self, pid: str) -> dict:
+        try:
+            ok, status, msg = llm.test_connection(pid)
+        except Exception as e:
+            ok, status, msg = False, 0, str(e)
+        self.events_q.push("agents", agents=self.agents())
+        return {"ok": bool(ok), "status": status, "message": redact.redact(str(msg))[:300]}
+
+    def set_wallpaper(self, fields: dict) -> dict:
+        allowed = {"preset", "blur", "dim", "reduce_effects", "path"}
+        f = {k: v for k, v in (fields or {}).items() if k in allowed}
+        if f.get("preset"):
+            f["path"] = ""
+        return _settings.get().set_wallpaper(**f)
+
+    def pick_wallpaper(self) -> dict:
+        import wallpaper
+        import webview
+        if not self._window:
+            return {"ok": False}
+        res = self._window.create_file_dialog(webview.OPEN_DIALOG, file_types=("Images (*.png;*.jpg;*.jpeg;*.webp)",))
+        if not res:
+            return {"ok": False}
+        S = _settings.get()
+        rev = int(S.wallpaper().get("rev", 0)) + 1
+        try:
+            path = wallpaper.import_image(res[0], rev)
+        except Exception as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "wallpaper": S.set_wallpaper(path=path, preset="", rev=rev)}
+
+    def set_ui(self, key: str, value) -> dict:
+        if key not in ("reduce_motion", "show_hints"):
+            return {"ok": False}
+        _settings.get().set_ui(**{key: bool(value)})
+        return {"ok": True}
+
+    def open_folder(self) -> dict:
+        os.startfile(self.ui.current_workspace_path)  # noqa: S606 - the user's own build folder
+        return {"ok": True}
+
+    def new_workspace(self) -> dict:
+        if self.ui.running:
+            return {"ok": False, "error": "Stop the current run first."}
+        self.ui.current_workspace_path = str(new_build_workspace())
+        self.ui.changes.clear()
+        self.events_q.push("workspace", workspace=self.ui.current_workspace_path,
+                           workspace_name=os.path.basename(self.ui.current_workspace_path))
+        self.events_q.push("files_changed")
+        return {"ok": True, "workspace": self.ui.current_workspace_path}
+
+    def choose_workspace(self) -> dict:
+        import webview
+        if self.ui.running or not self._window:
+            return {"ok": False, "error": "Stop the current run first." if self.ui.running else ""}
+        res = self._window.create_file_dialog(webview.FOLDER_DIALOG)
+        if not res:
+            return {"ok": False}
+        self.ui.current_workspace_path = str(res[0] if isinstance(res, (list, tuple)) else res)
+        self.ui.changes.clear()
+        self.events_q.push("workspace", workspace=self.ui.current_workspace_path,
+                           workspace_name=os.path.basename(self.ui.current_workspace_path))
+        self.events_q.push("files_changed")
+        return {"ok": True}
+
     # ── workspace files (inspector, editor) ───────────────────────────────────────
     SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".idea"}
 
@@ -569,3 +678,13 @@ class Api:
             except Exception:
                 p.kill()
         return {"ok": True}
+
+
+def _img_data_url(img) -> str:
+    if img is None:
+        return ""
+    import base64
+    import io
+    buf = io.BytesIO()
+    img.convert("RGB").save(buf, "JPEG", quality=82)
+    return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()

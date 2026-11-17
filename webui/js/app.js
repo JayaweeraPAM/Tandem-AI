@@ -7,7 +7,7 @@
   const App = (window.App = { state: {}, handlers: {} });
 
   App.on = (type, fn) => (App.handlers[type] = App.handlers[type] || []).push(fn);
-  const emit = (ev) => (App.handlers[ev.type] || []).forEach((fn) => { try { fn(ev); } catch (e) { console.error(ev.type, e); } });
+  const emit = (App.emit = (ev) => (App.handlers[ev.type] || []).forEach((fn) => { try { fn(ev); } catch (e) { console.error(ev.type, e); } }));
 
   /* icons declared as data-icon="name" become Lucide sprites (prepended to any label) */
   App.hydrateIcons = function (root = document) {
@@ -69,6 +69,9 @@
     const kind = /fail|error|blocked/i.test(s) ? "err" : /complete|done/i.test(s) ? "ok" : /stop/i.test(s) ? "" : "warn";
     App.setStatus(s + (e.meta ? " · " + e.meta : ""), kind);
   });
+  App.on("workspace", (e) => { Object.assign(App.state, { workspace: e.workspace, workspace_name: e.workspace_name }); renderStatusBar(App.state);
+    const c = document.querySelector("#wsChip"); if (c) { c.innerHTML = UI.icon("folder", "sm") + `<span>${UI.esc(e.workspace_name)}</span>`; c.dataset.tip = e.workspace; }
+    UI.toast("Workspace: " + e.workspace_name); });
   App.on("agents", (e) => { App.state.agents = e.agents; renderStatusBar(App.state); });
   App.on("running", (e) => { document.documentElement.classList.toggle("is-running", !!e.running); if (!e.running) App.setStatus("Idle"); });
 
