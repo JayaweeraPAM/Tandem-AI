@@ -122,6 +122,7 @@ PRESETS: Dict[str, ProviderConfig] = {c.id: c for c in [
     _p("deepseek", "DeepSeek", "openai", "https://api.deepseek.com/v1"),
     _p("mistral", "Mistral", "openai", "https://api.mistral.ai/v1"),
     _p("together", "Together", "openai", "https://api.together.xyz/v1"),
+    _p("opencode", "OpenCode Zen", "openai", "https://opencode.ai/zen/v1"),
 ]}
 
 # ── Base class ────────────────────────────────────────────────────────────
