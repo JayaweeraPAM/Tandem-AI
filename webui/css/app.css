@@ -11,7 +11,7 @@
 .app-icon { width: 20px; height: 20px; border-radius: 5px; }
 .app-title { font: var(--t-headline); letter-spacing: var(--tracking-title); margin-right: var(--s-2); }
 .tb-sep { width: 0.5px; height: 18px; background: var(--separator); margin: 0 var(--s-1); }
-.win.close:hover { background: var(--red); color: var(--text-on-accent); }
+.win.close:hover { background: var(--red); color: #fff; }
 
 /* ── Work area ────────────────────────────────────────────────────────────── */
 .work { min-height: 0; display: grid; grid-template-columns: var(--sidebar-w, 272px) 1fr var(--inspector-w, 300px);

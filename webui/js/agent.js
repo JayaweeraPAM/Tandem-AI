@@ -16,7 +16,7 @@
     $('.view[data-view="agent"]').innerHTML = `
       <div class="agent-scroll" id="agentScroll">
         <div class="agent-empty" id="agentEmpty">
-          <img src="assets/logo.png" alt="" width="48" height="48">
+          <img class="hero-logo" src="assets/logo.png" alt="" width="48" height="48">
           <div class="t-large-title" style="font:var(--t-large-title)">What should we build?</div>
           <div class="flow">${["planner", "coder", "reviewer"].map((r, i) =>
             `${i ? UI.icon("chevron-right", "sm") : ""}<span class="flow-step"><span class="dot ${r}"></span>${r[0].toUpperCase() + r.slice(1)}</span>`).join("")}</div>
@@ -83,6 +83,7 @@
   /* ── timeline ───────────────────────────────────────────────────────────── */
   function add(html, cls = "") {
     $("#agentEmpty").hidden = true;
+    $('.view[data-view="agent"]').classList.add("busy");
     const el = document.createElement("div");
     el.className = "tl-item " + cls;
     el.innerHTML = html;

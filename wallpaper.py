@@ -26,12 +26,17 @@ MAX_W = 1920
 RENDER_MAX_W = 1280                       # the on-screen backdrop is rendered at most this wide, then scaled
 BLEED = 20                                # px of image beyond every edge, so blur edges are never visible
 
+DEFAULT_PRESET = "Neural"                 # the bundled image wallpaper; the app's look is tuned to it
+NONE = "none"                             # preset value for "no wallpaper" (empty means "use the default")
+ASSET_DIR = Path(__file__).resolve().parent / "assets" / "wallpapers"
 DEFAULTS = {"path": "", "preset": "", "blur": 18, "dim": 0.55, "panel_alpha": 0.62, "panel_blur": 16,
             "reduce_effects": False, "rev": 0}
 LIMITS = {"blur": (0, 40), "dim": (0.0, 0.9), "panel_alpha": (0.2, 0.9), "panel_blur": (0, 30)}
 
 # built-in presets: name -> (base gradient start, end, blob colours)
 PRESETS: Dict[str, dict] = {
+    # image presets ship in assets/wallpapers; "look" = the blur/dim they are designed for (applied when picked)
+    "Neural": {"file": "neural.jpg", "look": {"blur": 0, "dim": 0.22}},
     "Ember": {"a": (70, 30, 18), "b": (170, 88, 36), "blobs": [(255, 170, 80), (190, 70, 40)]},
     "Midnight": {"a": (16, 24, 64), "b": (60, 84, 190), "blobs": [(96, 160, 255), (150, 100, 240)]},
     "Aurora": {"a": (10, 56, 60), "b": (30, 150, 130), "blobs": [(70, 230, 170), (80, 210, 240)]},
@@ -59,14 +64,30 @@ def normalize(cfg: Optional[dict]) -> dict:
     out["blur"], out["panel_blur"] = int(out["blur"]), int(out["panel_blur"])
     out["reduce_effects"] = bool(out["reduce_effects"])
     out["path"] = str(out["path"] or "")
-    out["preset"] = str(out["preset"] or "") if out["preset"] in PRESETS else ""
+    out["preset"] = str(out["preset"] or "") if out["preset"] in PRESETS or out["preset"] == NONE else ""
+    if out["preset"] == NONE:                                   # the user removed the wallpaper on purpose
+        out["path"] = ""
+    elif not out["path"] and not out["preset"]:                 # nothing chosen: the default wallpaper and its look
+        out["preset"] = DEFAULT_PRESET
+        for k, v in PRESETS[DEFAULT_PRESET].get("look", {}).items():
+            if out[k] == DEFAULTS[k]:                           # only values the user never changed
+                out[k] = v
     out["rev"] = int(out["rev"] or 0)
     return out
 
 
 # ── image sources ─────────────────────────────────────────────────────────────────────────────
-def make_preset(name: str, size: Tuple[int, int] = (1600, 900)) -> Image.Image:
+def make_preset(name: str, size: Optional[Tuple[int, int]] = None) -> Image.Image:
+    """The preset at `size` (cover-cropped); an image preset with no size comes back at its native resolution."""
     p = PRESETS[name]
+    if p.get("file"):
+        try:
+            with Image.open(ASSET_DIR / p["file"]) as im:
+                img = im.convert("RGB")
+            return cover(img, size) if size else img
+        except OSError:
+            name, p = "Midnight", PRESETS["Midnight"]           # asset missing: a gradient, never an error
+    size = size or (1600, 900)
     w, h = size
     img = Image.new("RGB", size)
     px = ImageDraw.Draw(img)
@@ -103,9 +124,9 @@ def load_source(cfg: dict) -> Optional[Image.Image]:
             except Exception:
                 return None                      # a corrupt/missing file falls back to no wallpaper, no error
         return None
-    if cfg["preset"]:
+    if cfg["preset"] in PRESETS:
         return make_preset(cfg["preset"])
-    return None
+    return None                                  # preset "none": no wallpaper
 
 
 def import_image(src: str, rev: int) -> str:
@@ -134,7 +155,7 @@ def remove_stored() -> None:
 def cover(img: Image.Image, size: Tuple[int, int]) -> Image.Image:
     w, h = size
     s = max(w / img.width, h / img.height)
-    big = img.resize((max(w, math.ceil(img.width * s)), max(h, math.ceil(img.height * s))), Image.BILINEAR)
+    big = img.resize((max(w, math.ceil(img.width * s)), max(h, math.ceil(img.height * s))), Image.LANCZOS)
     x, y = (big.width - w) // 2, (big.height - h) // 2
     return big.crop((x, y, x + w, y + h))
 

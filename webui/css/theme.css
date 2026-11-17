@@ -1,0 +1,57 @@
+/* Premium layer tuned to the default "Neural" wallpaper: cyan network glow, blue-to-violet emblem edge,
+   deep slate-teal glass. Loaded last; uses only tokens.css values. */
+
+/* glass: a faint cyan rim and a lit top edge, like the emblem's frame */
+.mat-ultrathin, .mat-thin, .mat-regular, .mat-thick {
+  border-color: var(--hairline);
+  box-shadow: var(--highlight), inset 0 0 0 0.5px rgba(111, 220, 246, 0.05), var(--shadow-panel);
+}
+.mat-thick { box-shadow: var(--highlight), inset 0 0 0 0.5px rgba(111, 220, 246, 0.08), var(--shadow-pop), var(--glow-soft); }
+
+/* primary actions: the emblem's cyan-to-violet gradient with a soft glow */
+.btn.primary, .run-btn, .pal-item.sel, .menu-item:hover, .menu-item.active {
+  background: var(--accent-grad); color: var(--text-on-accent);
+}
+.btn.primary, .run-btn { box-shadow: 0 0 0 0.5px rgba(160, 235, 255, 0.5) inset, 0 4px 18px rgba(111, 220, 246, 0.28); font-weight: 600; }
+.btn.primary:hover, .run-btn:hover { background: var(--accent-grad); filter: brightness(1.08); box-shadow: var(--glow); }
+.run-btn.stop { background: var(--red); color: #fff; box-shadow: 0 4px 18px rgba(255, 69, 58, 0.3); }
+
+/* focus and selection glow cyan */
+:focus-visible { outline: 2px solid var(--accent-ring); outline-offset: 2px; }
+.composer:focus-within { box-shadow: 0 0 0 1px rgba(111, 220, 246, 0.45), 0 0 28px rgba(111, 220, 246, 0.18), 0 12px 40px rgba(0, 0, 0, 0.35); }
+.segmented .thumb { background: rgba(111, 220, 246, 0.14); box-shadow: inset 0 0 0 0.5px rgba(111, 220, 246, 0.35), 0 0 14px rgba(111, 220, 246, 0.15); }
+.segmented button[aria-selected="true"] { color: #dff8ff; }
+.segmented button[aria-selected="true"] .icon { color: var(--cyan); }
+.tree-row.sel, .ch-row.sel, .sheet-tab.sel { background: rgba(111, 220, 246, 0.12); box-shadow: inset 2px 0 0 var(--cyan); }
+.sheet-tab.sel .icon, .starter .icon { color: var(--cyan); }
+.switch[aria-checked="true"] { background: linear-gradient(135deg, #5ccfee, #8e86ff); }
+.tl-goal { background: linear-gradient(135deg, rgba(111, 200, 255, 0.20), rgba(155, 140, 255, 0.18)); border: 0.5px solid rgba(140, 210, 255, 0.25); }
+
+/* cards: glass tiles with a cyan rim on hover */
+.starter, .tl-plan, .tl-ask, .tl-error, .mon-call {
+  background: rgba(12, 26, 34, 0.46); border: 0.5px solid var(--hairline);
+  -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%);
+}
+.starter:hover { background: rgba(16, 34, 44, 0.6); border-color: rgba(111, 220, 246, 0.35); box-shadow: var(--glow-soft); }
+.ring span { background: #0e1a21; }
+
+/* ── empty state under the wallpaper's emblem ──────────────────────────────────
+   With the Neural wallpaper the emblem IS the logo (centred at ~24% of the window height, bottom at ~38%),
+   so the app logo is hidden and the heading sits just below the emblem. */
+.wall-emblem .hero-logo { visibility: hidden; height: 0; margin: 0; }
+.wall-emblem .agent-empty { margin-top: max(16px, calc(38vh - 60px)); gap: var(--s-3); }
+.wall-emblem .agent-empty .t-large-title { text-shadow: 0 2px 24px rgba(0, 0, 0, 0.6), 0 0 32px rgba(111, 220, 246, 0.18); }
+.wall-emblem .flow { margin-bottom: var(--s-2); }
+.agent-empty .t-large-title { letter-spacing: -0.02em; font-size: 30px; line-height: 36px; }
+@media (max-height: 820px) { .wall-emblem .starter .t-callout { display: none; } .wall-emblem .starter { padding: 12px 14px; } }
+
+:root.reduce-effects .starter, :root.reduce-effects .tl-plan, :root.reduce-effects .mon-call { backdrop-filter: none; background: var(--solid-2); }
+
+/* during a run the emblem steps back: a frosted veil over the centre stage keeps the timeline readable */
+.view[data-view="agent"]::before {
+  content: ""; position: absolute; inset: 0; border-radius: var(--r-panel); pointer-events: none; opacity: 0;
+  background: rgba(8, 17, 23, 0.42); -webkit-backdrop-filter: blur(22px) saturate(130%); backdrop-filter: blur(22px) saturate(130%);
+  transition: opacity var(--d-panel) var(--ease);
+}
+.view[data-view="agent"].busy::before { opacity: 1; }
+:root.reduce-effects .view[data-view="agent"]::before { backdrop-filter: none; background: rgba(8, 17, 23, 0.85); }

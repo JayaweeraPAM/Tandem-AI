@@ -421,7 +421,12 @@ class Api:
     def backdrop(self, width: int = 1920, height: int = 1080) -> Optional[dict]:
         import wallpaper
         w, h = max(640, min(int(width), 2560)), max(400, min(int(height), 1600))
-        return wallpaper.web_backdrop(_settings.get().wallpaper(), (w, h))
+        cfg = _settings.get().wallpaper()
+        b = wallpaper.web_backdrop(cfg, (w, h))
+        if b is not None:
+            b["preset"] = "" if cfg.get("path") else cfg.get("preset", "")
+            b["emblem"] = b["preset"] == "Neural"       # the page lines its hero up under the wallpaper's emblem
+        return b
 
     # ── settings sheet ────────────────────────────────────────────────────────────
     def settings_get(self) -> dict:
@@ -499,7 +504,9 @@ class Api:
         allowed = {"preset", "blur", "dim", "reduce_effects", "path"}
         f = {k: v for k, v in (fields or {}).items() if k in allowed}
         if f.get("preset"):
+            import wallpaper
             f["path"] = ""
+            f.update(wallpaper.PRESETS.get(f["preset"], {}).get("look", {}))   # the blur/dim it is designed for
         return _settings.get().set_wallpaper(**f)
 
     def pick_wallpaper(self) -> dict:

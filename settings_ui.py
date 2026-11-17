@@ -627,7 +627,7 @@ class SettingsWindow(ctk.CTkToplevel):
     def _wp_remove(self):
         import wallpaper
         wallpaper.remove_stored()
-        self._wp_set(path="", preset="", rev=self.S.wallpaper()["rev"] + 1)
+        self._wp_set(path="", preset=wallpaper.NONE, rev=self.S.wallpaper()["rev"] + 1)
 
     def _build_reactbits_section(self, tab):
         import reactbits

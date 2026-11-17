@@ -18,9 +18,13 @@ import wallpaper as wp  # noqa: E402
 
 # normalize clamps every slider and survives junk
 n = wp.normalize({"blur": 99, "dim": 5, "panel_alpha": 0.01, "panel_blur": "x", "preset": "nope", "rev": "3"})
-assert n["blur"] == 40 and n["dim"] == 0.9 and n["panel_alpha"] == 0.2 and n["panel_blur"] == 16 and n["preset"] == "" \
+assert n["blur"] == 40 and n["dim"] == 0.9 and n["panel_alpha"] == 0.2 and n["panel_blur"] == 16 and n["preset"] == "Neural" \
     and n["rev"] == 3, n
 assert wp.normalize(None) == wp.normalize({}) and wp.DEFAULTS["dim"] >= 0.55
+# nothing chosen -> the bundled Neural wallpaper with its look; values the user set are kept
+d = wp.normalize({})
+assert d["preset"] == "Neural" and d["blur"] == 0 and wp.load_source(d).size == (1376, 768), d
+assert wp.normalize({"blur": 25})["blur"] == 25
 
 # presets generate without assets
 assert len(wp.PRESETS) >= 4
@@ -59,7 +63,8 @@ assert wp.load_source({"path": str(Path(tmp) / "gone.jpg")}) is None
 bad = Path(tmp) / "bad.jpg"
 bad.write_text("not an image")
 assert wp.load_source({"path": str(bad)}) is None
-assert wp.thumbnail({"path": ""}) is None and wp.thumbnail({"preset": "Ember"}) is not None
+assert wp.thumbnail({"preset": wp.NONE}) is None and wp.thumbnail({"preset": "Ember"}) is not None
+assert wp.thumbnail({"path": ""}) is not None                    # nothing chosen = the Neural default
 
 # settings: persisted, exported (path only), imported
 S = settings.get()

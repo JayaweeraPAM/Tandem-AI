@@ -20,13 +20,13 @@ a = agent.AgentGUI()
 a.geometry("1300x820+30+30")
 for _ in range(40):
     a.update()
-assert hasattr(a, "backdrop") and not a.backdrop.active, "no wallpaper by default"
+assert hasattr(a, "backdrop") and a.backdrop.active, "the bundled Neural wallpaper is the default"
 import settings_ui  # noqa: E402
 
 win = settings_ui.SettingsWindow(a)
 for _ in range(20):
     win.update()
-assert win.wp_preview.cget("text") == "No wallpaper"
+assert win.wp_preview.cget("text") != "No wallpaper"          # the Neural default is shown
 
 # preset: persists, backdrop turns on, panels are tinted away from the solid theme colour
 win._wp_preset("Aurora")
@@ -85,7 +85,7 @@ assert "missing" in win.wp_preview.cget("text").lower()
 win._wp_remove()
 for _ in range(20):
     a.update()
-assert S.wallpaper()["path"] == "" and S.wallpaper()["preset"] == "" and not a.backdrop.active
+assert S.wallpaper()["path"] == "" and S.wallpaper()["preset"] == "none" and not a.backdrop.active
 win.destroy()
 a.destroy()
 print("wallpaper UI tests passed")

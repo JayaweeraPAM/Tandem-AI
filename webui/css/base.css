@@ -10,7 +10,7 @@ body {
 }
 /* wallpaper (pre-blurred bitmap from Python) + adaptive dim; the UI sits above */
 .backdrop, .backdrop-dim { position: fixed; inset: 0; z-index: 0; pointer-events: none; }
-.backdrop { background: var(--wallpaper) center / cover no-repeat, radial-gradient(120% 90% at 30% 20%, #23232b 0%, #121216 60%, #0b0b0e 100%); }
+.backdrop { background: var(--wallpaper) center / cover no-repeat, radial-gradient(120% 90% at 50% 20%, #1d3440 0%, #0f1c24 55%, #081116 100%); }
 .backdrop-dim { background: rgba(0, 0, 0, var(--wallpaper-dim)); transition: background var(--d-state) var(--ease); }
 :root.reduce-effects .backdrop { background: var(--solid-1); }
 :root.reduce-effects .backdrop-dim { display: none; }

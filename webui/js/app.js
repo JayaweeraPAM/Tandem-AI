@@ -80,6 +80,8 @@
     const b = await Bridge.call("backdrop", screen.width, screen.height);
     const root = document.documentElement.style;
     if (b && b.data_url) { root.setProperty("--wallpaper", `url(${b.data_url})`); root.setProperty("--wallpaper-dim", b.dim); }
+    else root.setProperty("--wallpaper", "none");
+    document.documentElement.classList.toggle("wall-emblem", !!(b && b.emblem));
   };
 
   /* ── boot ──────────────────────────────────────────────────────────────── */
