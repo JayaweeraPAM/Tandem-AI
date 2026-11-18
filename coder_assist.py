@@ -90,12 +90,29 @@ _EXTRA_DEPS = [   # (keyword in goal/plan, package, spec, dev?)
 ]
 
 
+def detect_stack(goal: str, context_hints: str = "") -> str:
+    """'static' | 'framework' | 'unspecified'. Delegates to agent_core so the whole app
+    reads the goal the same way ("No React" must never count as asking for React)."""
+    try:
+        import agent_core
+        return agent_core.detect_stack(goal, context_hints)
+    except Exception:                                     # agent_core unavailable: be literal
+        text = f"{goal or ''}\n{context_hints or ''}"
+        if re.search(r"vanilla|plain\s+(?:html|css|js|javascript)|no[\s-]+(?:frameworks?|react)", text, re.I):
+            return "static"
+        return "framework" if re.search(r"\b(react|vite|tsx)\b", text, re.I) else "unspecified"
+
+
 def wants_react(goal: str, plan=None, ctx: Optional[dict] = None) -> bool:
+    # An explicit "vanilla / no frameworks" goal wins over everything else, including a
+    # framework word that only appears because the user ruled it out ("No React").
+    if detect_stack(goal) == "static":
+        return False
+    if (ctx or {}).get("use_rb"):
+        return True
     text = (goal or "").lower()
     if plan is not None and hasattr(plan, "steps"):
         text += " " + " ".join((s.title + " " + s.instruction) for s in plan.steps).lower()
-    if (ctx or {}).get("use_rb"):
-        return True
     return bool(re.search(r"\b(react|vite|tsx)\b", text))
 
 
@@ -181,9 +198,12 @@ WARM_LINE = ("WARM PALETTE: put warm values in :root, e.g. --bg:#1c1410; --surfa
 
 
 def is_plain_web(goal: str) -> bool:
+    stack = detect_stack(goal)
+    if stack == "static":
+        return True
     low = (goal or "").lower()
-    return bool(re.search(r"plain html|index\.html|vanilla|static (site|page)", low)) and not re.search(
-        r"\b(react|vite|tsx|next\.?js|vue|svelte)\b", low)
+    return stack != "framework" and bool(
+        re.search(r"plain html|index\.html|vanilla|static (site|page)", low))
 
 
 def compact_tools_block(ui=None) -> str:
