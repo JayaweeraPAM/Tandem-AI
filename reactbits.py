@@ -254,7 +254,9 @@ SCAFFOLD: Dict[str, str] = {
         "html { scroll-behavior: smooth; }\n"
         "@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }\n"),
     "src/App.tsx": (
-        "// Replace this placeholder with the real page.\n"
+        # @engine-placeholder marks this as a stand-in so the engine REPLACES it (file_mode.is_placeholder)
+        # instead of appending the real page under it - two `export default` and the build dies.
+        "// @engine-placeholder - Replace this placeholder with the real page.\n"
         "export default function App() {\n"
         "  return <main className=\"min-h-screen p-8\">Building...</main>\n}\n"),
     "src/lib/useMotionOk.ts": (
@@ -362,7 +364,9 @@ CODER_RULES = """REACT BITS RULES (automatic; not optional):
 6. Backgrounds sit in an absolutely positioned container behind the content:
    <div className="absolute inset-0 -z-10">...</div> inside a relative section. Text on top keeps 4.5:1 contrast.
 7. Use components only where the plan puts them. At most one WebGL background per screen.
-8. Done means: `npm run build` passes, then browser_action navigate dist/index.html reports NO console errors.
+8. Done means the ENGINE's gate passes: it runs `npm run build` and checks the page in a real browser
+   itself, and the Reviewer diagnoses any failure for you. Never run the build or open the browser
+   yourself - write the code for your step and finish it.
 """
 
 
@@ -379,8 +383,9 @@ def planner_block(budget: dict, tier_label: str, enabled: Optional[List[str]] = 
         "uses, e.g. \"sections\": [{\"name\": \"hero\", \"components\": [\"Aurora\", \"SplitText\"]}, "
         "{\"name\": \"features\", \"components\": [\"SpotlightCard\"]}]. Use [] for sections with none.\n"
         "The FIRST step must install every planned component (the Coder's add_component tool also creates "
-        "the Vite + React + TypeScript + Tailwind project). The LAST steps must be: run `npm run build` "
-        "until it passes, then open dist/index.html in the browser and fix every console error.\n\n")
+        "the Vite + React + TypeScript + Tailwind project). The LAST step must be ONE step titled 'Verify "
+        "in the browser': the engine builds the project and checks it itself, so never add a step that "
+        "tells the Coder to run the build or to open the browser.\n\n")
 
 
 def coder_components_block(sections: List[dict]) -> str:

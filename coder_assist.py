@@ -191,7 +191,17 @@ QUALITY_BAR_PLAIN = """QUALITY BAR (premium look):
 - Every class used in index.html is defined in style.css. 8px spacing rhythm, content max-width 1200px, one display font + one body font.
 - Real <button>/<a> elements with hover and visible :focus-visible states, 44px touch targets. Responsive from 375px, no horizontal scroll.
 - Real, specific copy (never lorem ipsum). Image placeholders: a CSS gradient on a div, or a SHORT inline <svg> (under 300 characters). NEVER base64 or data: URIs, never an image file that does not exist.
-- Respect prefers-reduced-motion. Files are COMPLETE: no TODOs, no "add more here" comments."""
+- HIERARCHY: exactly ONE <h1> on the page (the hero). Section titles are <h2>, card titles <h3>; never skip a level and never
+  pick a heading for its size. Size each level ONCE, from the type scale, in ONE rule: a .hero-heading that restates what h1
+  already sets is a second source of truth and they drift apart. Body text is the base size; only muted/meta text goes smaller.
+- HIERARCHY is spacing too: the gap above a heading is larger than the gap below it, so a title belongs to what follows it.
+  Section padding comes from one token, used by every section, so the page has a single rhythm.
+- One element, one rule: never style two different things in one selector list (.project-card, .card-body) when only one of
+  them is the surface - both get the border and background, and the card renders inside a box inside a box.
+- Respect prefers-reduced-motion. Files are COMPLETE: no TODOs, no "add more here" comments.
+- When a step ADDS to a file, send ONLY the new code: never resend the whole file with renamed variables. A second copy of a
+  script's setup runs every listener again (one click on Add to Cart then counts twice), and markup resent at the end of
+  index.html lands after </html>, outside the page."""
 
 WARM_LINE = ("WARM PALETTE: put warm values in :root, e.g. --bg:#1c1410; --surface:#2a1d15; --text:#f3e6d8; "
              "--muted:#c9b8a6; --accent:#d98c3f. Never grey/blue-grey for a warm design.")

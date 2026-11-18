@@ -1,4 +1,8 @@
-"""With React Bits in play the Planner cannot finish until `npm run build` has passed."""
+"""A framework project cannot finish until the ENGINE's build has passed.
+
+The Coder is never sent to run `npm run build` itself: the engine runs it (buildcheck) and the
+Reviewer diagnoses the compiler output, so a model can no longer report a build it never ran.
+"""
 import json
 import os
 import sys
@@ -38,6 +42,8 @@ class UI:
     def ask_user(self, t, m, b): return b[-1]
 
 
+ws_pkg = None   # set below, once the UI's workspace exists
+
 plan = Plan.from_data({"complexity": "low", "reasoning": "r",
                        "steps": [{"id": "s1", "title": "Page", "instruction": "write it"}]})
 plan.sections = [{"name": "hero", "components": ["SplitText"]}]
@@ -54,8 +60,32 @@ def fake(role, prompt, notify=None, stop=None):
 
 agent_core.call_role = fake
 ui = UI()
+# a real framework project: package.json with a build script is what makes the build the gate
+open(os.path.join(ui.current_workspace_path, "package.json"), "w").write(
+    '{"scripts": {"build": "vite build", "dev": "vite"}}')
+
+builds = []
+
+
+def engine_build(u, ws):          # stands in for npm install + npm run build
+    builds.append(ws)
+    u.verify_state["built"] = True
+    return []
+
+
+agent_core._engine_build = engine_build
+agent_core._run_verify_step = lambda u, g, gt, pl, st_, s2: (
+    engine_build(u, u.current_workspace_path) or
+    {"ok": True, "message": "engine verification passed", "tail": [], "written": [],
+     "milestone": "browser check passed"})
+
 agent_core.agent_loop(ui, "coffee landing page", "Write code", "m", plan, "", "m")
-assert any("Build the project" in t for _, t in ui.changes), ui.changes
+added = [t for _, t in ui.changes if t.startswith("Planner added step")]
+# The ENGINE builds and checks the page, so the gate adds its own verify step and NEVER a coder step
+# that tells the model to run `npm run build` itself (it reported success it had not earned).
+assert added and all("Verify the result in the browser" in t for t in added), ui.changes
+assert not any("Build the project" in t for _, t in ui.changes), ui.changes
+assert builds, "the engine must have run the build itself"
 assert plan.finished and plan.summary == "built" and ui.verify_state.get("built") is True
 assert ("Complete", "built") in ui.status
 print("build gate test passed")

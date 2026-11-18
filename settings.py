@@ -77,7 +77,7 @@ def default_settings() -> dict:
         # Licensed stock photos (keys in Credential Manager as img_<provider>); see images.py for each policy
         "images": {"pexels": {"enabled": True}, "unsplash": {"enabled": True}, "pixabay": {"enabled": True},
                    "critique_rounds": 2},
-        "design": {"use_skill": True, "use_reactbits": True, "skill_path": "",
+        "design": {"use_skill": True, "use_reactbits": True, "use_motion": True, "skill_path": "",
                    # wallpaper + glass (wallpaper.py): the image PATH only; never pixels or keys
                    "wallpaper": {"path": "", "preset": "", "blur": 18, "dim": 0.55, "panel_alpha": 0.62,
                                  "panel_blur": 16, "reduce_effects": False, "rev": 0},

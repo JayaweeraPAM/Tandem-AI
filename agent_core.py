@@ -22,6 +22,8 @@ import reply_parse
 import step_check
 import agent_tools
 import reactbits as rb
+import motion_web
+import autofix
 import settings as _settings
 from plan import (ACTIVE, DONE, FAILED, PENDING, Plan, PlanError, extract_json,
                   parse_ops_reply, read_sections)
@@ -371,15 +373,20 @@ def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
 
     state = getattr(ui_delegate, "verify_state", {}) or {}
     if requires_verification(goal_type):
+        # Verification belongs to the ENGINE (build + 4-viewport browser table) and to the Reviewer, who
+        # diagnoses what it measured. The Coder writes code; it is never asked to build or to drive the
+        # browser, because a model checking its own work reports success it has not earned.
         if state.get("ok"):
-            verify_block = "VERIFICATION STATUS: last browser check PASSED. Your steps may finish.\n"
+            verify_block = "VERIFICATION STATUS: the engine's browser check PASSED. Your steps may finish.\n"
         elif state.get("errors"):
-            verify_block = ("VERIFICATION STATUS: last browser check FAILED:\n"
+            verify_block = ("VERIFICATION STATUS: the engine's browser check FAILED:\n"
                             + "\n".join(f"  - {e}" for e in state["errors"][:6])
-                            + "\nFix these before calling step_done.\n")
+                            + "\nFix these in the code before calling step_done.\n")
         else:
-            verify_block = ("VERIFICATION STATUS: not verified yet. You must open the page "
-                            "with browser_action and get a clean load before the final step.\n")
+            verify_block = ("VERIFICATION STATUS: not verified yet. The ENGINE builds the project and checks "
+                            "it in a real browser, and the Reviewer diagnoses any failure for you. Do not run "
+                            "the build and do not open the browser yourself: just write the code for this "
+                            "step and call step_done.\n")
     else:
         verify_block = ""
 
@@ -526,8 +533,8 @@ STATIC_WEB_PLAN = [
     "2. Write styles.css in full: layout, responsive breakpoints, typography, hover/focus states.",
     "3. Write script.js in full for any interaction. Plain browser JavaScript only - no "
     "frameworks, no build tools, no package manager.",
-    "4. Open index.html in the browser and read the error report.",
-    "5. Fix every console error, broken asset or blank/misaligned section, then re-verify.",
+    "4. Verify in the browser (the engine runs this check; no coder work in this step).",
+    "5. Fix every console error, broken asset or blank/misaligned section the check reported.",
     "6. Complete once the page loads clean with real content.",
 ]
 
@@ -535,20 +542,18 @@ REACT_WEB_PLAN = [
     "1. Write package.json and vite.config.js with base './'.",
     "2. Write index.html with the #root mount point and module script.",
     "3. Write src/main.jsx, src/App.jsx and each component file in full.",
-    "4. Run npm install.",
-    "5. Run npm run build and fix any build errors.",
-    "6. Open dist/index.html in the browser and read the error report.",
-    "7. Fix every console error / blank render, rebuild, re-verify.",
-    "8. Complete once the page loads clean with real content.",
+    "4. Verify the build and the page (the engine runs npm install, npm run build and the browser "
+    "check; no coder work in this step).",
+    "5. Fix every build error / console error / blank render the check reported.",
+    "6. Complete once the page builds and loads clean with real content.",
 ]
 
 UNDECIDED_WEB_PLAN = [
     "1. Decide the stack from the goal (static HTML/CSS/JS unless it needs a component app).",
     "2. Write the project files in full for that stack.",
-    "3. Build if the stack needs it, fixing any build errors.",
-    "4. Open the result in the browser and read the error report.",
-    "5. Fix every console error / blank render, then re-verify.",
-    "6. Complete once the page loads clean with real content.",
+    "3. Verify the result (the engine builds it if the stack needs it and checks it in the browser).",
+    "4. Fix every build error / console error / blank render the check reported.",
+    "5. Complete once the page loads clean with real content.",
 ]
 
 GENERIC_PLAN = [
@@ -1333,6 +1338,85 @@ def _reviewer_diagnose(ui, goal: str, ws: str, probe) -> list:
     return _probe_fallback(ws, probe.failures)
 
 
+def _engine_build(ui, ws) -> list:
+    """Run the project's own build when it has one. [] = nothing to build, or the build passed."""
+    import buildcheck
+    if not buildcheck.is_framework(ws):
+        return []
+    import coder_assist
+    if not coder_assist.node_available():
+        ui.log_terminal("Engine build skipped: Node.js is not available on this machine", tag="error")
+        return []
+    ok, out, how = buildcheck.run(ws, log=ui.log_terminal,
+                                  should_stop=lambda: bool(getattr(ui, "_stop_requested", False)))
+    state = _verify_state(ui)
+    if how == "stopped":
+        raise RunStopped("stopped by user")
+    if ok:
+        state["built"] = True
+        ui.log_terminal("✔ Engine build: npm run build passed", tag="info")
+        return []
+    state["built"] = False
+    if how == "timeout":
+        ui.log_terminal(f"Engine build timed out after {buildcheck.TIMEOUT}s", tag="error")
+        return []
+    ui.log_terminal("Engine build FAILED:\n" + buildcheck.tail(out), tag="error")
+    found = buildcheck.findings(ws, out)
+    if found:
+        bus.guard("engine", "build_failed", found[0].file, found[0].msg[:120])
+        return found
+    # The compiler named no file the engine could route to: let the Reviewer read the output and say which.
+    return _reviewer_on_build(ui, ws, out)
+
+
+def _reviewer_on_build(ui, ws, output: str) -> list:
+    """The Reviewer turns an unattributed build failure into per-file fixes for the Coder."""
+    import buildcheck
+    files = [p for p in sorted(Path(ws).rglob("*")) if p.is_file()
+             and p.suffix.lower() in (".tsx", ".ts", ".jsx", ".js", ".css", ".html")
+             and "node_modules" not in p.parts and "dist" not in p.parts][:14]
+    rel_names = [p.relative_to(ws).as_posix() for p in files]
+    code = []
+    for p, rel in zip(files, rel_names):
+        text = p.read_text(encoding="utf-8", errors="replace")
+        code.append(f"=== {rel} ({len(text)} chars) ===\n" + (text if len(text) <= REVIEW_FILE_CHARS else
+                    text[:REVIEW_FILE_CHARS] + f"\n... [{len(text) - REVIEW_FILE_CHARS} more chars]"))
+    prompt = ("You are the code Reviewer. The project's own build just failed. This is the compiler's output - "
+              "measured fact, not opinion:\n" + buildcheck.tail(output, 2500) +
+              "\n\nFILES:\n" + "\n".join(f"- {n}" for n in rel_names) +
+              "\n\nCODE:\n" + "\n\n".join(code) +
+              "\n\nName the file that causes each error and the exact change that fixes it. Reply ONLY JSON:\n"
+              '{"fixes": [{"file": "<path from the list>", "cause": "<exact cause>", '
+              '"change": "<exact change, with the code>"}]}  (at most 6 entries)')
+    bus.handoff("engine", "reviewer", "build", "build output to diagnose")
+    ui.log_terminal("Reviewer: diagnosing the build failure...", tag="info")
+    try:
+        data = call_role("reviewer", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested, max_tokens=2500)
+    except TypeError:
+        data = call_role("reviewer", prompt, notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+    eff_count(ui, "reviewer", data)
+    fixes = []
+    if "error" not in data:
+        try:
+            fixes = [f for f in (extract_json(data.get("response") or "").get("fixes") or []) if isinstance(f, dict)]
+        except Exception:
+            fixes = []
+    out_f = []
+    for f in fixes:
+        rel = str(f.get("file") or "").strip().lstrip("./").replace("\\", "/")
+        rel = rel if rel in rel_names else next((n for n in rel_names if n.endswith(Path(rel).name)), "")
+        change = str(f.get("change") or "").strip()
+        if rel and change:
+            out_f.append(lint.Finding(rel, 1, f"[build] {str(f.get('cause') or '').strip()} "
+                                              f"FIX: {change}"[:1800], code="build"))
+    if out_f:
+        bus.handoff("reviewer", "coder", "build", f"{len(out_f)} exact fix(es)")
+        ui.log_terminal("Reviewer → Coder:\n" + "\n".join(f"- {x.file}: {x.msg[:220]}" for x in out_f), tag="tool")
+    else:
+        ui.log_terminal("Reviewer could not attribute the build failure to a file", tag="error")
+    return out_f
+
+
 def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
     ws = ui.current_workspace_path
     last = ""
@@ -1343,7 +1427,9 @@ def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
     for rnd in range(MAX_VERIFY_FIX_ROUNDS + critique_rounds + 1):
         if ui._stop_requested:
             raise RunStopped("stopped by user")
-        findings = [f for f in lint.lint_project(ws, final=True) if f.sev == "error"]
+        # A framework project is gated on its own compiler first: nothing can be verified in a browser
+        # until the bundler accepts the code (and the Coder never has to run the build itself).
+        findings = _engine_build(ui, ws) or [f for f in lint.lint_project(ws, final=True) if f.sev == "error"]
         if findings:
             last = lint.format_findings(findings)
             ui.log_terminal(last, tag="error")
@@ -1438,9 +1524,14 @@ def _quality_for(goal: str, rel: str) -> str:
     ext = Path(rel).suffix.lower()
     if ext not in (".html", ".htm", ".css", ".js", ".mjs"):
         return ""
-    bar = coder_assist.QUALITY_BAR_PLAIN if coder_assist.is_plain_web(goal) else coder_assist.QUALITY_BAR
+    plain = coder_assist.is_plain_web(goal)
+    bar = coder_assist.QUALITY_BAR_PLAIN if plain else coder_assist.QUALITY_BAR
     if ext == ".css" and re.search(r"\bwarm\b", goal or "", re.IGNORECASE):
         bar += "\n" + coder_assist.WARM_LINE
+    if plain and motion_web.enabled():                   # vanilla builds get Motion One, not a framework
+        block = motion_web.coder_block(rel)
+        if block:
+            bar += "\n\n" + block
     return bar
 
 
@@ -1451,7 +1542,20 @@ def _write_through_tools(ui, rel: str, content: str, append: bool) -> str:
             cur = Path(os.path.join(ws, rel)).read_text(encoding="utf-8")
         except OSError:
             cur = ""
-        content = cur.rstrip() + "\n\n" + content.strip() + "\n"
+        merged = file_mode.merge_append(rel, cur, content)
+        if merged == cur:
+            ui.log_terminal(f"Append to {rel}: the new code was already in the file; nothing added", tag="info")
+        content = merged
+    if rel.lower().endswith(autofix.MODULE_EXT):
+        content, n_dropped = autofix.dedupe_default_export(content)
+        if n_dropped:                 # two `export default` in one module = the bundler refuses to build at all
+            ui.log_terminal(f"Engine fix: dropped {n_dropped} superseded `export default` in {rel}", tag="tool")
+            bus.guard("coder", "engine_fix", rel, f"dropped {n_dropped} superseded export default")
+    if rel.lower().endswith((".css", ".scss")):
+        content, n_merged = autofix.dedupe_css(content)      # the engine merges repeats; the model never could
+        if n_merged:
+            ui.log_terminal(f"Engine fix: merged {n_merged} duplicate rule(s) in {rel}", tag="tool")
+            bus.guard("coder", "engine_fix", rel, f"merged {n_merged} duplicate rule(s)")
     if rel.lower().endswith(".css") and getattr(ui, "design_brief", None):
         content = design_brief.apply_tokens(content, ui.design_brief, getattr(ui, "image_result", None))
     j = json.dumps({"tool": "write_file", "path": rel, "content": content}, ensure_ascii=False)
@@ -1461,8 +1565,10 @@ def _write_through_tools(ui, rel: str, content: str, append: bool) -> str:
         wpf[rel] = wpf.get(rel, 0) + 1
         if rel.lower().endswith((".js", ".html", ".htm")) and "/" not in rel.replace("\\", "/"):
             try:                                   # a static page must load its own scripts (engine, not the model)
-                import autofix
-                for note in autofix.wire_scripts(ws):
+                notes = list(autofix.wire_scripts(ws))
+                if motion_web.enabled():
+                    notes += motion_web.wire(ws)
+                for note in notes:
                     ui.log_terminal("Engine fix: " + note, tag="tool")
                     bus.guard("coder", "engine_fix", "index.html", note)
             except Exception as e:                 # never let a convenience fix break a write
@@ -1501,7 +1607,11 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
             current = None
     # An append step asks only for the NEW code. A fix round rewrites the whole file, but only when the model can
     # see (and reproduce) all of it; a bigger file is fixed by appending corrected rules.
-    append = (len(current or "") > file_mode.FIX_FULL_LIMIT) if fix_round else file_mode.is_append_step(ws, step, rel)
+    if fix_round:      # a module is always rewritten whole: appended rules would duplicate its default export
+        append = (len(current or "") > file_mode.FIX_FULL_LIMIT
+                  and Path(rel).suffix.lower() in file_mode.APPENDABLE_EXT)
+    else:
+        append = file_mode.is_append_step(ws, step, rel)
     ctx = file_mode.build_context(ws, rel, step, current if (append or fix_round) else None, tail=append)
     quality = _quality_for(goal, rel)
     rules = agent_tools.project_instructions(ws)
@@ -1797,8 +1907,13 @@ def _run_attempt(ui, goal, goal_type, plan, step, context_hints, st, coding_mode
     if not isinstance(getattr(ui, "_step_writes", None), dict):
         ui._step_writes = {}
     ws = ui.current_workspace_path
-    if is_verify_step(step) and requires_verification(goal_type):
-        return _run_verify_step(ui, goal, goal_type, plan, step, st)
+    # A verify step is the ENGINE's: it builds the project and drives the browser itself. A framework
+    # project always qualifies, whatever the goal type - otherwise the step fell to the Coder, which
+    # "verified" by writing more code and never ran the build at all.
+    if is_verify_step(step):
+        import buildcheck
+        if requires_verification(goal_type) or buildcheck.is_framework(ws):
+            return _run_verify_step(ui, goal, goal_type, plan, step, st)
     if getattr(ui, "file_mode_enabled", True) and file_mode.is_file_step(step):
         # every file of this step is a text file: stay in file mode even when the files already exist (a retry),
         # so a retry runs the checks and the Reviewer, never the free-form tool loop that rewrites whole files
@@ -2139,15 +2254,17 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
                     if plan.finished:
                         # The Planner may not finish a build that has not been built and checked.
                         vs = _verify_state(ui) or {}
-                        ctx_now = getattr(ui, "design_ctx", None) or {}
                         gates = []
-                        if ctx_now.get("use_rb") and not vs.get("built"):
-                            gates.append(("Build the project", "Run `npm run build` and fix every "
-                                          "error until it passes.", "npm run build succeeds"))
-                        if ui.require_verification and not vs.get("ok"):
+                        # The engine builds and verifies (see _run_verify_step); the Coder never runs the
+                        # build itself, so an unbuilt project needs the ENGINE step, not a coder step.
+                        import buildcheck
+                        unbuilt = (buildcheck.is_framework(ui.current_workspace_path)
+                                   and not vs.get("built"))
+                        if unbuilt or (ui.require_verification and not vs.get("ok")):
                             gates.append(("Verify the result in the browser",
-                                          "Engine verification at 375/768/1024/1440 px (no coder work here).",
-                                          "browser check passes with no console errors"))
+                                          "Engine build (npm run build) + verification at "
+                                          "375/768/1024/1440 px. No coder work in this step.",
+                                          "the build passes and the browser check reports no errors"))
                         if gates:
                             plan.finished, plan.summary = False, ""
                             for title, instr, check in gates:

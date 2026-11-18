@@ -196,6 +196,172 @@ def fix_css(css: str, supports: Optional[Callable[[List[Tuple[str, str]]], Optio
     return css, notes
 
 
+RULE_HEAD = re.compile(r"^([^{]+)\{(.*)\}\s*$", re.S)
+
+
+def split_decls(body: str) -> List[Tuple[str, str]]:
+    """[(prop, value)] of a rule body, keeping order and ignoring empty fragments."""
+    out = []
+    for part in re.split(r";(?![^(]*\))", body):
+        if ":" in part:
+            k, _, v = part.partition(":")
+            if k.strip() and v.strip():
+                out.append((k.strip(), v.strip()))
+    return out
+
+
+def _norm_sel(sel: str) -> str:
+    return re.sub(r"\s+", " ", sel.replace("\n", " ")).strip().lower()
+
+
+def merge_rule_text(rules: List[str]) -> str:
+    """One rule out of several for the same selector: later declarations win, order is kept.
+    The cascade is preserved because the merged rule is emitted at the LAST one's position."""
+    sel, merged = "", {}
+    for text in rules:
+        m = RULE_HEAD.match(text.strip())
+        if not m:
+            continue
+        sel = sel or m.group(1).strip()
+        for k, v in split_decls(m.group(2)):
+            merged[k.lower()] = (k, v)
+    body = "".join(f"\n  {k}: {v};" for k, v in merged.values())
+    return f"{sel} {{{body}\n}}"
+
+
+def split_rules(css: str) -> Tuple[List[Tuple[str, str]], str]:
+    """([(gap, rule_text)], tail) at brace depth 0, such that joining it all returns `css` exactly.
+    `gap` is the comments/blank lines before the rule. ([], css) when it cannot be split losslessly."""
+    parts, depth, start, i, n = [], 0, 0, 0, len(css)
+    while i < n:
+        c = css[i]
+        if css.startswith("/*", i):
+            j = css.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth < 0:
+                return [], css
+            if depth == 0:
+                chunk = css[start:i + 1]
+                head = 0                                 # leading blank lines AND section comments are the gap,
+                while head < len(chunk):                 # so a rule's selector is never read as "/* Utilities */ .x"
+                    if chunk[head].isspace():
+                        head += 1
+                    elif chunk.startswith("/*", head):
+                        j2 = chunk.find("*/", head + 2)
+                        if j2 < 0:
+                            break
+                        head = j2 + 2
+                    else:
+                        break
+                parts.append((chunk[:head], chunk[head:]))
+                start = i + 1
+        i += 1
+    if depth:
+        return [], css
+    tail = css[start:]
+    return (parts, tail) if "".join(g + r for g, r in parts) + tail == css else ([], css)
+
+
+def dedupe_css(css: str) -> Tuple[str, int]:
+    """Merge top-level rules that repeat a selector. Returns (css, rules_merged).
+
+    The model re-sends a whole rule when a step asks it to ADD to the stylesheet, so the file grows
+    four copies of .logo with different values and the later one silently wins. Merging is done in
+    code: the model has proved it cannot do this by hand, and the result is deterministic. The
+    merged rule is emitted where the LAST copy was, so the cascade against other selectors holds."""
+    parts, tail = split_rules(css)
+    if not parts:
+        return css, 0
+    by_sel: Dict[str, List[int]] = {}
+    for idx, (_gap, rule) in enumerate(parts):
+        m = RULE_HEAD.match(rule.strip())
+        if m and not m.group(1).strip().startswith("@"):
+            by_sel.setdefault(_norm_sel(m.group(1)), []).append(idx)
+    dup = {s: v for s, v in by_sel.items() if len(v) > 1}
+    if not dup:
+        return css, 0
+    drop, merged_at, count = set(), {}, 0
+    for sel, idxs in dup.items():
+        merged_at[idxs[-1]] = merge_rule_text([parts[i][1] for i in idxs])
+        drop |= set(idxs[:-1])
+        count += len(idxs) - 1
+    out = []
+    for idx, (gap, rule) in enumerate(parts):
+        if idx in drop:
+            continue
+        out.append(gap + merged_at.get(idx, rule))
+    new = re.sub(r"\n{3,}", "\n\n", "".join(out) + tail)
+    import write_guard                                  # never hand back a stylesheet we just broke
+    if write_guard.truncation_problem("x.css", new):
+        return css, 0
+    return new, count
+
+
+MODULE_EXT = (".tsx", ".ts", ".jsx", ".mjs", ".js")
+DEFAULT_EXPORT_RX = re.compile(r"^[ \t]*export[ \t]+default\b", re.M)
+
+
+def dedupe_default_export(src: str) -> Tuple[str, int]:
+    """A module may hold ONE `export default`. Keep the LAST one and drop the earlier declarations.
+
+    The scaffold's placeholder App.tsx is a stand-in the real page is meant to replace; when a step adds
+    its code instead, esbuild stops the whole dev server with 'Multiple exports with the same name
+    "default"' and nothing runs. The later block is the real page, so the earlier copies go."""
+    starts = [m.start() for m in DEFAULT_EXPORT_RX.finditer(src or "")]
+    if len(starts) < 2:
+        return src, 0
+    out, dropped = src, 0
+    for start in reversed(starts[:-1]):
+        end = _decl_end(out, start)
+        if end <= start:
+            continue
+        out = out[:_comment_start(out, _line_start(out, start))] + out[end:].lstrip("\n")
+        dropped += 1
+    return (out, dropped) if dropped else (src, 0)
+
+
+def _line_start(text: str, i: int) -> int:
+    return text.rfind("\n", 0, i) + 1
+
+
+def _comment_start(text: str, i: int) -> int:
+    """Walk back over the `//` comment lines that belong to the declaration starting at `i`.
+
+    The declaration being dropped is usually the scaffold's placeholder, whose comment ("Replace this
+    placeholder...") would otherwise be left behind as a lie about the file below it."""
+    while i > 0:
+        prev = _line_start(text, i - 1)
+        if not text[prev:i].lstrip().startswith("//"):
+            break
+        i = prev
+    return i
+
+
+def _decl_end(text: str, start: int) -> int:
+    """End of the `export default ...` declaration at `start`: its balanced body, else its line."""
+    brace = text.find("{", start)
+    nl = text.find("\n", start)
+    if brace < 0 or (0 <= nl < brace):          # `export default Foo` / `export default foo()` - one line
+        return len(text) if nl < 0 else nl + 1
+    depth, i = 0, brace
+    while i < len(text):
+        c = text[i]
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                j = text.find("\n", i)
+                return len(text) if j < 0 else j + 1
+        i += 1
+    return -1                                    # unbalanced: leave the file alone
+
+
 def fix_file(ws, rel: str, supports=browser_supports) -> List[str]:
     """Apply the deterministic fixes to one file in place. Returns the notes ([] = nothing changed)."""
     p = Path(ws) / rel
@@ -215,9 +381,16 @@ def fix_file(ws, rel: str, supports=browser_supports) -> List[str]:
         return notes
     if rel.lower().endswith(".css"):
         new, notes = fix_css(text, supports)
+        new, merged = dedupe_css(new)                 # repeated selectors are merged in code, never by the model
+        if merged:
+            notes.append(f"merged {merged} duplicate rule(s)")
     else:
         new, n = sanitize(text)
         notes = [f"removed {n} invisible character(s)"] if n else []
+        if rel.lower().endswith(MODULE_EXT):
+            new, dropped = dedupe_default_export(new)
+            if dropped:
+                notes.append(f"dropped {dropped} superseded `export default` declaration(s)")
     if new != text:
         import write_guard
         write_guard.backup(ws, p)

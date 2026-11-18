@@ -23,6 +23,7 @@ import autofix
 import lint
 
 MAX_CODER_EDITS = 2           # Coder fix calls per file per step
+EDIT_MAX_TOKENS = 1600        # one fix round: enough for several blocks, incl. a thinking model's preamble
 EXCERPT_RADIUS = 40
 WHOLE_FILE_LINES = 120        # files this short are sent whole (still cheap: the reply is edits, not the file)
 NEAR_IDENTICAL = 0.98
@@ -154,12 +155,34 @@ def parse_edits(reply: str, rel: str) -> List[Tuple[str, str]]:
     return edits
 
 
+CLOSED_BLOCK_RX = re.compile(r"\n[ \t]*(?:>{3,7}[^\n]*|<<<\s*END\s*>>>)[ \t]*(?=\n|$)")
+
+
+def complete_blocks_only(reply: str) -> str:
+    """The reply truncated to the end of its last CLOSED edit block.
+
+    A reply that hit the output limit ends mid-block, but BLOCK_RX happily reads that partial
+    text as a whole replacement: applying it drops the rest of the rule and leaves the file with
+    unbalanced braces, which the write guard then reports as "your reply was cut off" about a
+    file the model never sent. Returns '' when no block was closed (nothing safe to apply)."""
+    ends = [m.end() for m in CLOSED_BLOCK_RX.finditer(_visible(reply))]
+    return _visible(reply)[:ends[-1]] if ends else ""
+
+
 def parse_edits_all(reply: str) -> Dict[str, List[Tuple[str, str]]]:
     """Edit blocks grouped by the file they name."""
     out: Dict[str, List[Tuple[str, str]]] = {}
     for f, body in EDIT_RX.findall(_visible(reply)):
         out.setdefault(f.strip().strip("`'\"").replace("\\", "/"), []).extend(_blocks(body))
     return out
+
+
+def drop_noop_edits(edits: List[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Edit blocks whose SEARCH and REPLACE are the same text change nothing. A small model sends
+    these when it cannot see what to change; applying them 'succeeds' while the file stays broken,
+    so the step burns its retries. Dropping them makes the round report no progress at once."""
+    norm = lambda s: re.sub(r"\s+", " ", s or "").strip()        # noqa: E731
+    return [(s, r) for s, r in edits if norm(s) != norm(r) or not norm(s)]
 
 
 def apply_edits(text: str, edits: List[Tuple[str, str]]) -> Tuple[str, int]:
@@ -251,11 +274,18 @@ class Fixer:
                 + (f"\n\n{self.guidance}" if self.guidance else ""))
         msgs = [{"role": "system", "content": EDIT_SYSTEM.format(rel=rel)}, {"role": "user", "content": user}]
         self._bump("coder_fix_calls")
-        data = self.coder(msgs, 700)
+        data = self.coder(msgs, EDIT_MAX_TOKENS)
         if "error" in data:
             self.log(f"coder error while fixing {rel}: {data['error']}")
             return False
         reply = data.get("response") or ""
+        if data.get("done_reason") == "length":          # cut off mid-block: keep only the closed blocks
+            kept = complete_blocks_only(reply)
+            self._bump("edits_truncated")
+            self.log(f"Coder reply for {rel} hit the {EDIT_MAX_TOKENS}-token limit; "
+                     + (f"applying only the {len(parse_edits(kept, rel))} complete block(s)" if kept
+                        else "no edit block was finished - nothing applied"))
+            reply = kept
         edits = parse_edits(reply, rel)
         if not edits:                                  # the edit names ANOTHER file (the right place for the fix)
             for other, oe in parse_edits_all(reply).items():
@@ -264,6 +294,13 @@ class Fixer:
                     new, n = apply_edits(self._read(target), oe)
                     self.log(f"Coder edit (for {target}, where this fix belongs): {n}/{len(oe)} block(s) applied")
                     return n > 0 and self._apply(target, new, "Coder edit")
+        if edits:
+            kept = drop_noop_edits(edits)
+            if len(kept) < len(edits):
+                self._bump("edits_noop")
+                self.log(f"Coder edit for {rel}: {len(edits) - len(kept)} block(s) replaced text with itself "
+                         f"- ignored")
+            edits = kept
         if edits:
             new, n = apply_edits(text, edits)
             self.log(f"Coder edit for {rel}: {n}/{len(edits)} block(s) applied")

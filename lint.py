@@ -346,6 +346,189 @@ def _created_classes(js: str) -> Set[str]:
     return out
 
 
+LANDMARK_RX = re.compile(r"<(header|footer|nav)\b([^>]*)>(.*?)</\1\s*>", re.S | re.I)
+CHILD_RX = re.compile(r"<(?!/)(?!(?:br|hr|meta|link|img|input|source|path|circle|line|rect|svg|span|em|strong|a\b)"
+                      r")([a-zA-Z][\w-]*)\b([^>]*)>", re.S)
+ROW_PROPS = ("display:flex", "display:grid", "display:inline-flex", "display:inline-grid")
+
+
+def _decls_for(rules_by_file, tag: str, classes) -> str:
+    """Declarations that apply to this one element outside a media query: `tag`, `.cls`, `tag.cls`.
+    Normalised to 'prop:value;...' with no spaces, for substring tests."""
+    want = {tag.lower()} | {f".{c.lower()}" for c in classes} | {f"{tag.lower()}.{c.lower()}" for c in classes}
+    out = []
+    for rules in rules_by_file.values():
+        for r in rules:
+            if r.media:
+                continue
+            if any(p.strip().lower() in want for p in (r.selector or "").split(",")):
+                out += [f"{k.strip().lower()}:{v.strip().lower()}" for k, v, _ in r.decls]
+    return ";".join(out).replace(" ", "")
+
+
+def _stacked_header(html_text: str, rules_by_file) -> List[Finding]:
+    """A <header>/<nav> whose own children are block elements with no flex/grid anywhere.
+
+    They then stack one per line, flush against the viewport edge with no container width - the
+    logo on one row, the links on the next, the buttons on a third."""
+    out: List[Finding] = []
+    for m in LANDMARK_RX.finditer(html_text or ""):
+        tag, attrs, inner = m.group(1).lower(), m.group(2), m.group(3)
+        kids = []                                    # direct element children: (tag, [classes])
+        for c in CHILD_RX.finditer(inner):
+            before = inner[:c.start()]
+            if len(re.findall(r"<(?!/)[a-zA-Z]", before)) == len(re.findall(r"</[a-zA-Z]", before)):
+                kids.append((c.group(1).lower(),
+                             " ".join(re.findall(r"class\s*=\s*[\"']([^\"']+)[\"']", c.group(2))).split()))
+        if len(kids) < 2:
+            continue
+        # The ROW must be the landmark itself. A child being a flex container of its own says
+        # nothing about how the landmark places its children.
+        own = " ".join(re.findall(r"class\s*=\s*[\"']([^\"']+)[\"']", attrs)).split()
+        if any(p in _decls_for(rules_by_file, tag, own) for p in ROW_PROPS):
+            continue
+        line = (html_text[:m.start()].count("\n") + 1)
+        out.append(Finding("index.html", line,
+                           f"<{tag}> has {len(kids)} block-level children ({', '.join(k for k, _ in kids[:4])}) "
+                           f"but no display:flex/grid of its own, so they stack one per line",
+                           f"give the {tag}'s row `display: flex; align-items: center; "
+                           f"justify-content: space-between` (and a .container for the max width), or the items "
+                           f"stack one per line against the left edge", code="layout-stacked"))
+    return out[:3]
+
+
+JS_KEYWORDS = {
+    "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue", "return", "function",
+    "class", "extends", "super", "new", "delete", "typeof", "instanceof", "in", "of", "this", "true", "false",
+    "null", "undefined", "var", "let", "const", "try", "catch", "finally", "throw", "void", "yield", "await",
+    "async", "static", "get", "set", "import", "export", "from", "as", "with", "debugger", "arguments"}
+JS_GLOBALS = {
+    "window", "document", "console", "navigator", "location", "history", "screen", "performance", "crypto",
+    "localStorage", "sessionStorage", "globalThis", "self", "top", "parent", "frames", "name", "closed",
+    "Math", "JSON", "Date", "Array", "Object", "String", "Number", "Boolean", "RegExp", "Promise", "Symbol",
+    "Set", "Map", "WeakMap", "WeakSet", "Proxy", "Reflect", "BigInt", "Intl", "Error", "TypeError",
+    "RangeError", "SyntaxError", "ReferenceError", "NaN", "Infinity", "isNaN", "isFinite", "parseInt",
+    "parseFloat", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI", "structuredClone",
+    "fetch", "Headers", "Request", "Response", "AbortController", "FormData", "URL", "URLSearchParams",
+    "setTimeout", "setInterval", "clearTimeout", "clearInterval", "queueMicrotask",
+    "requestAnimationFrame", "cancelAnimationFrame", "requestIdleCallback", "matchMedia", "getComputedStyle",
+    "IntersectionObserver", "MutationObserver", "ResizeObserver", "DOMParser", "XMLHttpRequest", "WebSocket",
+    "Element", "HTMLElement", "Node", "NodeList", "Event", "CustomEvent", "KeyboardEvent", "MouseEvent",
+    "Image", "Audio", "Video", "Blob", "File", "FileReader", "Notification", "Worker", "CSS", "customElements",
+    "alert", "confirm", "prompt", "scrollTo", "scrollBy", "open", "close", "print", "postMessage",
+    "module", "exports", "require", "process", "define",
+    "Motion", "gsap", "ScrollTrigger", "anime", "Swiper", "Chart", "L", "THREE", "lucide", "feather", "AOS"}
+IDENT = r"[A-Za-z_$][\w$]*"
+
+
+def _js_code_only(src: str) -> str:
+    """The script with comments and the inside of strings blanked, so scans never read them as code."""
+    out, i, n = [], 0, len(src or "")
+    while i < n:
+        c = src[i]
+        if src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append("".join(ch if ch == "\n" else " " for ch in src[i:j]))
+            i = j
+        elif c in "\"'`":
+            j, q = i + 1, c
+            while j < n:
+                if src[j] == "\\":
+                    j += 2
+                    continue
+                if src[j] == q or (src[j] == "\n" and q != "`"):
+                    break
+                j += 1
+            j = min(j + 1, n)
+            out.append(c + "".join(ch if ch == "\n" else " " for ch in src[i + 1:j]))
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _declared_names(code: str) -> Set[str]:
+    names: Set[str] = set()
+    for m in re.finditer(r"\b(?:const|let|var)\s+([^=;\n]+?)(?:=|;|\n|\bof\b|\bin\b)", code):
+        names |= set(re.findall(IDENT, m.group(1)))
+    names |= set(re.findall(rf"\bfunction\s*\*?\s*({IDENT})", code))
+    names |= set(re.findall(rf"\bclass\s+({IDENT})", code))
+    names |= set(re.findall(rf"\bcatch\s*\(\s*({IDENT})", code))
+    for m in re.finditer(r"\(([^()]*)\)\s*=>", code):            # arrow params
+        names |= set(re.findall(IDENT, m.group(1)))
+    for m in re.finditer(rf"\bfunction\s*\*?\s*{IDENT}?\s*\(([^()]*)\)", code):
+        names |= set(re.findall(IDENT, m.group(1)))
+    names |= set(re.findall(rf"(?:^|[(,{{\s])({IDENT})\s*=>", code, re.M))   # single-param arrow
+    for m in re.finditer(rf"(?:^|[\s;{{}}])(?:get\s+|set\s+|async\s+|\*\s*)?({IDENT})\s*\(([^()]*)\)\s*\{{",
+                         code, re.M):                                        # class / object methods
+        if m.group(1) in ("if", "for", "while", "switch", "catch", "with", "return"):
+            continue                                     # `if (a && b) {` is a test, not a definition
+        names.add(m.group(1))
+        names |= set(re.findall(IDENT, m.group(2)))
+    names |= set(re.findall(rf"\bimport\s+(?:\*\s+as\s+)?({IDENT})", code))
+    return names - JS_KEYWORDS
+
+
+def undefined_identifiers(src: str) -> List[Tuple[str, int]]:
+    """[(name, line)] for identifiers this file uses but never declares, and that are not browser
+    globals. One of these throws a ReferenceError on load and kills every line after it."""
+    code = _js_code_only(src)
+    declared = _declared_names(code) | JS_KEYWORDS | JS_GLOBALS
+    seen, out = set(), []
+    for m in re.finditer(rf"(?<![.\w$]){IDENT}", code):
+        name = m.group(0)
+        if name in declared or name in seen:
+            continue
+        rest = code[m.end():m.end() + 2]
+        if rest[:1] == ":" or (rest[:1].isspace() and rest[1:2] == ":"):   # object key / label
+            continue
+        if re.match(rf"\s*{IDENT}", code[m.end():]):      # `new Foo`, `class X extends Y` handled by globals
+            continue
+        seen.add(name)
+        out.append((name, code[:m.start()].count("\n") + 1))
+    return out[:6]
+
+
+def _repeated_blocks(src: str) -> List[Tuple[int, str]]:
+    """(line, description) for each top-level block that repeats earlier code in the same file.
+
+    An append step that resends the whole script leaves the page registering every listener twice
+    or more: the cart then counts one click as four. Names and comments differ between the copies,
+    so the comparison is on normalised code."""
+    import file_mode
+    blocks = file_mode._top_blocks(src)
+    if len(blocks) < 2:
+        return []
+    out, seen, pos, ready = [], [], 0, 0
+    for b in blocks:
+        start, pos = pos, pos + len(b)
+        nb = file_mode._norm_js(b)
+        if len(nb) < 120:                                 # too small to judge
+            continue
+        line = src[:start].count("\n") + 1
+        # A second top-level DOMContentLoaded handler is the signature of a re-appended script:
+        # the copies are rewritten (different names, different order), so text similarity alone
+        # misses them, but the page still runs every listener in each copy.
+        if re.search(r"addEventListener\(\s*['\"]DOMContentLoaded", b):
+            ready += 1
+            if ready > 1:
+                out.append((line, f"DOMContentLoaded handler (number {ready} in this file)"))
+                continue
+        if any(nb == s or file_mode._similar(nb, s) >= file_mode.JS_DUP_RATIO for s in seen):
+            head = re.sub(r"\s+", " ", b.strip())[:40]
+            out.append((line, f"block ({head}...)"))
+        else:
+            seen.append(nb)
+    return out[:4]
+
+
 def js_syntax(path: Path) -> Optional[str]:
     node = shutil.which("node")
     if node:
@@ -527,6 +710,15 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
     js_text = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in js_files}
 
     # HTML
+    if html_text:
+        end = re.search(r"</html\s*>", html_text, re.I)
+        after = html_text[end.end():].strip() if end else ""
+        if after:
+            out.append(Finding("index.html", html_text[:end.end()].count("\n") + 1,
+                               f"{len(after)} characters of markup come after </html> "
+                               f"(starting with {after[:60].strip()!r})",
+                               "move it inside <body>, or delete it if the page already has that section",
+                               code="html-after-end"))
     if h:
         for ln, msg in h.errors[:6]:
             out.append(Finding("index.html", ln, f"HTML error: {msg}", "fix the markup nesting", code="html"))
@@ -593,6 +785,52 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                                            "add a <link> / @font-face for it, or use a system font stack",
                                            "warn" if has_generic else "error", "font"))
 
+    # the same selector written twice in one file: two sources of truth, and the later one quietly wins
+    for name, css in css_text.items():
+        seen_sel: Dict[str, Tuple[int, Set[str]]] = {}
+        for r in rules_by_file.get(name, []):
+            # a rule inside @media overriding the same selector is intended, so the media query is part of the key
+            sel = (r.media or "") + "|" + re.sub(r"\s+", " ", (r.selector or "").strip()).lower()
+            props = {p.lower() for p, _v, _l in r.decls}
+            if not (r.selector or "").strip() or sel.startswith("|@") or not props:
+                continue
+            ln = r.decls[0][2] if r.decls else 1
+            if sel in seen_sel:
+                first_ln, first_props = seen_sel[sel]
+                clash = sorted(props & first_props)
+                if clash:
+                    # warn, never error: autofix.dedupe_css repairs this in code on the next write or fix
+                    # round, so failing the step on it only burns the model's retries (it cannot do it by hand).
+                    out.append(Finding(name, ln, f"'{r.selector.strip()}' is defined again here (first at line "
+                                                 f"{first_ln}) and sets {', '.join(clash[:4])} a second time",
+                                       "keep ONE rule per selector: merge the two, so the value has a single "
+                                       "source of truth", "warn", "css-dup-selector"))
+                seen_sel[sel] = (first_ln, first_props | props)
+            else:
+                seen_sel[sel] = (ln, props)
+
+    # a landmark whose children just stack: the header items end up on three lines, flush left
+    if h and css_text:
+        out += _stacked_header(html_text, rules_by_file)
+
+    if html_text and js_text:                        # Motion One calls with no library tag: nothing animates
+        import motion_web
+        msg = motion_web.missing_tag_finding(html_text, js_text)
+        if msg:
+            out.append(Finding("index.html", 1, msg,
+                               f"add {motion_web.TAG} in <head> (the engine normally does this)",
+                               code="motion-missing"))
+
+    # inline style="..." in the markup uses the same tokens, and is just as broken when they are missing
+    if html_text and var_defs:
+        for m in re.finditer(r"\bstyle\s*=\s*\"([^\"]*)\"|\bstyle\s*=\s*'([^']*)'", html_text):
+            for v in re.finditer(r"var\(\s*(--[\w-]+)\s*(,)?", m.group(1) or m.group(2) or ""):
+                if v.group(1) not in var_defs and not v.group(2):
+                    out.append(Finding("index.html", html_text[:m.start()].count("\n") + 1,
+                                       f"inline style uses var({v.group(1)}), which is not defined",
+                                       f"use a token that exists, or define {v.group(1)} in :root",
+                                       code="css-var"))
+
     # CSS <-> HTML
     all_css = "\n".join(css_text.values())
     js_all = "\n".join(js_text.values())
@@ -616,6 +854,14 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
         bad = js_syntax(ws / name)
         if bad:
             out.append(Finding(name, 1, f"JavaScript syntax error: {bad}", "fix the syntax", code="js-syntax"))
+        for nm, ln in undefined_identifiers(src):
+            out.append(Finding(name, ln, f"'{nm}' is used here but never declared in {name}",
+                               "declare it, or delete the code that uses it: a ReferenceError here stops "
+                               "the whole file, so nothing below this line runs", code="js-undef"))
+        for ln, what in _repeated_blocks(src):
+            out.append(Finding(name, ln, f"this {what} is a repeat of code earlier in the file",
+                               "delete the duplicate: every listener it registers runs twice, so one click "
+                               "counts twice", code="js-duplicate"))
         created = _created_classes(src)
         guarded_vars = {}
         for i, line in enumerate(lines, 1):

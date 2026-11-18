@@ -292,19 +292,206 @@ def _css_rules(css: str) -> List[str]:
 
 
 def merge_css(current: str, new: str) -> str:
-    """Append only the rules of `new` that are not already in `current` (a reply that held just the new rules is
-    valid work, not something to discard)."""
+    """Add the rules of `new` to `current`: a rule for a selector that is already there UPDATES it in
+    place; only genuinely new rules are appended.
+
+    Appending blindly is what grew one stylesheet to four copies of `.logo` with different values:
+    the model re-sends a whole rule when a step asks it to add to the sheet, and the later copy then
+    silently wins while both stay in the file."""
+    import autofix
     norm = lambda r: re.sub(r"\s+", " ", r).strip()          # noqa: E731
     have = {norm(r) for r in _css_rules(current)}
-    fresh = [r for r in _css_rules(new) if norm(r) not in have]
+    out, fresh = current, []
+    index = {}
+    for r in _css_rules(current):
+        m = autofix.RULE_HEAD.match(r.strip())
+        if m and not m.group(1).strip().startswith("@"):
+            index.setdefault(autofix._norm_sel(m.group(1)), []).append(r)
+    for r in _css_rules(new):
+        if norm(r) in have:                                  # byte-identical: already there
+            continue
+        m = autofix.RULE_HEAD.match(r.strip())
+        sel = autofix._norm_sel(m.group(1)) if m and not m.group(1).strip().startswith("@") else ""
+        if sel and index.get(sel):
+            old = index[sel][-1]
+            out = out.replace(old, autofix.merge_rule_text([old, r]), 1)
+            index[sel][-1] = autofix.merge_rule_text([old, r])
+        else:
+            fresh.append(r)
+    if fresh:
+        out = out.rstrip() + "\n\n" + "\n\n".join(fresh) + "\n"
+    return out
+
+
+def _top_blocks(text: str) -> List[str]:
+    """Top-level chunks of a script, split at brace depth 0. [] when the text cannot be split
+    losslessly (unbalanced braces, an odd quote): the caller then leaves the text alone."""
+    out, depth, start, i, n, quote = [], 0, 0, 0, len(text), ""
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\":
+                i += 2
+                continue
+            if c == quote or (c == "\n" and quote != "`"):
+                quote = ""
+        elif c in "\"'`":
+            quote = c
+        elif text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth < 0:
+                return []
+        elif c == ";" and depth == 0:
+            out.append(text[start:i + 1])
+            start = i + 1
+        if c == "}" and depth == 0:
+            j = i + 1                                    # swallow a trailing ); or ;
+            while j < n and text[j] in ");":
+                j += 1
+            out.append(text[start:j])
+            start, i = j, j - 1
+        i += 1
+    if depth or quote:
+        return []
+    if start < n:
+        out.append(text[start:])
+    return out if "".join(out) == text else []
+
+
+def _norm_js(block: str) -> str:
+    """A block without comments, string contents, identifiers' case or whitespace: two copies of the
+    same logic written with different variable names and comments normalise to the same text."""
+    b = re.sub(r"/\*.*?\*/", "", block, flags=re.S)
+    b = re.sub(r"//[^\n]*", "", b)
+    b = re.sub(r"(['\"`])(?:\\.|(?!\1).)*\1", "''", b, flags=re.S)
+    return re.sub(r"\s+", "", b).lower()
+
+
+def _similar(a: str, b: str) -> float:
+    import difflib
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+JS_DUP_RATIO = 0.80
+READY_RX = re.compile(r"addEventListener\(\s*['\"]DOMContentLoaded")
+
+
+def merge_js(current: str, new: str) -> str:
+    """Append only the blocks of `new` that are not already in `current`.
+
+    An append step asks for the NEW code, but a model often resends the whole script with different
+    variable names. Concatenating that registers every listener twice (the cart then counts 2 per
+    click), so near-duplicate top-level blocks are dropped instead of appended."""
+    cur_blocks, new_blocks = _top_blocks(current), _top_blocks(new)
+    if not cur_blocks or not new_blocks:
+        return current.rstrip() + "\n\n" + new.strip() + "\n"
+    have = [_norm_js(b) for b in cur_blocks if _norm_js(b)]
+    has_ready = bool(READY_RX.search(current))
+    fresh = []
+    for b in new_blocks:
+        nb = _norm_js(b)
+        if not nb:
+            continue
+        # A second DOMContentLoaded handler is a resent copy of the script: the copies are rewritten
+        # (other names, other order) so text similarity misses them, but every listener in them runs again.
+        if has_ready and READY_RX.search(b):
+            continue
+        if any(nb == h or _similar(nb, h) >= JS_DUP_RATIO for h in have):
+            continue
+        fresh.append(b.strip())
+        have.append(nb)
+        has_ready = has_ready or bool(READY_RX.search(b))
     if not fresh:
         return current
-    return current.rstrip() + "\n\n" + "\n\n".join(fresh) + "\n"
+    return current.rstrip() + "\n\n" + "\n\n".join(fresh).strip() + "\n"
+
+
+BODY_END_RX = re.compile(r"</body\s*>", re.I)
+HTML_END_RX = re.compile(r"</html\s*>", re.I)
+ID_RX = re.compile(r"\bid\s*=\s*[\"']([\w-]+)[\"']")
+
+
+def merge_html(current: str, new: str) -> str:
+    """Insert appended markup INSIDE the document, before </body>.
+
+    Appending to the end of the file puts the markup after </html>, where the browser moves it out
+    of the parse tree it belongs to; it also silently duplicates an element whose id is already on
+    the page. Both leave the page with two navs and no working hierarchy."""
+    chunk = new.strip()
+    if not chunk:
+        return current
+    ids = set(ID_RX.findall(current))
+    if ids and all(i in ids for i in ID_RX.findall(chunk)) and ID_RX.search(chunk):
+        return current                                   # every element in it is already on the page
+    m = BODY_END_RX.search(current) or HTML_END_RX.search(current)
+    if not m:
+        return current.rstrip() + "\n\n" + chunk + "\n"
+    head, tail = current[:m.start()], current[m.start():]
+    return head.rstrip() + "\n\n" + chunk + "\n\n" + tail.lstrip()
+
+
+#: Appending is only ever safe where this module can MERGE the two halves. Everything else - above all an
+#: ES module (.tsx/.ts/.jsx), which may hold exactly one `export default` - is rewritten whole, because
+#: concatenating a second module body produces a file the bundler refuses to build.
+APPENDABLE_EXT = (".css", ".scss", ".js", ".mjs", ".html", ".htm")
+
+#: The scaffold writes a one-screen App.tsx so `npm run dev` works before the real page exists. It is a
+#: stand-in, not content: a step must REPLACE it, never add underneath it.
+PLACEHOLDER_RX = re.compile(r"Replace this placeholder|@engine-placeholder", re.I)
+
+
+def is_placeholder(text: str) -> bool:
+    return bool(PLACEHOLDER_RX.search((text or "")[:400]))
+
+
+def merge_append(rel: str, current: str, new: str) -> str:
+    """Add `new` to `current` the way this file type allows. Plain concatenation is the fallback."""
+    ext = Path(rel).suffix.lower()
+    if not (current or "").strip():
+        return new.strip() + "\n"
+    if ext in (".css", ".scss"):
+        return merge_css(current, new)
+    if ext in (".js", ".mjs"):
+        return merge_js(current, new)
+    if ext in (".html", ".htm"):
+        return merge_html(current, new)
+    # No merge rule for this type. A reply that is a COMPLETE module (its own imports, its own default
+    # export) replaces the file: gluing it onto the old body duplicates both.
+    if is_placeholder(current) or _is_whole_module(new, current):
+        return new.strip() + "\n"
+    return current.rstrip() + "\n\n" + new.strip() + "\n"
+
+
+DEFAULT_EXPORT_RX = re.compile(r"^[ \t]*export[ \t]+default\b", re.M)
+IMPORT_RX = re.compile(r"^[ \t]*import[ \t].*\bfrom\b", re.M)
+
+
+def _is_whole_module(new: str, current: str) -> bool:
+    if DEFAULT_EXPORT_RX.search(new or "") and DEFAULT_EXPORT_RX.search(current or ""):
+        return True
+    return bool(IMPORT_RX.search(new or "") and IMPORT_RX.search(current or ""))
 
 
 def is_append_step(ws, step, rel: str) -> bool:
+    if Path(rel).suffix.lower() not in APPENDABLE_EXT:
+        return False
     p = Path(ws) / rel
     if not (p.is_file() and p.stat().st_size >= write_guard.MIN_CHARS):
+        return False
+    try:
+        if is_placeholder(p.read_text(encoding="utf-8", errors="replace")):
+            return False
+    except OSError:
         return False
     text = f"{step.title} {step.instruction}".lower()
     return bool(re.search(r"\b(append|add|extend|additional|more)\b", text)) and not re.search(
@@ -327,6 +514,12 @@ def applicable(ws, step) -> List[str]:
         p = Path(ws) / f
         if not (p.is_file() and p.stat().st_size >= write_guard.MIN_CHARS) or is_append_step(ws, step, f):
             todo.append(f)
+            continue
+        try:                       # a scaffold placeholder is not content: the step still has to write it
+            if is_placeholder(p.read_text(encoding="utf-8", errors="replace")):
+                todo.append(f)
+        except OSError:
+            pass
     return todo
 
 

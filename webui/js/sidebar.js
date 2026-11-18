@@ -78,17 +78,20 @@
       <div class="edit-row"><span class="t-callout text-2">Model</span><button class="select" data-k="m"></button></div>`;
     const provOpts = (a.role === "reviewer" ? [{ label: "Same as Planner", value: "__same" }] : [])
       .concat(S.providers.map((p) => ({ label: p.name, value: p.id })));
-    const provSel = UI.select(el.querySelector('[data-k="p"]'), provOpts, a.same_as_planner ? "__same" : a.provider, async (v) => {
-      const r = v === "__same" ? await Bridge.call("set_role", a.role, "", "", true) : await Bridge.call("set_role", a.role, v, "");
+    const applyRole = (r) => {
       if (r && r.agents) { S.agents = r.agents; renderAgents(); emitAgents(); }
+      if (r && r.ok === false && r.error) UI.toast(r.error, "err", 6000);
+    };
+    const provSel = UI.select(el.querySelector('[data-k="p"]'), provOpts, a.same_as_planner ? "__same" : a.provider, async (v) => {
+      applyRole(v === "__same" ? await Bridge.call("set_role", a.role, "", "", true)
+        : await Bridge.call("set_role", a.role, v, ""));
     });
     const mBtn = el.querySelector('[data-k="m"]');
     if (a.same_as_planner) { mBtn.disabled = true; mBtn.innerHTML = "<span>Planner's model</span>"; return; }
     const models = (await Bridge.call("models", a.provider)) || [];
     if (a.model && !models.includes(a.model)) models.unshift(a.model);
     UI.select(mBtn, models.map((m) => ({ label: m, value: m })), a.model, async (v) => {
-      const r = await Bridge.call("set_role", a.role, a.provider, v);
-      if (r && r.agents) { S.agents = r.agents; renderAgents(); emitAgents(); }
+      applyRole(await Bridge.call("set_role", a.role, a.provider, v));
     });
     void provSel;
   }

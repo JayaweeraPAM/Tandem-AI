@@ -325,19 +325,39 @@ class Api:
                 models = []
         return models[:300]
 
+    def _default_model(self, pid: str) -> str:
+        """A model to start a provider on when the user picked the provider but no model yet."""
+        cfg = llm.configs().get(pid)
+        if cfg and getattr(cfg, "model", ""):
+            return cfg.model
+        try:
+            return (self.models(pid) or [""])[0]
+        except Exception:
+            return ""
+
     def set_role(self, role: str, provider: str = "", model: str = "", same_as_planner: bool = False) -> dict:
         if role not in _settings.ROLES:
-            return {"ok": False}
+            return {"ok": False, "error": f"unknown role {role}"}
         S = _settings.get()
         if role == "reviewer" and same_as_planner:
             S.set_role(role, use_planner=True)
+            return {"ok": True, "agents": self.agents()}
+        cur = S.role(role)
+        pid = provider or cur.get("provider", "")
+        fields = {"use_planner": False, "provider": pid}
+        if model:
+            fields["model"] = model
         else:
-            fields = {"use_planner": False}
-            if provider:
-                fields["provider"] = provider
-            if model:
-                fields["model"] = model
-            S.set_role(role, **fields)
+            # Picking a provider on its own must still leave the role on a real model: a role with
+            # a provider but no model resolves back to the Planner (llm.resolve_role), which is why
+            # the Reviewer used to snap back to "Same as Planner" the moment you chose a provider.
+            keep = cur.get("model", "") if pid == cur.get("provider", "") else ""
+            fields["model"] = keep or self._default_model(pid)
+        if not fields["model"]:
+            return {"ok": False, "agents": self.agents(),
+                    "error": f"No models available from {llm.configs().get(pid).name if pid in llm.configs() else pid}. "
+                             f"Check the provider in Settings, then pick a model."}
+        S.set_role(role, **fields)
         return {"ok": True, "agents": self.agents()}
 
     def use_recommended_coder(self) -> dict:
