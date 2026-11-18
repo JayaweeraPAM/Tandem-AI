@@ -119,8 +119,8 @@ once = UI("Allow once")
 assert run(once, tool="run_command", command="python scrape.py").startswith("SUCCESS") and calls == ["python scrape.py"]
 always = UI("Always allow")
 run(always, tool="run_command", command="python tools/gen.py --all")
-saved = json.loads((ws / ".tandem" / "permissions.json").read_text(encoding="utf-8"))
-assert saved["allow"] == ["python tools/gen.py *"], saved
+saved = json.loads((ws / ".tandem" / "settings.local.json").read_text(encoding="utf-8"))
+assert saved["permissions"]["allow"] == ["Bash(python tools/gen.py *)"], saved
 nobody = UI("Deny")
 run(nobody, tool="run_command", command="python tools/gen.py --other")       # now allowed by the saved rule
 assert not nobody.asked and calls[-1] == "python tools/gen.py --other"

@@ -87,6 +87,8 @@ def default_settings() -> dict:
         "safety": dict(DEFAULT_SAFETY),
         # agent shell commands (agent_tools.decide): ask | allow_all | deny_unlisted; allow/deny = extra rules
         "permissions": {"mode": "ask", "allow": [], "deny": []},
+        "hooks": {},                  # hooks.py: {event: [{matcher, if, hooks: [{type: command, command, timeout}]}]}
+        "trusted_folders": [],        # folders whose own .tandem hooks may run
     }
 
 
@@ -137,9 +139,11 @@ class Settings:
                 d["roles"][role].update(r)
         if isinstance(incoming.get("ollama"), dict):
             d["ollama"].update(incoming["ollama"])
-        for key in ("ui", "safety", "design", "orchestration", "images", "permissions"):
+        for key in ("ui", "safety", "design", "orchestration", "images", "permissions", "hooks"):
             if isinstance(incoming.get(key), dict):
                 d[key].update(incoming[key])
+        if isinstance(incoming.get("trusted_folders"), list):
+            d["trusted_folders"] = [str(x) for x in incoming["trusted_folders"]]
         for name, t in (incoming.get("tiers") or {}).items():
             if isinstance(t, dict) and name in d["tiers"]:
                 rb = t.pop("reactbits", None)

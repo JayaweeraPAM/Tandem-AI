@@ -790,6 +790,20 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     """
     ui_delegate.eff = {"phase_s": {}}                 # a new run: fresh efficiency counters
     plan_t0 = time.time()
+    # hooks: SessionStart / UserPromptSubmit may add context, and UserPromptSubmit may refuse the goal
+    import hooks
+    ws_h = ui_delegate.current_workspace_path
+    base = {"goal": goal, "goal_type": goal_type, "session_id": getattr(ui_delegate, "session_id", "")}
+    ask = getattr(ui_delegate, "ask_user", None)
+    extra = []
+    for ev in ("SessionStart", "UserPromptSubmit"):
+        out = hooks.fire(ev, ws_h, base, ask=ask, log=lambda m: ui_delegate.log_terminal(m, tag="info"))
+        if out.blocked:
+            raise PlannerFailed({}, f"A {ev} hook refused this goal: {out.reason[:500]}")
+        if out.context_text():
+            extra.append(out.context_text())
+    if extra:
+        context_hints = (context_hints + "\n\n" if context_hints else "") + "From your hooks:\n" + "\n".join(extra)
     # Resolve the design system once, here, and hand it to both models.
     design = ""
     if _is_visual(goal_type, goal):
@@ -2163,6 +2177,19 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
             enforce_limits(ui, st, only=("max_steps",))     # only when a step is about to start
             st.steps_started += 1
             res = _run_step(ui, goal, goal_type, plan, step, context_hints, st, coding_model)
+            if res["status"] == "done":                 # a StepDone hook can veto a finished step (your own checks)
+                import hooks
+                hk = hooks.fire("StepDone", ui.current_workspace_path,
+                                {"goal": goal, "step_id": step.id, "step_title": step.title,
+                                 "files": list(step.files or [])}, ask=getattr(ui, "ask_user", None),
+                                log=lambda m: ui.log_terminal(m, tag="info"))
+                if hk.blocked:
+                    step.status = FAILED
+                    res = dict(res, status="failed", attempts=res.get("attempts") or 1,
+                               verify_tail=f"A StepDone hook rejected this step: {hk.reason[:800]}")
+                    ui.update_checklist(plan)
+                elif hk.context_text():
+                    ui.log_terminal("StepDone hook: " + hk.context_text()[:500], tag="info")
             last = {"step": f"{step.id} {step.title}", "status": res["status"]
                     + (f" after {res['attempts']} attempts" if res["status"] == "failed" else ""),
                     "changes": res["changes"], "verify_tail": res["verify_tail"]}
@@ -2221,6 +2248,13 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
         except Exception as e:
             ui.log_terminal(f"Could not save session: {e}", tag="error")
         _eff_report(ui, run_t0)
+        try:                                            # Stop hooks: notify only (a finished run cannot be blocked)
+            import hooks
+            hooks.fire("Stop", ui.current_workspace_path,
+                       {"goal": goal, "stopped": bool(stopped), "reason": str(stopped or "")},
+                       ask=getattr(ui, "ask_user", None), log=lambda m: ui.log_terminal(m, tag="info"))
+        except Exception:
+            pass
         ui.set_running(False)
 
 

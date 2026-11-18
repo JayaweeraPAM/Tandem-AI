@@ -54,23 +54,46 @@
     const pop = document.createElement("div");
     pop.className = "popover mat-thick";
     pop.setAttribute("role", "menu");
+    const searchable = opts.search ?? items.filter((i) => !i.sep).length > 10;   // long lists: a search box
+    let input = null;
+    if (searchable) {
+      pop.classList.add("has-search");
+      pop.insertAdjacentHTML("beforeend", `<div class="menu-search">${UI.icon("search", "sm")}<input type="text"
+        placeholder="${UI.esc(opts.searchPlaceholder || "Search")}" aria-label="Search" spellcheck="false" autocomplete="off">
+        <span class="menu-count t-caption text-3"></span></div>`);
+      input = pop.querySelector("input");
+    }
+    const list = document.createElement("div");
+    list.className = "menu-list";
+    pop.appendChild(list);
     items.forEach((it) => {
-      if (it.sep) { pop.insertAdjacentHTML("beforeend", '<div class="menu-sep"></div>'); return; }
+      if (it.sep) { list.insertAdjacentHTML("beforeend", '<div class="menu-sep"></div>'); return; }
       const b = document.createElement("button");
       b.className = "menu-item";
       b.setAttribute("role", opts.checkable ? "menuitemradio" : "menuitem");
       if (opts.checkable) b.setAttribute("aria-checked", String(!!it.checked));
       b.innerHTML = (opts.checkable ? UI.icon("check", "check") : (it.icon ? UI.icon(it.icon) : "")) +
-        `<span>${UI.esc(it.label)}</span>` + (it.hint ? `<span class="hint">${UI.esc(it.hint)}</span>` : "");
+        `<span class="menu-label">${UI.esc(it.label)}</span>` + (it.hint ? `<span class="hint">${UI.esc(it.hint)}</span>` : "");
+      // searchable words: "anthropic/claude-opus-4.5" -> anthropic claude opus 4.5 (and the whole name)
+      const text = `${it.label} ${it.hint || ""} ${it.value ?? ""}`.toLowerCase();
+      b.dataset.q = " " + [text, ...text.split(/[^a-z0-9.]+/)].join(" ");
+      b.tabIndex = -1;
       if (it.danger) b.style.color = "color-mix(in srgb, var(--red) 80%, white)";
       b.addEventListener("click", () => { UI.closePopover(); (it.onSelect || opts.onSelect || (() => {}))(it.value, it); });
-      pop.appendChild(b);
+      list.appendChild(b);
     });
+    const empty = document.createElement("div");
+    empty.className = "menu-empty t-callout text-3"; empty.textContent = "No matches"; empty.hidden = true;
+    list.appendChild(empty);
     document.body.appendChild(pop);
     pop.classList.add("open");
     const r = at instanceof Element ? at.getBoundingClientRect() : { left: at.x, bottom: at.y, top: at.y, width: 0 };
-    pop.style.minWidth = Math.max(pop.offsetWidth, at instanceof Element ? r.width : 0) + "px";
+    pop.style.minWidth = Math.max(pop.offsetWidth, at instanceof Element ? r.width : 0, searchable ? 300 : 0) + "px";
     const place = () => {   // also re-run after callers fill custom content into the popover
+      // the list scrolls inside whichever side has more room, never past the window edge
+      const below = innerHeight - r.bottom - 12, above = r.top - 12;
+      const room = Math.max(160, Math.min(460, Math.max(below, above)));
+      list.style.maxHeight = (room - (input ? 44 : 0) - 10) + "px";
       const pw = pop.offsetWidth;
       let x = r.left, y = r.bottom + 4;
       if (x + pw > innerWidth - 8) x = innerWidth - pw - 8;
@@ -79,14 +102,37 @@
     };
     place();
     requestAnimationFrame(place);
-    const btns = [...pop.querySelectorAll(".menu-item")];
+    const all = [...list.querySelectorAll(".menu-item")];
+    let btns = all.slice();
     let k = Math.max(0, btns.findIndex((b) => b.getAttribute("aria-checked") === "true"));
-    const focus = () => { btns.forEach((b, i) => b.classList.toggle("active", i === k)); btns[k]?.focus(); };
+    const focus = (takeFocus = !input) => {
+      btns.forEach((b, i) => b.classList.toggle("active", i === k));
+      const cur = btns[k];
+      if (cur) { cur.scrollIntoView({ block: "nearest" }); if (takeFocus) cur.focus({ preventScroll: true }); }
+    };
+    const filter = () => {
+      const words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      // every typed word must START a word of the name ("op" finds opus, not anthrOPic); a word with / or - can
+      // match anywhere in the full name
+      all.forEach((b) => { b.hidden = !words.every((w) => /[\/:-]/.test(w) ? b.dataset.q.includes(w)
+        : b.dataset.q.includes(" " + w)); });
+      list.querySelectorAll(".menu-sep").forEach((s) => (s.hidden = words.length > 0));
+      btns = all.filter((b) => !b.hidden);
+      empty.hidden = btns.length > 0;
+      pop.querySelector(".menu-count").textContent = words.length ? `${btns.length} of ${all.length}` : `${all.length}`;
+      k = 0; focus(false);
+    };
+    if (input) {
+      input.addEventListener("input", filter);
+      pop.querySelector(".menu-count").textContent = `${all.length}`;
+    }
     pop.addEventListener("keydown", (e) => {
-      if (e.key === "ArrowDown") { k = (k + 1) % btns.length; focus(); e.preventDefault(); }
-      if (e.key === "ArrowUp") { k = (k - 1 + btns.length) % btns.length; focus(); e.preventDefault(); }
+      if (e.key === "ArrowDown") { k = (k + 1) % Math.max(1, btns.length); focus(); e.preventDefault(); }
+      if (e.key === "ArrowUp") { k = (k - 1 + btns.length) % Math.max(1, btns.length); focus(); e.preventDefault(); }
+      if (e.key === "Enter" && e.target === input && btns[k]) { btns[k].click(); e.preventDefault(); }
+      if (e.key === "Escape" && input && input.value) { input.value = ""; filter(); e.stopPropagation(); e.preventDefault(); }
     });
-    requestAnimationFrame(focus);
+    requestAnimationFrame(() => { focus(); if (input) input.focus(); });
     openPop = pop;
     return pop;
   };

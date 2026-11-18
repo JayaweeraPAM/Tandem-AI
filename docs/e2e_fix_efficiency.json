@@ -1,0 +1,108 @@
+{
+ "engine": "solo",
+ "goal": "kiln",
+ "tier": "simple",
+ "models": {
+  "planner": {
+   "provider": "nvidia",
+   "model": "nvidia/nemotron-3-ultra-550b-a55b"
+  },
+  "coder": {
+   "provider": "ollama",
+   "model": "gpt-oss:20b"
+  },
+  "reviewer": {
+   "provider": "openrouter",
+   "model": "baidu/ernie-5.5-flash-preview:free"
+  }
+ },
+ "date": "2026-11-17 12:15",
+ "runs": [
+  {
+   "outcome": "done",
+   "wall_s": 894.3,
+   "cloud_calls": {
+    "planner": 3,
+    "reviewer": 3
+   },
+   "cloud_calls_total": 6,
+   "cloud_tokens": {
+    "planner": 13306,
+    "reviewer": 5191
+   },
+   "cloud_tokens_total": 18497,
+   "coder_calls": 12,
+   "coder_tokens": 28681,
+   "files_written": 2,
+   "writes_total": 12,
+   "files_rewritten": 8,
+   "verifier_runs": 0,
+   "images": "no image needs",
+   "attribution": false,
+   "efficiency": {
+    "phase_s": {
+     "plan": 48.0,
+     "build": 846.3
+    },
+    "calls.planner": 3,
+    "tokens_in.planner": 5115,
+    "tokens_out.planner": 8191,
+    "calls.coder": 12,
+    "tokens_in.coder": 18957,
+    "tokens_out.coder": 9724,
+    "writes_per_file": {
+     "index.html": 1,
+     "style.css": 7
+    },
+    "deterministic_fixes": 5,
+    "coder_fix_calls": 4,
+    "full_rewrites": 3,
+    "strategy_switches": 6,
+    "reviewer_calls": 3,
+    "tokens_in.reviewer": 2791,
+    "tokens_out.reviewer": 2400
+   },
+   "design_fail_rows": [
+    "375 design: hero is not a flat colour block: section#home.hero.py-16 has no image and centred text -> full-bleed photo with overlay or ",
+    "768 design: hero is not a flat colour block: section#home.hero.py-16 has no image and centred text -> full-bleed photo with overlay or ",
+    "1024 design: paragraph measure 30-80ch: p ~97ch -> p { max-width: 68ch }",
+    "1024 design: hero is not a flat colour block: section#home.hero.py-16 has no image and centred text -> full-bleed photo with overlay or ",
+    "1440 design: paragraph measure 30-80ch: p ~119ch -> p { max-width: 68ch }",
+    "1440 design: hero is not a flat colour block: section#home.hero.py-16 has no image and centred text -> full-bleed photo with overlay or "
+   ],
+   "verifier_defects": 0,
+   "final_pass": false,
+   "final_failures": [
+    "375px aria-expanded flips to true: aria-expanded is 'false' after the click (was 'false'): set it in the click handler",
+    "375px Escape closes the menu: Escape did not close the menu / reset aria-expanded",
+    "375px clicking a menu link closes it: the menu stays open after a link click",
+    "375px no console errors / failed requests: HTTP 404 http://127.0.0.1:51399/script.js",
+    "375px design: hero is not a flat colour block: section#home.hero.py-16 has no image and centred text -> full-bleed photo with overlay or a split la",
+    "375px text contrast >= 4.5:1 (computed): .section-title 1.6:1, p 1.6:1",
+    "768px no console errors / failed requests: HTTP 404 http://127.0.0.1:51399/script.js",
+    "768px design: hero is not a flat colour block: section#home.hero.py-16 has no image and centred text -> full-bleed photo with overlay or a split la",
+    "1024px hamburger hidden on desktop: the hamburger is visible at this width: hide it by default, show it only in a max-width media query",
+    "1024px no console errors / failed requests: HTTP 404 http://127.0.0.1:51399/script.js",
+    "1024px design: paragraph measure 30-80ch: p ~97ch -> p { max-width: 68ch }",
+    "1024px design: hero is not a flat colour block: section#home.hero.py-16 has no image and centred text -> full-bleed photo with overlay or a split la"
+   ],
+   "files": [
+    "index.html",
+    "style.css"
+   ],
+   "workspace": "C:\\Users\\methv\\AppData\\Local\\Temp\\tandem_bench_b8pbjpff\\run1\\ws"
+  }
+ ],
+ "mean": {
+  "wall_s": 894.3,
+  "cloud_calls_total": 6,
+  "cloud_tokens_total": 18497,
+  "coder_calls": 12,
+  "coder_tokens": 28681,
+  "files_written": 2,
+  "writes_total": 12,
+  "files_rewritten": 8,
+  "verifier_defects": 0,
+  "final_pass": "0/1"
+ }
+}

@@ -163,15 +163,25 @@ class WebDelegate:
         return llm.resolve_role("coder").get("model", "")
 
     # ── blocking questions ──────────────────────────────────────────────────────
-    def ask_user(self, title: str, message: str, buttons) -> str:
+    def ask_user(self, title: str, message: str, buttons, timeout: Optional[float] = None) -> str:
+        """Blocks the engine until the page answers. Stop, or `timeout` seconds without an answer, answers with the
+        safe (last) option, so an unattended run never hangs on a question."""
         buttons = list(buttons)
         qid = str(next(self._qid))
         box = {"event": threading.Event(), "choice": None}
         self._questions[qid] = box
-        self.ev.push("ask", id=qid, title=title, message=redact.redact(message), buttons=buttons)
+        self.ev.push("ask", id=qid, title=title, message=redact.redact(message), buttons=buttons,
+                     timeout=int(timeout) if timeout else 0)
+        deadline = time.time() + timeout if timeout else None
         while not box["event"].wait(0.25):
             if self._stop_requested and buttons:
-                box["choice"] = buttons[-1]              # Stop answers with the safe (last) option
+                box["choice"] = buttons[-1]
+                break
+            if deadline and time.time() >= deadline:
+                box["choice"] = buttons[-1]
+                self.ev.push("ask_expired", id=qid, choice=buttons[-1])
+                self.log_terminal(f"No answer to '{title}' in {int(timeout // 60)} min: answered "
+                                  f"'{buttons[-1]}'", tag="info")
                 break
         self._questions.pop(qid, None)
         return box["choice"] or buttons[-1]
@@ -470,6 +480,70 @@ class Api:
             S.data.setdefault("permissions", {})["mode"] = mode
             S.save()
         return {"ok": True, "agent": self._agent_info()}
+
+    def permissions_get(self) -> dict:
+        """Settings > Permissions: every rule with its scope, the mode, and the built-in lists (read-only)."""
+        import permissions
+        ws = self.ui.current_workspace_path
+        rules = permissions.all_rules(ws)
+        return {"mode": permissions.mode(), "workspace": os.path.basename(ws),
+                "rules": [{"kind": k, "rule": r, "scope": s} for k in permissions.KINDS for r, s in rules[k]],
+                "safe": [f"Bash({c})" for c in permissions.SAFE_COMMANDS],
+                "deny": [f"Bash({c})" for c in permissions.DENY_COMMANDS]}
+
+    def hooks_get(self) -> dict:
+        import hooks
+        ws = self.ui.current_workspace_path
+        rows = hooks.configured(ws)
+        return {"hooks": rows, "trusted": hooks.is_trusted(ws), "events": list(hooks.EVENTS),
+                "project_hooks": any(r["scope"] in ("project", "local") for r in rows)}
+
+    def hooks_file(self) -> dict:
+        """The project's shared .tandem/settings.json, created with an example hook (disabled until edited)."""
+        p = Path(self.ui.current_workspace_path) / ".tandem" / "settings.json"
+        data = {}
+        if p.is_file():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except ValueError:
+                return {"ok": True, "path": ".tandem/settings.json"}       # open it as is so the user can fix it
+        if "hooks" not in data:
+            data["hooks"] = {"_example_PreToolUse": [{"matcher": "run_command", "if": "Bash(rm *)", "hooks": [
+                {"type": "command", "command": "python -c \"import sys; print('no rm here', file=sys.stderr); "
+                 "sys.exit(2)\"", "timeout": 10}]}]}
+            data["_hooks_help"] = ("Rename _example_PreToolUse to PreToolUse to enable it. Events: SessionStart, "
+                                   "UserPromptSubmit, PreToolUse, PostToolUse, StepDone, Stop. Exit 2 = block "
+                                   "(stderr is the reason), exit 0 = continue, stdout JSON {\"context\": \"...\"} "
+                                   "adds context.")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        return {"ok": True, "path": ".tandem/settings.json"}
+
+    def set_trust(self, trusted: bool) -> dict:
+        import hooks
+        import settings as S_
+        ws = self.ui.current_workspace_path
+        if trusted:
+            hooks.set_trusted(ws, True)
+        else:
+            hooks._session_trust[hooks._norm(ws)] = False
+            S = S_.get()
+            with S._lock:
+                lst = S.data.get("trusted_folders") or []
+                if hooks._norm(ws) in lst:
+                    lst.remove(hooks._norm(ws))
+                S.save()
+        return self.hooks_get()
+
+    def permission_add(self, scope: str, kind: str, rule: str) -> dict:
+        import permissions
+        why = permissions.save_rule(self.ui.current_workspace_path, scope, kind, rule)
+        return {"ok": not why, "error": why, **self.permissions_get()}
+
+    def permission_remove(self, scope: str, kind: str, rule: str) -> dict:
+        import permissions
+        ok = permissions.remove_rule(self.ui.current_workspace_path, scope, kind, rule)
+        return {"ok": ok, **self.permissions_get()}
 
     def instructions_file(self) -> dict:
         """The project's TANDEM.md (created with a starter if missing); the page opens it in the Editor."""

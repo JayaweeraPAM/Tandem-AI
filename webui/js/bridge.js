@@ -27,7 +27,10 @@
     async probe_agents() { return { ok: true }; },
     async agents() { return (await this.init()).agents; },
     async providers() { return [{ id: "ollama", name: "Ollama" }, { id: "groq", name: "Groq" }, { id: "nim", name: "NVIDIA NIM" }, { id: "opencode", name: "OpenCode Zen" }]; },
-    async models() { return ["qwen2.5-coder:7b-instruct-q4_K_M", "gpt-oss:20b", "llama3.1:8b"]; },
+    async models(pid) { const base = ["qwen2.5-coder:7b-instruct-q4_K_M", "gpt-oss:20b", "llama3.1:8b"];
+      if (pid === "ollama") return base;
+      const fam = ["aion-labs/aion-", "amazon/nova-", "anthropic/claude-sonnet-", "anthropic/claude-opus-", "google/gemini-", "meta-llama/llama-", "mistralai/mistral-", "openai/gpt-oss-", "qwen/qwen3-", "deepseek/deepseek-"];
+      return fam.flatMap((f) => [1, 2, 3, 4, 5, 6].map((n) => f + n + (n % 2 ? "" : "-instruct"))); },
     async set_role() { return { ok: true, agents: await this.agents() }; },
     async use_recommended_coder() { const a = await this.agents(); a[1].model = "qwen2.5-coder:7b-instruct-q4_K_M"; delete a[1].warning; return { ok: true, agents: a }; },
     async perf() { return { cpu: 14, gpu: 62, vram: 71, ram: 44, vram_text: "5.7 / 8 GB", gpu_temp: 61, cpu_temp: null, power: 112.4 }; },
@@ -68,7 +71,15 @@
           prov("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", { has_key: true }), prov("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1"),
           prov("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", { enabled: false }), prov("anthropic", "Anthropic", "https://api.anthropic.com", { enabled: false })] };
     },
-    async set_provider() { return { ok: true }; }, async set_design() { return { ok: true }; }, async set_command_mode() { return { ok: true }; }, async instructions_file() { return { ok: true, path: "TANDEM.md" }; }, async set_key() { return { ok: true }; },
+    async set_provider() { return { ok: true }; }, async set_design() { return { ok: true }; }, async set_command_mode() { return { ok: true }; }, async instructions_file() { return { ok: true, path: "TANDEM.md" }; },
+    async permissions_get() { return { mode: "ask", workspace: "build", rules: [
+      { kind: "allow", rule: "Bash(npm run *)", scope: "local" }, { kind: "ask", rule: "Edit(package.json)", scope: "project" },
+      { kind: "deny", rule: "Read(./.env)", scope: "user" }], safe: ["Bash(npm run build)", "Bash(git diff *)"], deny: ["Bash(git push *)"] }; },
+    async hooks_get() { return { trusted: false, project_hooks: true, events: [], hooks: [
+      { scope: "user", event: "PreToolUse", matcher: "run_command", if: "Bash(rm *)", command: "python ~/hooks/no_rm.py", timeout: 10, onFailure: "block" },
+      { scope: "project", event: "StepDone", matcher: "*", if: "", command: "npm run lint", timeout: 120, onFailure: "continue" }] }; },
+    async hooks_file() { return { ok: true, path: ".tandem/settings.json" }; }, async set_trust() { return this.hooks_get(); },
+    async permission_add() { return { ok: true, ...(await this.permissions_get()) }; }, async permission_remove() { return { ok: true }; }, async set_key() { return { ok: true }; },
     async test_provider() { return { ok: true, status: 200, message: "ok" }; },
     async set_wallpaper(f) { return f; }, async pick_wallpaper() { return { ok: false }; }, async set_ui() { return { ok: true }; },
     async open_folder() { return { ok: true }; }, async new_workspace() { return { ok: true }; }, async choose_workspace() { return { ok: false }; },

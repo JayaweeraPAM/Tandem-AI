@@ -133,11 +133,17 @@
     const el = add(`<div class="card tl-ask"><div class="tl-head">${UI.icon("message-circle-question", "sm")}<span class="t-body-strong" style="font:var(--t-body-strong)">${UI.esc(e.title)}</span></div>
       <div class="t-callout text-2" style="white-space:pre-wrap">${UI.esc(e.message)}</div>
       <div class="tl-actions">${(e.buttons || []).map((b, i) => `<button class="btn ${i === 0 ? "primary" : ""}" data-b="${UI.esc(b)}">${UI.esc(b)}</button>`).join("")}</div></div>`);
+    el.dataset.qid = e.id;
     el.querySelectorAll("[data-b]").forEach((b) => b.addEventListener("click", () => {
       el.querySelector(".tl-actions").innerHTML = `<span class="t-callout text-3">${UI.esc(b.dataset.b)}</span>`;
       Bridge.call("answer", e.id, b.dataset.b);
     }));
+    if (App.state.view && App.state.view !== "agent") UI.toast(`The agent is waiting for you: ${e.title}`);
   }
+  App.on("ask_expired", (e) => {
+    const el = document.querySelector(`.tl-item[data-qid="${CSS.escape(String(e.id))}"] .tl-actions`);
+    if (el) el.innerHTML = `<span class="t-callout text-3">No answer in time: ${UI.esc(e.choice)}</span>`;
+  });
 
   /* ── wiring ─────────────────────────────────────────────────────────────── */
   App.on("init", (e) => {

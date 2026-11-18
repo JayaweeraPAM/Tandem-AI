@@ -185,79 +185,31 @@ def project_instructions(ws: Optional[str]) -> str:
             "says otherwise):\n" + body + "\n\n")
 
 
-# ── command permissions ──────────────────────────────────────────────────────────────────────────────────────────
-# Run without asking: building, testing, installing declared dependencies, and read-only inspection.
-SAFE_RULES = ["npm install *", "npm install", "npm ci", "npm i", "npm run build", "npm run build *", "npm test",
-              "npm run test *", "npm run lint", "npx vite build *", "npx vite build", "node --check *", "node -v",
-              "python -m pytest *", "python -m pytest", "pytest *", "pytest", "python -m py_compile *",
-              "git status", "git diff *", "git diff", "git log *", "ls *", "ls", "dir", "dir *", "cat *", "type *",
-              "pwd", "echo *"]
-# a safe prefix must not carry a second command: 'git diff && rm -rf x' is not 'git diff'
-COMPOUND = re.compile(r"&&|\|\||[;|<>`]|\$\(|\n")
-# Never run, even when the user is away: destructive or system-level.
-DENY_RULES = ["rm -rf /*", "rm -rf ~*", "format *", "del /s *", "rd /s *", "rmdir /s *", "shutdown *", "reg *",
-              "diskpart*", "mkfs*", "dd if=*", "* | sh", "* | bash", "curl * | *", "iwr * | iex*", "powershell -enc*",
-              "git push *", "git push", "npm publish*", "Remove-Item -Recurse * C:\\*"]
+# ── command permissions: kept as thin wrappers over permissions.py (one rule engine for every tool) ──────────
+import permissions as _perm  # noqa: E402
+
+SAFE_RULES = _perm.SAFE_COMMANDS
+DENY_RULES = _perm.DENY_COMMANDS
+COMPOUND = _perm.COMPOUND
 
 
 def rule_matches(rule: str, cmd: str) -> bool:
-    """'npm run test *' = that prefix plus anything; otherwise an exact match (case-insensitive, spaces collapsed).
-    '*' elsewhere is a wildcard."""
-    norm = lambda s: re.sub(r"\s+", " ", s.strip()).lower()  # noqa: E731
-    r, c = norm(rule), norm(cmd)
-    if r.endswith(" *") and "*" not in r[:-2]:
-        return c == r[:-2] or c.startswith(r[:-2] + " ")
-    return fnmatch.fnmatchcase(c, r) if "*" in r else c == r
-
-
-def _project_rules_path(ws: str) -> Path:
-    return Path(ws) / ".tandem" / "permissions.json"
+    return _perm.command_matches(rule, cmd)
 
 
 def load_rules(ws: str) -> dict:
-    import settings
-    user = (settings.get().data.get("permissions") or {}) if hasattr(settings.get(), "data") else {}
-    proj = {}
-    try:
-        proj = json.loads(_project_rules_path(ws).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        pass
-    return {"allow": list(user.get("allow") or []) + list(proj.get("allow") or []),
-            "deny": list(user.get("deny") or []) + list(proj.get("deny") or []),
-            "mode": (user.get("mode") or "ask")}
+    r = _perm.all_rules(ws)
+    return {"allow": [x for x, _ in r["allow"]], "deny": [x for x, _ in r["deny"]], "ask": [x for x, _ in r["ask"]],
+            "mode": _perm.mode()}
 
 
 def save_project_allow(ws: str, rule: str) -> None:
-    p = _project_rules_path(ws)
-    try:
-        cur = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-    except (OSError, ValueError):
-        cur = {}
-    allow = list(dict.fromkeys(list(cur.get("allow") or []) + [rule]))
-    cur["allow"] = allow
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(cur, indent=2), encoding="utf-8")
+    _perm.save_rule(ws, "local", "allow", rule if _perm.parse(rule) and "(" in rule else f"Bash({rule})")
 
 
 def decide(ws: str, cmd: str) -> Tuple[str, str]:
-    """('allow' | 'deny' | 'ask', why). deny > allow > ask; mode 'allow_all' turns ask into allow, 'deny_unlisted'
-    turns it into deny (for unattended runs)."""
-    rules = load_rules(ws)
-    for r in DENY_RULES + rules["deny"]:
-        if rule_matches(r, cmd):
-            return "deny", f"matches the deny rule '{r}'"
-    compound = bool(COMPOUND.search(cmd))
-    for r in ([] if compound else SAFE_RULES + rules["allow"]):
-        if rule_matches(r, cmd):
-            return "allow", f"matches '{r}'"
-    if rules["mode"] == "allow_all" and not compound:
-        return "allow", "commands are set to run without asking"
-    if rules["mode"] == "deny_unlisted":
-        return "deny", "only listed commands may run (Settings)"
-    return "ask", "not on the allow list"
+    return _perm.decide(ws, "run_command", {"command": cmd})
 
 
 def suggest_rule(cmd: str) -> str:
-    """'Always allow' saves the command's first two words as a prefix rule ('npm run dev' -> 'npm run *')."""
-    words = cmd.strip().split()
-    return " ".join(words[:2]) + " *" if len(words) > 2 else cmd.strip()
+    return _perm.suggest_rule("run_command", {"command": cmd}, "")

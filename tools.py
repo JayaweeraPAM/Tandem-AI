@@ -94,6 +94,26 @@ def _verify_state(ui_delegate) -> dict:
 
 
 def execute_tool(tool_json: str, ui_delegate) -> str:
+    """Run one tool call, then the PostToolUse hooks (their feedback is appended for the model)."""
+    result = _execute_tool(tool_json, ui_delegate)
+    try:
+        data = parse_tool_call(tool_json) or {}
+        tool = data.get("tool")
+        if tool in GATED and not str(result).startswith(("Refused to run", "JSON parse error")):
+            import hooks
+            out = hooks.fire("PostToolUse", ui_delegate.current_workspace_path,
+                             {"tool": tool, "tool_input": {k: v for k, v in data.items() if k != "content"},
+                              "tool_result": str(result)[:4000]},
+                             ask=getattr(ui_delegate, "ask_user", None),
+                             log=lambda m: ui_delegate.log_terminal(m, tag="info"))
+            if out.context_text():
+                result = f"{result}\n\n[hook feedback] {out.context_text()[:2000]}"
+    except Exception as e:                          # hooks never break a tool call
+        ui_delegate.log_terminal(f"PostToolUse hooks skipped: {e}", tag="info")
+    return result
+
+
+def _execute_tool(tool_json: str, ui_delegate) -> str:
     try:
         data = parse_tool_call(tool_json)
         if not data:
@@ -147,6 +167,22 @@ def execute_tool(tool_json: str, ui_delegate) -> str:
             data["path"] = os.path.join(workspace, data["path"])
 
         ui_delegate.log_tool_call(tool, data.get("path", data.get("command", "")))
+
+        if tool in GATED:                          # one permission engine for every tool (permissions.py)
+            refusal = _gate(tool, data, ui_delegate, workspace)
+            if refusal:
+                ui_delegate.log_terminal(refusal, tag="error")
+                return refusal
+            import hooks                           # then your own PreToolUse hooks, which can block the call
+            pre = hooks.fire("PreToolUse", workspace,
+                             {"tool": tool, "tool_input": {k: v for k, v in data.items() if k != "content"},
+                              "content_chars": len(str(data.get("content") or ""))},
+                             ask=getattr(ui_delegate, "ask_user", None),
+                             log=lambda m: ui_delegate.log_terminal(m, tag="info"))
+            if pre.blocked:
+                msg = f"Refused to run {tool}: a PreToolUse hook blocked it: {pre.reason[:600]}"
+                ui_delegate.log_terminal(msg, tag="error")
+                return msg
 
         if tool == "write_file":
             return _write_file(data, ui_delegate, workspace)
@@ -333,38 +369,52 @@ def _edit_file(data, ui_delegate, workspace) -> str:
     return (f"Edited -> {msg}" if res.startswith("Written ->") else res)
 
 
-def _permission(cmd: str, ui_delegate, workspace) -> str:
-    """'' when the command may run, else the refusal for the model. deny > allow > ask the user."""
-    import agent_tools
-    verdict, why = agent_tools.decide(workspace, cmd)
+GATED = ("run_command", "read_file", "write_file", "edit_file", "glob", "grep", "browser_action")
+ASK_TITLES = {"run_command": "Allow this command?", "read_file": "Allow reading this file?",
+              "write_file": "Allow writing this file?", "edit_file": "Allow editing this file?",
+              "browser_action": "Allow this browser action?", "glob": "Allow this search?", "grep": "Allow this search?"}
+
+
+def _gate(tool: str, data: dict, ui_delegate, workspace) -> str:
+    """'' when the call may run, else the refusal for the model. permissions.decide: deny > ask > allow > default.
+    An approval nobody answers becomes a deny after permissions.ASK_TIMEOUT_S (unattended runs never hang)."""
+    import permissions
+    verdict, why = permissions.decide(workspace, tool, data)
+    what = permissions._subject(tool, data, workspace) or tool
     if verdict == "allow":
         return ""
     if verdict == "deny":
-        return f"Refused to run '{cmd}': {why}. Use a different, safe command."
+        return f"Refused to run {tool} on '{what}': {why}. Use a different, safe approach."
     ask = getattr(ui_delegate, "ask_user", None)
     if not callable(ask):
-        return f"Refused to run '{cmd}': it needs the user's approval and nobody can approve it here."
-    rule = agent_tools.suggest_rule(cmd)
-    choice = ask("Allow this command?",
-                 f"The agent wants to run, in {os.path.basename(str(workspace))}:\n\n{cmd}\n\n"
-                 f"Always allow saves the rule '{rule}' for this project.",
-                 ["Allow once", "Always allow", "Deny"])
+        return f"Refused to run {tool} on '{what}': it needs the user's approval and nobody can approve it here."
+    rule = permissions.suggest_rule(tool, data, workspace)
+    msg = (f"The agent wants to run {tool} in {os.path.basename(str(workspace))}:\n\n{what}\n\n({why})\n\n"
+           f"Always allow saves the rule {rule} for this project. No answer in "
+           f"{permissions.ASK_TIMEOUT_S // 60} minutes counts as Deny.")
+    buttons = ["Allow once", "Always allow", "Deny"]
+    try:
+        choice = ask(ASK_TITLES.get(tool, "Allow this action?"), msg, buttons, timeout=permissions.ASK_TIMEOUT_S)
+    except TypeError:                            # a delegate without timeout support (Tk window, stand-ins)
+        choice = ask(ASK_TITLES.get(tool, "Allow this action?"), msg, buttons)
     if choice == "Always allow":
-        agent_tools.save_project_allow(workspace, rule)
+        permissions.save_rule(workspace, "local", "allow", rule)
         return ""
     if choice == "Allow once":
         return ""
-    return f"Refused to run '{cmd}': the user denied it. Do not retry it; find another way or explain in step_done."
+    return (f"Refused to run {tool} on '{what}': the user denied it (or did not answer). Do not retry it; find "
+            "another way or explain in step_done.")
+
+
+def _permission(cmd: str, ui_delegate, workspace) -> str:
+    """Kept for callers of the first slice: the shell gate."""
+    return _gate("run_command", {"command": cmd}, ui_delegate, workspace)
 
 
 def _run_command(data, ui_delegate, workspace) -> str:
     cmd = data.get("command")
     if not cmd:
         return _missing(ui_delegate, "run_command", "command")
-    refusal = _permission(str(cmd), ui_delegate, workspace)
-    if refusal:
-        ui_delegate.log_terminal(refusal, tag="error")
-        return refusal
 
     if _matches(BLOCKING_PATTERNS, cmd):
         msg = (f"Refused to run '{cmd}': it starts a long-running server that never exits, "

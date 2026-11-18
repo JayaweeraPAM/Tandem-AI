@@ -18,7 +18,7 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (pal) close(pal); else if (sheet) close(sheet); } });
 
   /* ── Settings ───────────────────────────────────────────────────────── */
-  const TABS = [["providers", "server", "Providers"], ["design", "wand-sparkles", "Design"], ["appearance", "palette", "Appearance"], ["general", "sliders-horizontal", "General"], ["about", "info", "About"]];
+  const TABS = [["providers", "server", "Providers"], ["design", "wand-sparkles", "Design"], ["appearance", "palette", "Appearance"], ["permissions", "shield-check", "Permissions"], ["general", "sliders-horizontal", "General"], ["about", "info", "About"]];
   App.openSettings = async function (which) {
     if (which) tab = which;
     data = (await Bridge.call("settings_get")) || { providers: [], presets: [], wallpaper: {}, ui: {} };
@@ -34,7 +34,7 @@
   function render() {
     sheet.querySelectorAll(".sheet-tab").forEach((b) => b.classList.toggle("sel", b.dataset.t === tab));
     const body = $("#sheetBody");
-    ({ providers, design, appearance, general, about })[tab](body);
+    ({ providers, design, appearance, permissions, general, about })[tab](body);
   }
 
   function design(body) {
@@ -122,23 +122,85 @@
       <div class="row-item"><span class="label">New build folder<span class="sub">Start fresh in a new dated folder</span></span><button class="btn" data-a="new">New</button></div>
       <div class="row-item"><span class="label">Ollama keep-alive</span><span class="t-callout text-2">${UI.esc(data.keep_alive)}</span></div></div>
       <div class="sheet-label t-callout text-2">Agent</div><div class="group">
-      <div class="row-item"><span class="label">Command approval<span class="sub">Build, test and read-only commands always run; destructive ones never do. This decides everything else.</span></span>
-        <button class="select" id="cmdMode"></button></div>
+      <div class="row-item"><span class="label">Permissions<span class="sub">What the agent may run, read and edit without asking</span></span>
+        <button class="btn" data-a="permissions">Open</button></div>
       <div class="row-item"><span class="label">Project instructions<span class="sub">${(data.agent && data.agent.instructions.length)
         ? UI.esc(data.agent.instructions.join(" + ")) + " is read by every agent" : "TANDEM.md: standing rules every agent reads before it plans, codes or reviews"}</span></span>
         <button class="btn" data-a="instructions">${data.agent && data.agent.instructions.includes("TANDEM.md") ? "Edit" : "Create"}</button></div>
-      ${data.agent && data.agent.project_allow.length ? `<div class="row-item"><span class="label">Always allowed here<span class="sub">${UI.esc(data.agent.project_allow.join(" · "))}</span></span></div>` : ""}</div>
+      </div>
       <div class="sheet-label t-callout text-2">Keyboard</div><div class="group kbd-list">
       ${[["Ctrl K", "Command palette"], ["Ctrl B", "Toggle sidebar"], ["Ctrl 1–5", "Switch view"], ["Ctrl ,", "Settings"], ["Ctrl S", "Save file (Editor)"], ["Return", "Run goal"], ["Esc", "Close"]]
         .map(([k, d]) => `<div class="row-item"><span class="label">${d}</span><span>${k.split(" ").map((x) => `<kbd class="kbd">${x}</kbd>`).join(" ")}</span></div>`).join("")}</div>`;
-    body.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => workspaceAction(b.dataset.a)));
+    body.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => b.dataset.a === "permissions"
+      ? (tab = "permissions", render()) : workspaceAction(b.dataset.a)));
+  }
+
+  /* ── Permissions: one rule list across user / project / local scopes ─────────────────────────────────────── */
+  const SCOPE_LABEL = { user: "You, every project", project: "This project (shared)", local: "This project (you only)" };
+  const KIND_LABEL = { allow: "Allow", ask: "Ask", deny: "Deny" };
+  async function permissions(body) {
+    const p = (await Bridge.call("permissions_get")) || { mode: "ask", rules: [], safe: [], deny: [] };
     const modes = [{ value: "ask", label: "Ask me" }, { value: "allow_all", label: "Run without asking" },
                    { value: "deny_unlisted", label: "Only allowed commands" }];
-    UI.select($("#cmdMode"), modes, (data.agent && data.agent.command_mode) || "ask", async (v) => {
-      const r = await Bridge.call("set_command_mode", v);
-      if (r && r.agent) data.agent = r.agent;
-      UI.toast("Command approval: " + modes.find((m) => m.value === v).label);
+    const row = (r) => `<div class="row-item perm-row"><span class="badge ${r.kind === "deny" ? "err" : r.kind === "allow" ? "ok" : "warn"}">${KIND_LABEL[r.kind]}</span>
+        <span class="label mono">${UI.esc(r.rule)}<span class="sub">${SCOPE_LABEL[r.scope]}</span></span>
+        <button class="btn icon-btn" data-rm="${UI.esc(JSON.stringify(r))}" aria-label="Remove rule">${UI.icon("x", "sm")}</button></div>`;
+    body.innerHTML = `<h2>Permissions</h2>
+      <p class="text-2 t-callout">Deny beats Ask beats Allow, across every scope. Rules: <span class="mono">Bash(npm run test *)</span>,
+        <span class="mono">Edit(src/**)</span>, <span class="mono">Read(./.env)</span>, <span class="mono">Browser(*)</span>. Files and the browser are allowed unless a rule says otherwise.</p>
+      <div class="group"><div class="row-item"><span class="label">Other commands<span class="sub">Commands not covered by any rule</span></span>
+        <button class="select" id="cmdMode"></button></div></div>
+      <div class="sheet-label t-callout text-2">Your rules</div>
+      <div class="group">${p.rules.length ? p.rules.map(row).join("") : `<div class="row-item t-callout text-3">No rules yet. "Always allow" on an approval adds one here.</div>`}</div>
+      <div class="group perm-add"><div class="row-item">
+        <button class="select" id="pKind"></button><button class="select" id="pScope"></button>
+        <input class="field mono" id="pRule" placeholder="Bash(npm run test *)" aria-label="Rule">
+        <button class="btn primary" id="pAdd">Add</button></div>
+        <div class="t-callout err-text pad" id="pErr" hidden></div></div>
+      <details class="perm-builtin"><summary class="t-callout text-2">Built-in rules (${p.safe.length} always allowed, ${p.deny.length} always denied)</summary>
+        <p class="t-caption text-3 mono">${p.safe.map(UI.esc).join(" · ")}</p><p class="t-caption err-text mono">${p.deny.map(UI.esc).join(" · ")}</p></details>
+      <div class="sheet-label t-callout text-2">Hooks</div><div id="hooksBox"></div>`;
+    renderHooks($("#hooksBox"));
+    UI.select($("#cmdMode"), modes, p.mode, async (v) => {
+      await Bridge.call("set_command_mode", v);
+      UI.toast("Other commands: " + modes.find((m) => m.value === v).label);
     });
+    let kind = "allow", scope = "local";
+    UI.select($("#pKind"), ["allow", "ask", "deny"].map((k) => ({ value: k, label: KIND_LABEL[k] })), kind, (v) => (kind = v));
+    UI.select($("#pScope"), ["local", "project", "user"].map((s) => ({ value: s, label: SCOPE_LABEL[s] })), scope, (v) => (scope = v));
+    const add = async () => {
+      const rule = $("#pRule").value.trim();
+      const r = await Bridge.call("permission_add", scope, kind, rule);
+      if (r && r.ok) { UI.toast(`${KIND_LABEL[kind]}: ${rule}`, "ok"); permissions(body); }
+      else { const e = $("#pErr"); e.hidden = false; e.textContent = (r && r.error) || "Could not add the rule"; }
+    };
+    $("#pAdd").onclick = add;
+    $("#pRule").onkeydown = (e) => { if (e.key === "Enter") add(); };
+    body.querySelectorAll("[data-rm]").forEach((b) => (b.onclick = async () => {
+      const r = JSON.parse(b.dataset.rm);
+      await Bridge.call("permission_remove", r.scope, r.kind, r.rule);
+      permissions(body);
+    }));
+  }
+
+  /* hooks: your own scripts at points in a run (exit 2 blocks); project hooks need this folder to be trusted */
+  async function renderHooks(box) {
+    const h = (await Bridge.call("hooks_get")) || { hooks: [], trusted: false, project_hooks: false };
+    const row = (x) => `<div class="row-item perm-row"><span class="badge">${UI.esc(x.event)}</span>
+        <span class="label mono">${UI.esc(x.command)}<span class="sub">${UI.esc(SCOPE_LABEL[x.scope])}${x.matcher && x.matcher !== "*" ? " · on " + UI.esc(x.matcher) : ""}${x.if ? " · if " + UI.esc(x.if) : ""} · ${x.timeout}s${x.onFailure === "block" ? " · blocks on failure" : ""}</span></span></div>`;
+    box.innerHTML = `<p class="text-2 t-callout">Your own scripts run at SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, StepDone and Stop.
+        They get the details as JSON on stdin. Exit 2 blocks the action, with stderr as the reason. Any other failure only warns, and a timeout never hangs a run.</p>
+      <div class="group">${h.hooks.length ? h.hooks.map(row).join("") : `<div class="row-item t-callout text-3">No hooks configured.</div>`}
+        ${h.project_hooks ? `<div class="row-item"><span class="label">This folder's own hooks<span class="sub">${h.trusted
+          ? "Trusted: they run during agent runs" : "Not trusted: they do not run (you are asked on the next run)"}</span></span>
+          <button class="btn" id="hTrust">${h.trusted ? "Revoke" : "Trust"}</button></div>` : ""}</div>
+      <div class="tl-actions"><button class="btn" id="hFile">Open this project's hooks file</button></div>`;
+    $("#hFile").onclick = async () => {
+      const r = await Bridge.call("hooks_file");
+      if (r && r.ok) { if (sheet) close(sheet); App.openFile(r.path); }
+    };
+    const t = $("#hTrust");
+    if (t) t.onclick = async () => { await Bridge.call("set_trust", !h.trusted); renderHooks(box); };
   }
   App.openInstructions = async function () {
     const r = await Bridge.call("instructions_file");

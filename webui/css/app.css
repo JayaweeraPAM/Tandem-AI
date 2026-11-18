@@ -274,3 +274,11 @@ table.diff { border-collapse: collapse; width: 100%; font: var(--t-mono); }
 .ctx-pop { width: 360px; }
 .ctx-text { width: 100%; height: auto; min-height: 96px; resize: vertical; padding: 8px 10px; font: var(--t-body); line-height: 18px; }
 .sheet-body .row-item .sub { white-space: normal; overflow: visible; }
+.perm-row .label { display: flex; flex-direction: column; }
+.perm-add .row-item { gap: 8px; }
+.perm-add .select { min-width: 0; flex: none; }
+.perm-add #pRule { flex: 1; min-width: 160px; }
+.perm-builtin { margin-top: var(--s-2); }
+.perm-builtin summary { cursor: pointer; }
+.perm-builtin p { line-height: 18px; word-break: break-word; }
+.sheet-body > * { flex-shrink: 0; }   /* the sheet scrolls; sections never squash */

@@ -1,0 +1,109 @@
+{
+ "engine": "solo",
+ "goal": "kiln",
+ "tier": "simple",
+ "models": {
+  "planner": {
+   "provider": "nvidia",
+   "model": "nvidia/nemotron-3-ultra-550b-a55b"
+  },
+  "coder": {
+   "provider": "ollama",
+   "model": "qwen2.5-coder:7b-instruct-q4_K_M"
+  },
+  "reviewer": {
+   "provider": "openrouter",
+   "model": "baidu/ernie-5.5-flash-preview:free"
+  }
+ },
+ "date": "2026-11-17 09:08",
+ "runs": [
+  {
+   "outcome": "done",
+   "wall_s": 76.1,
+   "cloud_calls": {
+    "planner": 1
+   },
+   "cloud_calls_total": 1,
+   "cloud_tokens": {
+    "planner": 7952
+   },
+   "cloud_tokens_total": 7952,
+   "coder_calls": 1,
+   "coder_tokens": 0,
+   "files_written": 0,
+   "writes_total": 0,
+   "files_rewritten": 0,
+   "verifier_runs": 0,
+   "verifier_defects": 0,
+   "final_pass": false,
+   "final_failures": [
+    "index.html does not exist"
+   ],
+   "files": [],
+   "workspace": "C:\\Users\\methv\\AppData\\Local\\Temp\\tandem_bench_vto878pq\\run1\\ws"
+  },
+  {
+   "outcome": "done",
+   "wall_s": 56.1,
+   "cloud_calls": {
+    "planner": 1
+   },
+   "cloud_calls_total": 1,
+   "cloud_tokens": {
+    "planner": 5762
+   },
+   "cloud_tokens_total": 5762,
+   "coder_calls": 1,
+   "coder_tokens": 0,
+   "files_written": 0,
+   "writes_total": 0,
+   "files_rewritten": 0,
+   "verifier_runs": 0,
+   "verifier_defects": 0,
+   "final_pass": false,
+   "final_failures": [
+    "index.html does not exist"
+   ],
+   "files": [],
+   "workspace": "C:\\Users\\methv\\AppData\\Local\\Temp\\tandem_bench_vto878pq\\run2\\ws"
+  },
+  {
+   "outcome": "done",
+   "wall_s": 30.5,
+   "cloud_calls": {
+    "planner": 1
+   },
+   "cloud_calls_total": 1,
+   "cloud_tokens": {
+    "planner": 4379
+   },
+   "cloud_tokens_total": 4379,
+   "coder_calls": 1,
+   "coder_tokens": 0,
+   "files_written": 0,
+   "writes_total": 0,
+   "files_rewritten": 0,
+   "verifier_runs": 0,
+   "verifier_defects": 0,
+   "final_pass": false,
+   "final_failures": [
+    "index.html does not exist"
+   ],
+   "files": [],
+   "workspace": "C:\\Users\\methv\\AppData\\Local\\Temp\\tandem_bench_vto878pq\\run3\\ws"
+  }
+ ],
+ "mean": {
+  "wall_s": 54.2,
+  "cloud_calls_total": 1,
+  "cloud_tokens_total": 6031,
+  "coder_calls": 1,
+  "coder_tokens": 0,
+  "files_written": 0,
+  "writes_total": 0,
+  "files_rewritten": 0,
+  "verifier_defects": 0,
+  "final_pass": "0/3"
+ }
+}
