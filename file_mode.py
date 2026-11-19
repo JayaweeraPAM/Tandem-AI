@@ -158,6 +158,21 @@ def lenient_json_write(text: str, rel: str) -> Tuple[str, str]:
 EDIT_REPLY_RX = re.compile(r"^\s*(?:<<<\s*(?:EDIT|SEARCH|EMPTY|APPEND)(?![A-Za-z])|<{5,7}\s*SEARCH)", re.M)
 
 
+def looks_truncated(response: str) -> bool:
+    """True when the reply is a long code fence that was never closed - the shape of a file cut off by the
+    output limit. A second signal for continuing it: most servers report finish_reason=length, but one that
+    forgets to must not cost the whole file.
+
+    Deliberately narrow. A truncated <<<TOOL>>> or JSON reply is NOT continued: salvage already rescues the
+    code out of those, and continuing them would glue a new reply onto a broken envelope."""
+    t = (response or "").strip()
+    if "</think>" in t:
+        t = t.split("</think>")[-1].strip()
+    if not t or EDIT_REPLY_RX.search(t) or reply_parse.parse_reply(t).kind != "none":
+        return False
+    return t.count("```") % 2 == 1 and len(t) >= 400
+
+
 def salvage(response: str, rel: str) -> Tuple[str, str]:
     """(content, how). how in block | json | fence | inline | raw | truncated | edit | ''. Content '' = nothing
     usable. 'edit' = the reply is SEARCH/REPLACE edit blocks, not a file: the caller applies them to the current

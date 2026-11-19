@@ -96,6 +96,14 @@ a, b = GOOD[:mid], GOOD[mid:cut]
 ok, text, prompts, *_ = produce([("```html" + NL + a, "length"), ("```html" + NL + b, "length"), ("```html" + NL + GOOD[cut:] + "```", "stop")])
 assert ok and text == GOOD and len(prompts) == 3
 
+# a server that reports no finish reason at all (some OpenAI-compatible ones do not) is still continued:
+# the cut-off reply itself is the signal, so a long file is never retried from scratch forever
+assert file_mode.looks_truncated("```html" + NL + GOOD[:cut]) and not file_mode.looks_truncated("```html" + NL + GOOD + "```")
+assert not file_mode.looks_truncated("<<<EDIT index.html" + NL + "x")
+ok, text, prompts, _, ui = produce([("```html" + NL + GOOD[:cut], ""), ("```html" + NL + GOOD[cut:] + "```", "")])
+assert ok and text == GOOD and len(prompts) == 2, (ok, len(prompts))
+assert [m["role"] for m in prompts[1]] == ["system", "user", "assistant", "user"], "continued, not retried fresh"
+
 # ── 2. base64 blobs are refused by the write guard, with an actionable message ─────────────────────────────────────
 blob = GOOD.replace('<div class="img-placeholder"></div>', '<img src="data:image/svg+xml;base64,' + "PHN2Zz48L3N2Zz4=" * 40 + '">', 1)
 msg = write_guard.check_write("index.html", blob, None, False)

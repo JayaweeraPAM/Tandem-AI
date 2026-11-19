@@ -284,7 +284,7 @@ class OllamaProvider(LLMProvider):
         msg = d.get("message") or {}
         return ChatResult(text=msg.get("content") or "", thinking=msg.get("thinking") or "",
                           usage=self._usage(d), model=d.get("model", model),
-                          latency_ms=int((time.time() - t0) * 1000), done_reason=str(d.get("done_reason") or ""))
+                          latency_ms=int((time.time() - t0) * 1000), done_reason=_stop_reason(d.get("done_reason")))
 
     def stream(self, model, messages, opts=None):
         opts = opts or ChatOptions()
@@ -305,7 +305,7 @@ class OllamaProvider(LLMProvider):
                 yield StreamChunk(text=msg.get("content") or "",
                                   thinking=msg.get("thinking") or "", done=done,
                                   usage=self._usage(d) if done else None,
-                                  done_reason=str(d.get("done_reason") or "") if done else "")
+                                  done_reason=_stop_reason(d.get("done_reason")) if done else "")
 
     def list_models(self, timeout=10):
         d = self._json(self._request("GET", f"{self.base}/api/tags", timeout=timeout))
@@ -313,6 +313,14 @@ class OllamaProvider(LLMProvider):
 
 
 # ── OpenAI-compatible ─────────────────────────────────────────────────────
+
+
+def _stop_reason(raw) -> str:
+    """One vocabulary for 'why did generation stop', whatever the API called it. The engine only acts on
+    "length" (the output limit was reached), which OpenAI-compatible servers report as finish_reason=length
+    and Anthropic as stop_reason=max_tokens; Ollama already says done_reason=length."""
+    s = str(raw or "").strip().lower()
+    return "length" if s in ("length", "max_tokens", "model_length", "output_limit") else s
 
 
 class OpenAICompatProvider(LLMProvider):
@@ -365,12 +373,13 @@ class OpenAICompatProvider(LLMProvider):
             text=msg.get("content") or "",
             thinking=msg.get("reasoning_content") or msg.get("reasoning") or "",
             usage=self._usage(d), model=d.get("model", model),
-            latency_ms=int((time.time() - t0) * 1000))
+            latency_ms=int((time.time() - t0) * 1000),
+            done_reason=_stop_reason(choices[0].get("finish_reason")))
 
     def stream(self, model, messages, opts=None):
         opts = opts or ChatOptions()
         r = self._post(model, messages, opts, True)
-        usage = None
+        usage, reason = None, ""
         if "event-stream" not in r.headers.get("Content-Type", "").lower():
             # Some servers and proxies ignore stream=true and answer with one JSON body.
             with r:
@@ -380,7 +389,8 @@ class OpenAICompatProvider(LLMProvider):
             text, think = msg.get("content") or "", msg.get("reasoning_content") or msg.get("reasoning") or ""
             if text or think:
                 yield StreamChunk(text=text, thinking=think)
-            yield StreamChunk(done=True, usage=self._usage(d))
+            yield StreamChunk(done=True, usage=self._usage(d),
+                              done_reason=_stop_reason(choices[0].get("finish_reason") if choices else ""))
             return
         with r:
             for _, data in self._sse(r):
@@ -398,7 +408,10 @@ class OpenAICompatProvider(LLMProvider):
                     think = delta.get("reasoning_content") or delta.get("reasoning") or ""
                     if text or think:
                         yield StreamChunk(text=text, thinking=think)
-        yield StreamChunk(done=True, usage=usage or Usage())
+                    # the last chunk of a choice carries why it stopped: "length" = the output limit was hit,
+                    # which is what tells the engine to ask for a continuation instead of retrying the file
+                    reason = _stop_reason(ch.get("finish_reason")) or reason
+        yield StreamChunk(done=True, usage=usage or Usage(), done_reason=reason)
 
     def list_models(self, timeout=10):
         d = self._json(self._request("GET", f"{self.base}/models", timeout=timeout))
@@ -450,13 +463,14 @@ class AnthropicProvider(LLMProvider):
                           usage=Usage(int(u.get("input_tokens") or 0),
                                       int(u.get("output_tokens") or 0)),
                           model=d.get("model", model),
-                          latency_ms=int((time.time() - t0) * 1000))
+                          latency_ms=int((time.time() - t0) * 1000),
+                          done_reason=_stop_reason(d.get("stop_reason")))
 
     def stream(self, model, messages, opts=None):
         opts = opts or ChatOptions()
         r = self._request("POST", f"{self.base}/messages", stream=True, timeout=opts.timeout,
                           json=self._payload(model, messages, opts, True))
-        usage = Usage()
+        usage, reason = Usage(), ""
         if "event-stream" not in r.headers.get("Content-Type", "").lower():
             with r:
                 d = self._json(r)
@@ -466,7 +480,8 @@ class AnthropicProvider(LLMProvider):
                 yield StreamChunk(text=text, thinking=think)
             u = d.get("usage") or {}
             yield StreamChunk(done=True, usage=Usage(int(u.get("input_tokens") or 0),
-                                                     int(u.get("output_tokens") or 0)))
+                                                     int(u.get("output_tokens") or 0)),
+                              done_reason=_stop_reason(d.get("stop_reason")))
             return
         with r:
             for event, data in self._sse(r):
@@ -485,9 +500,10 @@ class AnthropicProvider(LLMProvider):
                         yield StreamChunk(thinking=delta.get("thinking", ""))
                 elif event == "message_delta":
                     usage.completion_tokens = int((d.get("usage") or {}).get("output_tokens") or 0)
+                    reason = _stop_reason((d.get("delta") or {}).get("stop_reason")) or reason
                 elif event == "error":
                     raise self._err("server", str((d.get("error") or {}).get("message", d)))
-        yield StreamChunk(done=True, usage=usage)
+        yield StreamChunk(done=True, usage=usage, done_reason=reason)
 
     def list_models(self, timeout=10):
         d = self._json(self._request("GET", f"{self.base}/models", timeout=timeout))

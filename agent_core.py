@@ -1650,7 +1650,12 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         # A long file cut off by the output limit is CONTINUED, not discarded (a looping reply is not: it is retried)
         conts = 0
         reasoning_only = file_mode.is_reasoning_only(response)
-        while data.get("done_reason") == "length" and response and conts < MAX_CONTINUATIONS \
+        def cut_off(d, txt):
+            """The server said it hit the output limit - or it said nothing at all and the reply is visibly cut
+            off mid-file. Any other reason it gives (stop, degenerate) is trusted as it stands."""
+            reason = d.get("done_reason") or ""
+            return reason == "length" or (not reason and file_mode.looks_truncated(txt))
+        while cut_off(data, response) and response and conts < MAX_CONTINUATIONS \
                 and not file_mode.is_degenerate(response) and not reasoning_only:
             conts += 1
             so_far = file_mode.partial_code(response)

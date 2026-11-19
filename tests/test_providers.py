@@ -45,22 +45,26 @@ class H(BaseHTTPRequestHandler):
             if body.get("stream"):
                 sse = (b'data: {"choices":[{"delta":{"content":"he"}}]}\n\n'
                        b'data: {"choices":[{"delta":{"content":"llo"}}]}\n\n'
+                       b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n'
                        b'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":2}}\n\n'
                        b'data: [DONE]\n\n')
                 return self._send(200, sse, "text/event-stream")
             return self._send(429, {"error": {"message": "slow down"}}) if body["model"] == "rl" \
                 else self._send(200, {"model": body["model"],
-                                      "choices": [{"message": {"content": "hello"}}],
+                                      "choices": [{"message": {"content": "hello"},
+                                                   "finish_reason": "length"}],
                                       "usage": {"prompt_tokens": 3, "completion_tokens": 2}})
         if self.path == "/an/messages":
             assert body["system"] == "be brief" and body["messages"][0]["role"] == "user"
             if body.get("stream"):
                 ev = [("message_start", {"message": {"usage": {"input_tokens": 4}}}),
                       ("content_block_delta", {"delta": {"type": "text_delta", "text": "hey"}}),
-                      ("message_delta", {"usage": {"output_tokens": 1}})]
+                      ("message_delta", {"usage": {"output_tokens": 1},
+                                         "delta": {"stop_reason": "max_tokens"}})]
                 sse = "".join(f"event: {e}\ndata: {json.dumps(d)}\n\n" for e, d in ev).encode()
                 return self._send(200, sse, "text/event-stream")
             return self._send(200, {"model": "claude-x", "content": [{"type": "text", "text": "hey"}],
+                                    "stop_reason": "max_tokens",
                                     "usage": {"input_tokens": 4, "output_tokens": 1}})
         if self.path == "/api/chat":
             assert body["options"]["num_ctx"] == 8192 and body["keep_alive"] == "30m"
@@ -79,8 +83,12 @@ def main():
     assert oa.list_models() == ["a", "b"], oa.list_models()
     r = oa.chat("m", MSGS)
     assert r.text == "hello" and r.usage.total == 5
+    # hitting the output limit must reach the engine as done_reason "length", whatever the API calls it:
+    # without it a cut-off file is retried from scratch instead of continued
+    assert r.done_reason == "length", r.done_reason
     chunks = list(oa.stream("m", MSGS))
     assert "".join(c.text for c in chunks) == "hello" and chunks[-1].usage.total == 5
+    assert chunks[-1].done_reason == "length", chunks[-1].done_reason
     assert oa.test_connection()[0] is True
     bad = make_provider(ProviderConfig("t", "T", "openai", base + "/oa"), "wrong")
     ok, _, msg = bad.test_connection()
@@ -94,8 +102,10 @@ def main():
     an = make_provider(ProviderConfig("a", "A", "anthropic", base + "/an"), "k")
     assert an.list_models() == ["claude-x"]
     assert an.chat("claude-x", MSGS).usage.total == 5
+    assert an.chat("claude-x", MSGS).done_reason == "length"          # Anthropic says stop_reason=max_tokens
     ch = list(an.stream("claude-x", MSGS))
     assert "".join(c.text for c in ch) == "hey" and ch[-1].usage.total == 5
+    assert ch[-1].done_reason == "length"
 
     ol = make_provider(ProviderConfig("o", "O", "ollama", base), "")
     assert ol.list_models() == ["qwen:7b"]
