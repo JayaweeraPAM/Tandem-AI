@@ -23,6 +23,7 @@ import autofix
 import lint
 
 MAX_CODER_EDITS = 2           # Coder fix calls per file per step
+MAX_LADDER_REFRESH = 2        # times the ladder may start again for one file, when the failures CHANGE
 EDIT_MAX_TOKENS = 1600        # one fix round: enough for several blocks, incl. a thinking model's preamble
 EXCERPT_RADIUS = 40
 WHOLE_FILE_LINES = 120        # files this short are sent whole (still cheap: the reply is edits, not the file)
@@ -401,13 +402,22 @@ class Fixer:
         """One fix attempt for browser-verified issues (the caller re-runs the browser between rounds).
         Strategy: autofix -> Coder edit (max MAX_CODER_EDITS, skipped after a no-progress round) -> Reviewer patch."""
         if not hasattr(self, "prev"):
-            self.prev, self.reviewed = {}, set()
+            self.prev, self.reviewed, self.refreshed = {}, set(), {}
         notes = autofix.fix_file(self.ws, rel)
         if notes:
             self._bump("deterministic_fixes", len(notes))
             self.log(f"Engine autofix {rel}: " + "; ".join(notes))
             self.prev[rel] = list(issues)
             return True
+        if self.prev.get(rel) is not None and set(self.prev[rel]) != set(issues) \
+                and self.refreshed.get(rel, 0) < MAX_LADDER_REFRESH:
+            # different checks fail now, so the last fix DID something: start the ladder again instead of
+            # staying exhausted for the rest of the step (bounded, or two checks could trade places forever)
+            self.refreshed[rel] = self.refreshed.get(rel, 0) + 1
+            self.coder_edits[rel] = 0
+            self.reviewed.discard(rel)
+            self.log(f"{rel}: the failing checks changed, so the fix ladder starts again "
+                     f"({self.refreshed[rel]}/{MAX_LADDER_REFRESH})")
         if self.prev.get(rel) is not None and set(self.prev[rel]) == set(issues) \
                 and self.coder_edits.get(rel, 0) < MAX_CODER_EDITS:
             self.coder_edits[rel] = MAX_CODER_EDITS             # same failures after a round: switch strategy

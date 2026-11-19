@@ -1220,6 +1220,8 @@ def _route_fixes(ui, goal, plan, step, findings, st) -> bool:
             ui.log_terminal(f"no further fix strategy changed {rel}", tag="error")
         ui.verified_files.add(rel)
         ui.unlocked_files.discard(rel)
+    if progressed:
+        step._fix_progress = True          # read by _run_verify_step_inner to tell a stuck attempt from a slow one
     return progressed
 
 
@@ -1420,6 +1422,12 @@ def _reviewer_on_build(ui, ws, output: str) -> list:
 def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
     ws = ui.current_workspace_path
     last = ""
+    # Every ATTEMPT of this step starts with a fresh fix budget. The fixer used to live on the step object, so
+    # when the Planner sent the run back here its Coder and Reviewer budgets were already spent: the attempt
+    # paid for a full browser pass at four viewports and then printed "no further fix strategy changed
+    # style.css" without calling anything. Two such attempts in a row that end on the same failures are the
+    # signal to stop, and _verify_sig carries that across attempts.
+    prev_sig, step._fixer, step._fix_progress = getattr(step, "_verify_sig", None), None, False
     visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual")) or _is_visual(goal_type, goal)
     tier = _settings.get().tier
     critique_rounds = int(((_settings.get().data.get("images") or {}).get("critique_rounds", 2)) or 0)
@@ -1481,7 +1489,15 @@ def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
             break
     state = _verify_state(ui)
     state["ok"], state["errors"] = False, [last[:300]]
-    return {"ok": False, "reason": "engine verification failed:\n" + last[:1500], "tail": [], "written": [],
+    sig, step._verify_sig = last[:1500], last[:1500]
+    stuck = ""
+    if prev_sig is not None and sig == prev_sig and not getattr(step, "_fix_progress", False):
+        stuck = ("\n\nNo fix strategy changed any file in this attempt and the checks that fail are exactly the "
+                 "ones that failed last time. Running this step again unchanged cannot help: change the plan "
+                 "instead (a step that REWRITES the file in question), or accept these checks as unmet.")
+        ui.log_terminal("Two attempts in a row ended on the same failures with nothing changed; telling the "
+                        "Planner that re-running this step cannot help", tag="error")
+    return {"ok": False, "reason": "engine verification failed:\n" + last[:1500] + stuck, "tail": [], "written": [],
             "milestone": "", "no_retry": True}
 
 

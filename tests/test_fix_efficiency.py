@@ -210,3 +210,62 @@ fx = fixer.Fixer(w, ["script.js", "style.css", "index.html"],
 ok, left = fx.run(f7)
 assert ok and "#nav-menu.visible" in (w / "style.css").read_text(encoding="utf-8"), (left, logs)
 print("cross-file fix routed to style.css")
+
+# ── the browser fix ladder across rounds (build-20261119-211353: three identical verify attempts) ──────────────
+# fix_once must not stay exhausted for the rest of the step once the failing checks CHANGE, and must stop
+# calling models when they do not.
+calls = []
+fw = ws_with(".a{color:red}\n")
+fx2 = fixer.Fixer(fw, ["style.css"], lambda: [], lambda rel, text, e=False: True,
+                  lambda msgs, mt: (calls.append("coder"), {"response": "```css\n.a{color:blue}\n```"})[1],
+                  lambda prompt: (calls.append("reviewer"), {"response": "{}"})[1], lambda m: None, {})
+A = ["style.css: contrast 1.9:1"]
+B = ["style.css: tap target 42px"]
+assert fx2.fix_once("style.css", A) is not None and calls == ["coder"]            # round 1: Coder
+fx2.fix_once("style.css", A)                                                      # same failures: switch
+fx2.fix_once("style.css", A)
+assert calls.count("reviewer") == 1, calls
+calls.clear()
+fx2.fix_once("style.css", A)
+assert calls == [], "nothing left for this file while the same checks keep failing"
+fx2.fix_once("style.css", B)                       # the failures CHANGED: the ladder starts again, bounded
+assert calls == ["coder"], calls
+for _ in range(6):                                 # ping-pong between two checks cannot buy unlimited calls
+    fx2.fix_once("style.css", A)
+    fx2.fix_once("style.css", B)
+assert fx2.refreshed["style.css"] == fixer.MAX_LADDER_REFRESH, fx2.refreshed
+assert calls.count("coder") <= 1 + fixer.MAX_LADDER_REFRESH * fixer.MAX_CODER_EDITS, calls
+print("fix ladder tests passed")
+
+# ── a repeated verify attempt gets a fresh fix budget, and two dead attempts tell the Planner to stop ──────────
+import agent_core  # noqa: E402
+from plan import Plan as _P  # noqa: E402
+
+vstep = _P.from_data({"complexity": "low", "reasoning": "r", "steps": [
+    {"id": "s10", "title": "Verify in the browser", "instruction": "verify", "files": []}]}).steps[0]
+vstep._fixer = "a spent fixer from the previous attempt"
+
+
+class VUI:
+    current_workspace_path = str(ws_with(".a{color:red}\n"))
+    _stop_requested = False
+    verify_state, design_ctx = {}, {"visual": True}
+
+    def log_terminal(self, text, tag=""):
+        vlogs.append(text)
+
+
+vlogs, routed = [], []
+agent_core._engine_build = lambda ui, ws: [lint.Finding("style.css", 1, "contrast 1.9:1 (needs 3.0:1)")]
+agent_core._route_fixes = lambda *a, **k: routed.append(1) is None and False   # nothing can be fixed
+r1 = agent_core._run_verify_step_inner(VUI(), "goal", "Web Design", None, vstep, agent_core.RunState())
+assert r1["ok"] is False and vstep._fixer is None, "the spent fixer is dropped at the start of an attempt"
+assert "cannot help" not in r1["reason"], "the first dead attempt says nothing special"
+r2 = agent_core._run_verify_step_inner(VUI(), "goal", "Web Design", None, vstep, agent_core.RunState())
+assert "cannot help" in r2["reason"] and "REWRITES" in r2["reason"], r2["reason"][-300:]
+assert any("re-running this step cannot help" in m for m in vlogs)
+# an attempt in which a file DID change is not "stuck", even when the same checks still fail afterwards
+agent_core._route_fixes = lambda ui, goal, plan, step, findings, st: setattr(step, "_fix_progress", True) or False
+r3 = agent_core._run_verify_step_inner(VUI(), "goal", "Web Design", None, vstep, agent_core.RunState())
+assert "cannot help" not in r3["reason"]
+print("verify attempt budget tests passed")
