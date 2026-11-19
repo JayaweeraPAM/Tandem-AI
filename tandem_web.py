@@ -26,7 +26,12 @@ def create(api=None, debug: bool = False):
 def main():
     debug = "--debug" in sys.argv
     create(debug=debug)
-    webview.start(debug=debug, http_server=True, private_mode=False)
+    # private_mode=True gives WebView2 a throwaway profile, so it keeps no HTTP cache between runs. It used to
+    # be False, which cached the UI's own files: the local server comes up on the same port every time, so the
+    # origin is stable and an edited index.html kept loading from the previous run's cache. The UI stores
+    # nothing in the browser (no localStorage, cookies or IndexedDB), so a fresh profile each launch costs us
+    # nothing. index.html also versions its own css/js, which covers a reload within a single run.
+    webview.start(debug=debug, http_server=True, private_mode=True)
 
 
 if __name__ == "__main__":
