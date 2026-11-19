@@ -30,7 +30,9 @@ LANG_LABELS = {"css", "html", "js", "javascript", "json", "text", "txt", "markdo
 
 SYSTEM_RULES = ("You write exactly ONE file per reply. Reply with ONLY the complete contents of that file in a single "
                 "code block. No explanation before or after, no JSON, no tool calls. Follow the requirements exactly, "
-                "write every part completely (no TODOs, no 'add more here'), keep it under ~150 lines.")
+                "write every part completely (no TODOs, no 'add more here'), keep it under ~150 lines. Decide how "
+                "you will build it BEFORE you start writing: the file holds ONE finished implementation, never a "
+                "comment weighing one approach against another and never the leftovers of one you dropped.")
 
 
 def reply_line(rel: str, append: bool = False) -> str:
@@ -47,6 +49,7 @@ def correction_line(rel: str, kind: str, detail: str = "", append: bool = False)
            "empty": "Your last reply was empty.", "unparseable": "Your last reply had no usable code (no explanations or reasoning: only the code block).",
            "truncated": "Your last reply was cut off; keep the file shorter.",
            "refused": f"Your last reply was not accepted: {detail[:160]}",
+           "commentary": f"Your last reply was rejected: {detail[:400]}",
            "check": "Fix exactly these problems:\n" + detail[:2000] + "\n"}.get(kind, "Your last reply was not usable.")
     return f"{why} {reply_line(rel, append)}"
 

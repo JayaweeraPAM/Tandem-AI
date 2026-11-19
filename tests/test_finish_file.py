@@ -182,3 +182,18 @@ assert ok and text == GOOD and "Okay, I need" not in prompts[1][2]["content"], "
 ok, text, prompts, *_ = produce([(THOUGHT, "length"), ("```html" + NL + GOOD + "```", "stop")])
 assert ok and text == GOOD and "no explanations or reasoning" in prompts[1][1]["content"]
 print("finish file tests passed")
+
+# ── a reply that reasons inside the file is retried, never written ────────────────────────────────────────────
+THINKING = GOOD.replace("<main>", "<!-- We need to target the hero here, but we can't without a ref -->\n"
+                                  "<!-- Let's switch to a pre-rendered approach instead -->\n<main>")
+ok, text, prompts, _, ui = produce([("```html" + NL + THINKING + "```", "stop"),
+                                    ("```html" + NL + GOOD + "```", "stop")])
+assert ok and text == GOOD and len(prompts) == 2, (ok, len(prompts))
+assert "Let's switch" not in (text or ""), "the half-finished version must never reach the file"
+assert any("reasons inside the file" in m for m in ui.logs), ui.logs[-4:]
+assert "thinks aloud" in prompts[1][1]["content"], "the retry says what was wrong"
+
+# on the LAST attempt it is written rather than losing the step to a format rule
+ok, text, prompts, *_ = produce([("```html" + NL + THINKING + "```", "stop")] * file_mode.MAX_TRIES)
+assert ok and "Let's switch" in (text or ""), (ok, len(prompts))
+print("commentary retry tests passed")

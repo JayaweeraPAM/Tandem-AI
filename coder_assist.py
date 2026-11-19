@@ -63,6 +63,35 @@ def valid_path(p: str) -> bool:
     return bool(p) and len(p) <= 200 and not any(c in _BAD_PATH_CHARS for c in p) and ".." not in Path(p).parts
 
 
+CODE_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/|<!--.*?-->", re.S)
+# A model reasoning its way through the file instead of deciding first: the comments say it is changing
+# approach, and what it leaves behind is half of each one (build-20261119-224530's BlurText.jsx kept a
+# setIsAnimating(prev => prev) no-op under "Let's switch to a pre-rendered approach").
+DELIBERATION = re.compile(r"""(?ix) \b (?:
+      let'?s \s+ (?: switch | use | try | go \s+ with | just | instead | rewrite )
+    | let \s+ me \s+ (?: try | switch | rewrite | just )
+    | (?: alternative | another | better | simpler | different ) \s+ approach
+    | on \s+ second \s+ thought
+    | (?: this | that | it ) \s+ (?: won'?t | doesn'?t | wouldn'?t | can'?t ) \s+ work
+    | we \s+ (?: can'?t | cannot | need \s+ to \s+ target | should \s+ probably )
+    | i'? (?: ll | m ) \s+ (?: just | instead | going \s+ to | rewriting )
+    | actually , | wait , | hmm
+    ) \b""")
+
+
+def commentary_reason(code: str) -> str:
+    """'' when the code is final; otherwise an instruction. Catches a reply that THINKS in the file -
+    comments weighing one approach against another - because what ships is usually both halves, with the
+    abandoned one left dead in the middle."""
+    hits = [m.group(0).strip()[:70] for m in CODE_COMMENT.finditer(code or "") if DELIBERATION.search(m.group(0))]
+    if len(hits) < 2:
+        return ""
+    return ("your reply thinks aloud in the file: " + "; ".join(f"'{h}'" for h in hits[:3])
+            + ". Those comments mean the code holds an approach you abandoned half-way. Decide the approach "
+              "BEFORE you write, then send the finished file: comments may describe what the code does, never "
+              "what you considered doing.")
+
+
 def bad_reply_reason(response: str) -> str:
     """'' when the reply is usable; otherwise a specific instruction for the model. Catches the
     two small-model failures: an endless repeated line, and a reply cut off before its closing }."""
@@ -77,7 +106,7 @@ def bad_reply_reason(response: str) -> str:
     if a != -1 and text.rfind("}") <= a:
         return ("your reply was cut off before the closing }. Write a SMALLER file (under 120 lines); "
                 "split big components into several files, one per reply.")
-    return ""
+    return commentary_reason(text)
 
 
 # ── scaffold done in code (never by the model) ───────────────────────────────────────────

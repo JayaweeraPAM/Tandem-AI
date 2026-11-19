@@ -1740,6 +1740,14 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
             ui.log_terminal(f"⛔ reply not usable ({outcome}); fresh retry", tag="error")
             ui.log_ai_result(False, f"{outcome}: no usable file content")
             continue
+        talking = coder_assist.commentary_reason(content) if attempt + 1 < file_mode.MAX_TRIES else ""
+        if talking:          # the file argues with itself: what ships is half of each approach, so retry fresh
+            bus.parse("coder", "commentary", "file", "", rel, response, retry_txt)
+            ui.log_terminal(f"⛔ {rel}: the reply reasons inside the file ("
+                            + talking.split(":", 1)[1].split(". ")[0].strip() + "); fresh retry", tag="error")
+            ui.log_ai_result(False, "thinking-aloud comments in the file")
+            kind, detail = "commentary", talking
+            continue
         bus.parse("coder", {"block": "block", "json": "json", "fence": "fence", "inline": "inline", "raw": "raw"}.get(how, how),
                   "file", how, rel, response, retry_txt)
         ui.log_terminal(f"Parsed {rel} from a {how} reply ({len(content)} chars)")

@@ -11,6 +11,7 @@ os.environ["USERPROFILE"] = tmp
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import coder_assist as ca  # noqa: E402
+import file_mode  # noqa: E402
 import tools  # noqa: E402
 
 LOG = []
@@ -43,6 +44,29 @@ loop = '{"tool":"write_file","path":"index.html","content":"' + '\\n'.join(
 assert "repeated the same line" in ca.bad_reply_reason(loop.replace("\\n", "\n"))
 assert "cut off" in ca.bad_reply_reason('{"tool":"write_file","path":"a.ts","content":"export const x = ')
 assert ca.bad_reply_reason('{"tool":"step_done","message":"ok"}') == ""
+
+# a reply that reasons INSIDE the file: what ships is half of each approach (build-20261119-224530's
+# BlurText.jsx kept a setIsAnimating(prev => prev) no-op under "Let's switch to a pre-rendered approach")
+THINKS = """const T = () => {
+  // We need to target the specific span we just added
+  // Since React re-renders, we can't easily target DOM nodes here without refs
+  // Alternative approach: Render all spans upfront with delays
+  // Let's switch to a pre-rendered approach for better control
+  return <span>hi</span>;
+};
+"""
+why = ca.commentary_reason(THINKS)
+assert "thinks aloud" in why and "Decide the approach BEFORE" in why, why
+assert why == ca.bad_reply_reason(THINKS), "the tool path rejects it too"
+# comments that describe what the code DOES are not commentary, and one stray aside is not enough
+assert ca.commentary_reason("""/* Blur each word in turn, 100ms apart. */
+// Clear the timers on unmount so a fast re-render cannot leak them.
+const x = 1; // we need two of these
+""") == ""
+assert ca.commentary_reason("// Alternative approach: render upfront\nconst a = 1;\n") == ""
+corr = file_mode.correction_line("a.jsx", "commentary", why)
+assert "thinks aloud" in corr and "ONLY the complete contents" in corr, corr
+
 
 # 3. Node missing: one clear message, never a retry loop of npm errors
 orig = ca.node_available
