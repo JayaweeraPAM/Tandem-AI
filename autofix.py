@@ -65,6 +65,56 @@ def wire_scripts(ws, html_name: str = "index.html") -> List[str]:
     return notes
 
 
+LINK_HREF = re.compile(r"""<link\b[^>]*\bhref\s*=\s*['"]([^'"]+)['"][^>]*>""", re.I)
+STYLE_BLOCK = re.compile(r"[ \t]*<style\b[^>]*>(.*?)</style>[ \t]*\n?", re.I | re.S)
+NOT_PAGE_CSS = ("tailwind.css",)
+
+
+def wire_styles(ws, html_name: str = "index.html") -> List[str]:
+    """A static site's own .css files must be LOADED by its page, or every later CSS fix is invisible.
+
+    The model sometimes writes the whole stylesheet inline in <style> and never links style.css. The page then
+    renders from the inline copy, so the browser checks keep failing and each fix round rewrites a style.css
+    nothing reads - "no progress on style.css", round after round, until the step gives up. The engine links
+    the file and folds the inline rules into the end of it, where they keep winning ties exactly as they did
+    when they were inline. Bundler projects (package.json) are left alone."""
+    ws = Path(ws)
+    page = ws / html_name
+    if not page.is_file() or (ws / "package.json").is_file():
+        return []
+    html = page.read_text(encoding="utf-8", errors="replace")
+    linked = {Path(h.split("?")[0].split("#")[0]).name for h in LINK_HREF.findall(html)
+              if not h.lower().startswith(("http:", "https:", "//", "data:"))}
+    css = [p for p in sorted(ws.glob("*.css")) if p.name not in NOT_PAGE_CSS and p.name not in linked]
+    if not css:
+        return []
+    css.sort(key=lambda p: p.name != "style.css")           # style.css first: it is the one the plan writes
+    notes, new = [], html
+    inline = "\n".join(m.group(1).strip() for m in STYLE_BLOCK.finditer(html) if m.group(1).strip())
+    if inline:
+        target = css[0]
+        body = target.read_text(encoding="utf-8", errors="replace")
+        merged, _ = dedupe_css(body.rstrip() + "\n\n/* moved out of the page's inline <style> by the engine */\n"
+                               + inline + "\n")
+        import write_guard
+        if not write_guard.truncation_problem(target.name, merged):
+            write_guard.backup(ws, target)
+            write_guard.atomic_write(target, merged)
+            new = STYLE_BLOCK.sub("", new)
+            notes.append(f"{html_name} styled itself with an inline <style> and never linked {target.name}: "
+                         f"moved those rules into {target.name}")
+    tags = "".join(f'<link rel="stylesheet" href="{p.name}">\n' for p in css)
+    m = re.search(r"</head\s*>", new, re.I)
+    new = new[:m.start()] + tags + new[m.start():] if m else tags + new
+    notes.append(f"{html_name} never loaded {', '.join(p.name for p in css)}: added the <link> tag(s)")
+    if new != html:
+        import write_guard
+        write_guard.backup(ws, page)
+        write_guard.atomic_write(page, new)
+        return notes
+    return []
+
+
 def sanitize_file_body(path: str, body: str) -> str:
     if Path(path).suffix.lower() in CODE_EXT:
         return sanitize(body)[0]

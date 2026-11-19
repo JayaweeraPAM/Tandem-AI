@@ -23,7 +23,7 @@ ws = Path(tempfile.mkdtemp())
 console.log('App script placeholder');
 </script>
 </body></html>""", encoding="utf-8")
-(ws / "style.css").write_text("""@import url('https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;600&display=swap');
+(ws / "style.css").write_text("""@import url('https://fonts.googleapis.com/css_css?family=Work+Sans:wght@400;600&display=swap');
 .tabs { display: flex; } .tab { padding: 8px; } .tab.active { color: red; } .posts-grid { display: grid; }
 .modal { position: fixed; } .modal.hidden { opacity: 0; } .modal-content { opacity: 0; }
 .modal.show .modal-content { opacity: 1; }
@@ -64,6 +64,26 @@ assert '<script src="mod.js" type="module"></script>' in (ws / "index.html").rea
 (ws / "package.json").write_text("{}", encoding="utf-8")                                 # bundler: hands off
 (ws / "other.js").write_text("1;\n", encoding="utf-8")
 assert autofix.wire_scripts(ws) == []
+
+# a page that styles itself inline and never links the stylesheet: every CSS fix after that is invisible, so
+# the engine folds the inline rules into style.css (last, where they still win) and links it
+ws_css = Path(tempfile.mkdtemp())
+(ws_css / "style.css").write_text(":root { --bg: #fff; }\n.hero { padding: 1rem; }\n", encoding="utf-8")
+(ws_css / "index.html").write_text(
+    "<!doctype html>\n<html data-theme=\"light\">\n<head>\n<title>t</title>\n"
+    "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css_css?family=X\">\n"
+    "<style>\n.hero { padding: 4rem; }\nnav a { padding: .75rem 0; }\n</style>\n</head>\n"
+    "<body><div class=\"hero\">hi</div></body>\n</html>\n", encoding="utf-8")
+notes = autofix.wire_styles(ws_css)
+html_css, css_css = (ws_css / "index.html").read_text(encoding="utf-8"), (ws_css / "style.css").read_text(encoding="utf-8")
+assert len(notes) == 2 and "<style" not in html_css.lower(), (notes, html_css)
+assert '<link rel="stylesheet" href="style.css">' in html_css and "</head>" in html_css
+assert "nav a" in css_css and css_css.count(".hero") == 1 and "4rem" in css_css, css_css   # merged, the inline value winning
+assert "fonts.googleapis.com" in html_css, "a remote stylesheet is not one of the project's files"
+assert autofix.wire_styles(ws_css) == []                                         # idempotent
+(ws_css / "package.json").write_text("{}", encoding="utf-8")                     # bundler: hands off
+(ws_css / "extra.css").write_text("b{color:red}\n", encoding="utf-8")
+assert autofix.wire_styles(ws_css) == []
 
 # non-breaking hyphens become real hyphens, not glued words
 assert autofix.sanitize("self‑discipline, heart‑healthy, eco­friendly")[0] == \

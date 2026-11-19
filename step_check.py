@@ -118,8 +118,7 @@ def check_html(ws: Path, rel: str, spec_text: str) -> List[str]:
     fails = [f for f in fails if not (f.startswith("referenced") and ("style.css" in f or "script.js" in f))]
     if re.search(r"lorem ipsum|your text here|placeholder text", html, re.IGNORECASE):
         fails.append("contains lorem ipsum / placeholder copy; write real copy")
-    if "<style" in html.lower() and "style.css" in low and "style.css" not in html:
-        pass
+    # (a page that styles itself inline and never links style.css is repaired in code: autofix.wire_styles)
     return fails
 
 

@@ -1563,9 +1563,10 @@ def _write_through_tools(ui, rel: str, content: str, append: bool) -> str:
     if result.startswith("Written ->"):
         wpf = _eff(ui).setdefault("writes_per_file", {})
         wpf[rel] = wpf.get(rel, 0) + 1
-        if rel.lower().endswith((".js", ".html", ".htm")) and "/" not in rel.replace("\\", "/"):
-            try:                                   # a static page must load its own scripts (engine, not the model)
-                notes = list(autofix.wire_scripts(ws))
+        if rel.lower().endswith((".js", ".css", ".html", ".htm")) and "/" not in rel.replace("\\", "/"):
+            try:                                   # a static page must load its own scripts and styles (engine,
+                notes = list(autofix.wire_scripts(ws))      # not the model)
+                notes += list(autofix.wire_styles(ws))
                 if motion_web.enabled():
                     notes += motion_web.wire(ws)
                 for note in notes:
