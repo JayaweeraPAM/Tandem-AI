@@ -97,11 +97,76 @@ assert a.fallback and (ws3 / "images" / "about.svg").is_file() and "no licensed 
 assert logs and all(KEY not in m for m in logs), logs
 assert not (ws3 / "ATTRIBUTION.md").exists()
 
-# no key: no provider is used; keys live in the credential store only
-assert images.enabled_providers({}) == [] or all(secrets_store.get_key(images.key_id(p.pid)) for p in images.enabled_providers({}))
+# a keyed provider is used only once its key is in the credential store; a keyless one (Openverse, Commons) always is
+for p in images.enabled_providers({}):
+    assert (not images.POLICIES[p.pid].needs_key) or secrets_store.get_key(images.key_id(p.pid)), p.pid
+assert {p.pid for p in images.enabled_providers({})} >= {"openverse", "commons"}
+assert [p.pid for p in images.enabled_providers({"openverse": {"enabled": False},
+                                                 "commons": {"enabled": False}})
+        if not images.POLICIES[p.pid].needs_key] == []
 st = settings.get()
 st.data.setdefault("images", {})["pexels"] = {"enabled": True}
 st.save()
 assert KEY not in Path(settings.SETTINGS_FILE).read_text(encoding="utf-8")
 assert images.POLICIES["pixabay"].hotlink is False and images.POLICIES["unsplash"].hotlink is True
+
+# ── open providers: parsing, and a CC credit line that names title, author and licence ───────────
+FK = "flickr-SECRET-9"
+
+
+def open_fetch(url, headers):
+    if "api.openverse.org" in url:
+        assert "license_type=commercial" in url and "aspect_ratio=wide" in url, url
+        return json.dumps({"results": [{"id": "ov1", "width": 2400, "height": 1600, "title": "Cafe <b>window</b>",
+                                        "url": "https://ov/full.jpg", "thumbnail": "https://ov/thumb.jpg",
+                                        "creator": "Dee", "creator_url": "https://ov/dee",
+                                        "foreign_landing_url": "https://ov/page", "license": "by-sa",
+                                        "license_version": "4.0", "license_url": "https://cc/by-sa/4.0/"}]}).encode()
+    if "commons.wikimedia.org" in url:
+        assert "filetype%3Abitmap" in url and "gsrnamespace=6" in url, url
+        return json.dumps({"query": {"pages": [
+            {"pageid": 7, "title": "File:Old roastery.jpg", "imageinfo": [
+                {"url": "https://up/commons/full.jpg", "thumburl": "https://up/commons/thumb.jpg",
+                 "descriptionurl": "https://commons/File:Old_roastery.jpg", "width": 2000, "height": 1400,
+                 "mime": "image/jpeg", "extmetadata": {
+                     "Artist": {"value": '<a href="/wiki/User:Eve">Eve</a>'},
+                     "LicenseShortName": {"value": "CC BY 3.0"},
+                     "LicenseUrl": {"value": "https://cc/by/3.0/"},
+                     "ImageDescription": {"value": "A <i>roastery</i>"}}}]},
+            {"pageid": 8, "title": "File:Logo.svg", "imageinfo": [{"url": "https://up/l.svg", "mime": "image/svg+xml",
+                                                                   "width": 10, "height": 10}]}]}}).encode()
+    if "api.flickr.com" in url:
+        assert "license=4%2C5%2C7%2C9%2C10" in url and FK in url, url
+        return json.dumps({"stat": "ok", "photos": {"photo": [
+            {"id": "55", "owner": "12@N0", "ownername": "Fay", "title": "Drip bar", "license": "4",
+             "url_l": "https://live/55_b.jpg", "width_l": "1800", "height_l": "1200", "url_m": "https://live/55_m.jpg",
+             "description": {"_content": "<p>morning light</p>"}}]}}).encode()
+    return jpeg(1600, 1060, (60, 45, 35))
+
+
+ov = images.Openverse("", open_fetch).search("cafe window", "landscape", 3)
+assert len(ov) == 1 and ov[0].full == "https://ov/full.jpg" and ov[0].extra["license"] == "CC BY-SA 4.0"
+lic = images.Openverse("", open_fetch).license_info(ov[0])
+assert "Cafe window" in lic["credit_html"] and "CC BY-SA 4.0" in lic["credit_html"] and "https://cc/by-sa/4.0/" in lic["credit_html"]
+
+cm = images.WikimediaCommons("", open_fetch).search("old roastery", "landscape", 3)
+assert len(cm) == 1 and cm[0].author == "Eve" and cm[0].extra["title"] == "Old roastery"   # the SVG row is skipped
+assert "CC BY 3.0" in images.WikimediaCommons("", open_fetch).license_info(cm[0])["credit_html"]
+
+fl = images.Flickr(FK, open_fetch).search("drip bar", "landscape", 3)
+assert fl[0].full == "https://live/55_b.jpg" and (fl[0].width, fl[0].height) == (1800, 1200)
+assert fl[0].page == "https://www.flickr.com/photos/12@N0/55/" and fl[0].description == "morning light"
+assert "CC BY 2.0" in images.Flickr(FK, open_fetch).license_info(fl[0])["credit_html"]
+
+# they go through the same pipeline: downloaded, resized, credited, never hotlinked
+ws4 = Path(tempfile.mkdtemp())
+r4 = images.process(ws4, [{"id": "hero", "purpose": "hero", "query": "cafe window", "orientation": "landscape",
+                           "text_overlay": True, "min_width": 1200}], PAL,
+                    [images.Openverse("", open_fetch)], log=logs.append)
+h4 = r4["images"]["hero"]
+assert not h4.fallback and h4.src == "images/hero-1600.jpg" and (ws4 / "images" / "hero-1600.jpg").is_file()
+assert h4.overlay.startswith("rgba(") and "CC BY-SA 4.0" in (ws4 / "ATTRIBUTION.md").read_text(encoding="utf-8")
+assert images.test_provider("openverse", open_fetch).startswith("OK:")
+assert images.test_provider("flickr", open_fetch) == "no key saved"
+
 print("image pipeline tests passed")

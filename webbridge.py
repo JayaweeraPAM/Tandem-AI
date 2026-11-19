@@ -588,7 +588,59 @@ class Api:
             info["uiux_version"] = (Path(UIUX_SKILL_DIR) / "BUNDLED.txt").read_text(encoding="utf-8").split("\n")[0]
         except OSError:
             pass
+        info["image_providers"] = self._image_providers()
         return info
+
+    # ── Settings > Design: stock photo providers (keys live in the OS keychain as img_<pid>) ───────────────────
+    def _image_providers(self) -> list:
+        import images
+        import secrets_store
+        cfg = _settings.get().data.get("images") or {}
+        out = []
+        for pid in images.ORDER:
+            p = images.POLICIES[pid]
+            out.append({"id": pid, "name": p.name, "needs_key": p.needs_key, "key_url": p.key_url, "note": p.note,
+                        "rate": p.rate, "hotlink": p.hotlink, "site": p.site,
+                        "enabled": bool((cfg.get(pid) or {}).get("enabled", True)),
+                        "has_key": bool(p.needs_key and secrets_store.has_key(images.key_id(pid)))})
+        return out
+
+    def set_image_provider(self, pid: str, enabled: bool) -> dict:
+        import images
+        if pid not in images.PROVIDERS:
+            return {"ok": False}
+        S = _settings.get()
+        with S._lock:
+            S.data.setdefault("images", {}).setdefault(pid, {})["enabled"] = bool(enabled)
+            S.save()
+        return {"ok": True, "design": self._design_info()}
+
+    def set_image_key(self, pid: str, key: str) -> dict:
+        """Saves under the img_<pid> credential id, so an image key can never overwrite a model provider's."""
+        import images
+        if pid not in images.PROVIDERS:
+            return {"ok": False, "error": "unknown image provider"}
+        if not images.POLICIES[pid].needs_key:
+            return {"ok": False, "error": f"{images.POLICIES[pid].name} needs no API key"}
+        return self.set_key(images.key_id(pid), key)
+
+    def open_image_key_page(self, pid: str) -> dict:
+        """Opens that provider's own 'get an API key' page. Only the URLs in images.POLICIES can be opened, so
+        the page cannot use this to launch a browser at an arbitrary address."""
+        import webbrowser
+        import images
+        url = images.POLICIES[pid].key_url if pid in images.POLICIES else ""
+        if not url.startswith("https://"):
+            return {"ok": False}
+        webbrowser.open(url)
+        return {"ok": True}
+
+    def test_image_provider(self, pid: str) -> dict:
+        import images
+        if pid not in images.PROVIDERS:
+            return {"ok": False, "message": "unknown image provider"}
+        msg = images.test_provider(pid)                     # already redacted, and never echoes the key
+        return {"ok": msg.startswith("OK"), "message": msg}
 
     def set_design(self, key: str, value) -> dict:
         """Settings > Design switches. uiux = UI/UX Pro Max design intelligence (on by default)."""

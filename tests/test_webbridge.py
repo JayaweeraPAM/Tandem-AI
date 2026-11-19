@@ -107,4 +107,26 @@ blob = json.dumps([provs, api.agents(), st]).lower()
 assert "api_key" not in blob and "sk-" not in blob
 r = api.set_role("reviewer", "", "", True)
 assert r["ok"] and [a for a in r["agents"] if a["role"] == "reviewer"][0]["same_as_planner"]
+
+# Settings > Design: stock photo providers. The page sees presence of a key, never a value, and an image key
+# is stored under img_<pid> so it can never overwrite a model provider's credential.
+from pathlib import Path  # noqa: E402
+
+import images  # noqa: E402
+import secrets_store  # noqa: E402
+ips = api.settings_get()["design"]["image_providers"]
+assert [p["id"] for p in ips] == list(images.ORDER)
+assert all({"id", "name", "needs_key", "has_key", "enabled", "note", "rate"} <= set(p) for p in ips)
+assert [p["needs_key"] for p in ips if p["id"] in ("openverse", "commons")] == [False, False]
+assert api.set_image_provider("flickr", False)["ok"] and not api.settings_get()["design"]["image_providers"][3]["enabled"]
+assert api.set_image_provider("nope", True)["ok"] is False and api.set_image_key("nope", "x")["ok"] is False
+assert api.set_image_key("openverse", "x")["ok"] is False          # keyless: nothing to store
+assert api.set_image_key("pexels", "PX-TEST-1")["ok"]
+assert secrets_store.get_key("img_pexels") == "PX-TEST-1" and not secrets_store.has_key("pexels")
+assert "PX-TEST-1" not in Path(settings.SETTINGS_FILE).read_text(encoding="utf-8")
+assert api.settings_get()["design"]["image_providers"][0]["has_key"] is True
+assert "PX-TEST-1" not in json.dumps(api.settings_get())
+assert api.set_image_key("pexels", "")["ok"] and not api.settings_get()["design"]["image_providers"][0]["has_key"]
+assert api.test_image_provider("flickr") == {"ok": False, "message": "no key saved"}
+assert api.open_image_key_page("commons")["ok"] is False           # only POLICIES urls, and Commons has none
 print("web bridge tests passed")

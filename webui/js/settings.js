@@ -47,12 +47,56 @@
           <button class="switch" role="switch" data-k="uiux" aria-label="UI/UX Pro Max" ${d.uiux_installed ? "" : "disabled"}></button></div>
         <div class="row-item"><span class="label"><span class="t-body-strong">React Bits components</span>
           <span class="sub">Animated components the Planner may use in React builds, within your tier's limits.</span></span>
-          <button class="switch" role="switch" data-k="reactbits" aria-label="React Bits components"></button></div></div>`;
+          <button class="switch" role="switch" data-k="reactbits" aria-label="React Bits components"></button></div></div>
+      <div class="sheet-label t-callout text-2">Stock photo providers</div>
+      <p class="text-2 t-callout">Real photographs for generated sites, fetched by the engine in this order and
+        credited in the footer and ATTRIBUTION.md. Openverse and Wikimedia Commons need no key; the others are
+        skipped until you save one. Keys are kept in the Windows Credential Manager, never in settings files or
+        logs.</p>
+      <div class="group">${(d.image_providers || []).map((p) => `<div class="prov-row" data-id="${p.id}">
+        <div class="prov-main"><span class="dot ${p.enabled ? "ok" : ""}"></span><span class="label"><span class="t-body-strong">${UI.esc(p.name)}</span>
+          <span class="sub">${UI.esc(p.note)}</span></span>
+          ${p.needs_key ? `<span class="badge ${p.has_key ? "ok" : ""}">${p.has_key ? "Key saved" : "No key"}</span>`
+                        : `<span class="badge ok">No key needed</span>`}
+          <button class="switch" role="switch" aria-label="Enable ${UI.esc(p.name)}"></button>${UI.icon("chevron-down", "sm")}</div>
+        <div class="prov-edit">
+          ${p.needs_key ? `<label class="edit-row"><span class="t-callout text-2">API key</span><input class="field" data-k="key" type="password" autocomplete="off" placeholder="${p.has_key ? "•••••••• saved (type to replace)" : "Paste key"}"></label>` : ""}
+          <div class="t-callout text-2">${p.hotlink ? "Hotlinked from the provider, as its terms require" : "Downloaded into images/"}; rate limit ${UI.esc(p.rate)}.</div>
+          <div class="tl-actions">${p.needs_key && p.key_url ? `<button class="btn" data-a="getkey">Get a key</button>` : ""}${p.needs_key && p.has_key ? `<button class="btn" data-a="forget">Remove key</button>` : ""}<button class="btn" data-a="test">Test</button>${p.needs_key ? `<button class="btn primary" data-a="save">Save</button>` : ""}</div>
+          <div class="t-callout prov-msg"></div></div></div>`).join("")}</div>`;
     ["uiux", "reactbits"].forEach((k) => UI.switch(body.querySelector(`[data-k="${k}"]`), !!d[k + "_on"], async (v) => {
       const r = await Bridge.call("set_design", k, v);
       if (r && r.design) data.design = r.design;
       UI.toast(`${k === "uiux" ? "UI/UX Pro Max" : "React Bits"} ${v ? "on" : "off"} for the next run`);
     }));
+    body.querySelectorAll(".prov-row").forEach((row) => {
+      const p = (d.image_providers || []).find((x) => x.id === row.dataset.id), msg = row.querySelector(".prov-msg");
+      UI.switch(row.querySelector(".switch"), p.enabled, async (v) => {
+        const r = await Bridge.call("set_image_provider", p.id, v);
+        if (r && r.design) data.design = r.design;
+        p.enabled = v;
+        row.querySelector(".dot").className = "dot " + (v ? "ok" : "");
+      });
+      row.querySelector(".prov-main").addEventListener("click", (e) => { if (!e.target.closest(".switch")) row.classList.toggle("open"); });
+      row.querySelectorAll("[data-a]").forEach((b) => (b.onclick = async () => {
+        if (b.dataset.a === "getkey") { Bridge.call("open_image_key_page", p.id); return; }
+        msg.className = "t-callout prov-msg text-2"; msg.textContent = "…";
+        if (b.dataset.a === "save") {
+          const keyEl = row.querySelector('[data-k="key"]');
+          if (!keyEl || !keyEl.value) { msg.textContent = "Paste a key first"; return; }
+          const r = await Bridge.call("set_image_key", p.id, keyEl.value);
+          keyEl.value = "";
+          if (!r || !r.ok) { msg.className = "t-callout prov-msg err-text"; msg.textContent = (r && r.error) || "Could not save the key"; return; }
+          App.openSettings();
+        } else if (b.dataset.a === "forget") {
+          await Bridge.call("set_image_key", p.id, ""); App.openSettings();
+        } else {
+          const r = await Bridge.call("test_image_provider", p.id);
+          msg.className = "t-callout prov-msg " + (r && r.ok ? "add" : "err-text");
+          msg.textContent = r ? r.message : "Test failed";
+        }
+      }));
+    });
   }
 
   function providers(body) {

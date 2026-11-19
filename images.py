@@ -1,6 +1,7 @@
 """Licensed stock photography for generated sites (an ENGINE step: no model ever touches an image URL).
 
-Providers: Pexels, Pixabay, Unsplash. Each has a Policy written from its published API terms (read 2026-11-17):
+Providers: Pexels, Pixabay, Unsplash, Flickr, Openverse, Wikimedia Commons. Each has a Policy written from its
+published API terms (Pexels/Pixabay/Unsplash read 2026-11-17; the rest 2026-11-19):
 
   Pexels   - auth `Authorization: <key>`; 200 req/h, 20k/month; show a prominent link to Pexels and credit the
              photographer when possible ("Photo by X on Pexels", linking the photo page). The docs say nothing
@@ -14,9 +15,18 @@ Providers: Pexels, Pixabay, Unsplash. Each has a Policy written from its publish
              images.unsplash.com URLs with &w= for the srcset. (Pixels are fetched in memory only, to measure
              overlay contrast.)
 
-Keys live in the Windows Credential Manager (secrets_store ids img_pexels / img_pixabay / img_unsplash), never in
-settings.json or logs. Without a key, or when every fetch fails, palette-coloured SVG art is generated and the run
-report says "no licensed images fetched"."""
+  Flickr   - `api_key` query param; 3600 req/h. Search is restricted to the licence ids that allow commercial
+             reuse (4, 5, 7, 9, 10); the CC ones REQUIRE naming the photographer and the licence, so the credit
+             line carries both. Downloaded into images/.
+  Openverse- NO KEY NEEDED (anonymous: 20 req/min, 200/day; a key only raises that). Aggregates CC and
+             public-domain images; `license_type=commercial` keeps results reusable. CC attribution requires the
+             title, author and licence name with a link, which license_info builds per result. Downloaded.
+  Commons  - Wikimedia Commons through the MediaWiki API; NO KEY NEEDED. Author and licence come from each
+             file's extmetadata (HTML, so it is stripped). Downloaded.
+
+Keys live in the Windows Credential Manager (secrets_store ids img_<provider>), never in settings.json or logs.
+Openverse and Commons work with no key at all, so a fresh install still gets real photographs; when every provider
+fails, palette-coloured SVG art is generated and the run report says "no licensed images fetched"."""
 from __future__ import annotations
 
 import io
@@ -47,20 +57,47 @@ class Policy:
     credit: str                    # attribution template
     site: str
     footer_credit_required: bool
+    needs_key: bool = True         # False: works with no API key (Openverse, Wikimedia Commons)
+    key_url: str = ""              # where the user gets a key
+    note: str = ""                 # one line shown in the settings tab
 
 
 POLICIES = {
     "pexels": Policy("Pexels", False, False, 0, "200/hour, 20,000/month",
                      'Photo by <a href="{author_url}">{author}</a> on <a href="{page}">Pexels</a>',
-                     "https://www.pexels.com", True),
+                     "https://www.pexels.com", True, key_url="https://www.pexels.com/api/",
+                     note="Free key, curated modern photography; the best default for landing pages."),
     "pixabay": Policy("Pixabay", False, False, 24, "100 per 60 s",
                       'Image by <a href="{author_url}">{author}</a> from <a href="{page}">Pixabay</a>',
-                      "https://pixabay.com", True),
+                      "https://pixabay.com", True, key_url="https://pixabay.com/api/docs/",
+                      note="Free key; search results are cached 24 h and files are stored locally, as its terms require."),
     "unsplash": Policy("Unsplash", True, True, 0, "50/hour demo, 1,000/hour production",
                        'Photo by <a href="{author_url}?utm_source=tandem_ai&utm_medium=referral">{author}</a> on '
                        '<a href="https://unsplash.com/?utm_source=tandem_ai&utm_medium=referral">Unsplash</a>',
-                       "https://unsplash.com", True),
+                       "https://unsplash.com", True, key_url="https://unsplash.com/developers",
+                       note="Free key; its terms require hotlinking, so these photos are not stored in the build."),
+    "openverse": Policy("Openverse", False, False, 1, "20 per minute, 200 per day (anonymous)",
+                        '"{title}" by <a href="{author_url}">{author}</a>, '
+                        '<a href="{license_url}">{license}</a>, via <a href="{page}">Openverse</a>',
+                        "https://openverse.org", True, needs_key=False,
+                        note="No key needed. Creative-Commons and public-domain images from 90+ sources; "
+                             "the licence name is put in the credit line, which CC requires."),
+    "commons": Policy("Wikimedia Commons", False, False, 1, "no published limit; be polite",
+                      '"{title}" by {author}, <a href="{license_url}">{license}</a>, '
+                      'via <a href="{page}">Wikimedia Commons</a>',
+                      "https://commons.wikimedia.org", True, needs_key=False,
+                      note="No key needed. Public-domain and CC media; strong for places, food, objects and history, "
+                           "weaker for polished commercial photography."),
+    "flickr": Policy("Flickr", False, False, 1, "3,600 per hour",
+                     '"{title}" by <a href="{author_url}">{author}</a>, '
+                     '<a href="{license_url}">{license}</a>, via <a href="{page}">Flickr</a>',
+                     "https://www.flickr.com", True, key_url="https://www.flickr.com/services/apps/create/apply/",
+                     note="Free key. Only commercially reusable Creative-Commons and public-domain photos are "
+                          "searched; attribution is mandatory."),
 }
+
+# Order the engine tries providers in: keyed, curated sources first, open archives as the fallback.
+ORDER = ("pexels", "unsplash", "pixabay", "flickr", "openverse", "commons")
 
 
 @dataclass
@@ -108,18 +145,27 @@ class ImageProvider:
     def search(self, query: str, orientation: str = "landscape", count: int = 6) -> List[Candidate]:
         raise NotImplementedError
 
+    def headers(self) -> dict:
+        """Extra headers for this provider's file downloads (Wikimedia asks for a descriptive User-Agent)."""
+        return {}
+
     def download(self, c: Candidate, width: int) -> bytes:
-        return self.fetch(self.sized_url(c, width), {})
+        return self.fetch(self.sized_url(c, width), self.headers())
 
     def sized_url(self, c: Candidate, width: int) -> str:
         return c.full
 
     def license_info(self, c: Candidate) -> dict:
         p = self.terms
+        name = c.extra.get("license") or f"{p.name} License"
         return {"provider": p.name, "author": c.author, "author_url": c.author_url, "page": c.page,
-                "license": f"{p.name} License", "credit_html": p.credit.format(author=c.author or p.name,
-                                                                              author_url=c.author_url or p.site,
-                                                                              page=c.page or p.site)}
+                "license": name,
+                "credit_html": p.credit.format(author=c.author or "Unknown author",
+                                               author_url=c.author_url or p.site,
+                                               page=c.page or p.site,
+                                               title=c.extra.get("title") or c.description[:60] or "Untitled",
+                                               license=name,
+                                               license_url=c.extra.get("license_url") or p.site)}
 
     def on_use(self, c: Candidate) -> None:
         pass
@@ -192,7 +238,185 @@ class Unsplash(ImageProvider):
                 pass
 
 
-PROVIDERS = {"pexels": Pexels, "pixabay": Pixabay, "unsplash": Unsplash}
+_CC_URL = {
+    "cc0": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "pdm": "https://creativecommons.org/publicdomain/mark/1.0/",
+}
+
+
+def _cc_url(code: str, version: str = "") -> str:
+    code = (code or "").lower()
+    if code in _CC_URL:
+        return _CC_URL[code]
+    if code.startswith("by"):
+        return f"https://creativecommons.org/licenses/{code}/{version or '4.0'}/"
+    return "https://creativecommons.org/"
+
+
+# Wikimedia's User-Agent policy asks every client to identify itself; a bare token draws tighter anon limits.
+WM_UA = f"{UA} (Wikimedia Commons content for a locally generated site; occasional single-file fetches)"
+
+# Wikimedia only renders thumbnails at these widths (HTTP 400 "Use thumbnail sizes listed on w.wiki/GHai").
+WM_WIDTHS = (320, 400, 640, 800, 1024, 1280, 1920, 2560)
+
+
+def wm_width(width: int) -> int:
+    return next((w for w in WM_WIDTHS if w >= width), WM_WIDTHS[-1])
+
+
+def _wikimedia_thumb(url: str, width: int) -> str:
+    """Wikimedia rate-limits anonymous downloads of original files (HTTP 429) but serves thumbnails freely, so
+    rewrite an upload.wikimedia.org file URL to its thumbnailed form. Any other URL is returned unchanged."""
+    m = re.match(r"https://upload\.wikimedia\.org/(wikipedia/[^/]+)/(\w/\w\w/(.+\.(?:jpg|jpeg|png)))$", url, re.I)
+    if not m:
+        return url
+    # thumb.wikimedia.org is the thumbnailer host the MediaWiki API itself hands out; the original file on
+    # upload.wikimedia.org is rate-limited for anonymous clients.
+    return (f"https://thumb.wikimedia.org/{m.group(1)}/thumb/{m.group(2)}"
+            f"/{wm_width(width)}px-{m.group(3).rsplit('/', 1)[-1]}")
+
+
+def _strip_html(s: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", s or "")).strip()
+
+
+class Openverse(ImageProvider):
+    """Openverse (openverse.org) aggregates Creative-Commons and public-domain images from 90+ sources.
+    Anonymous use needs no key (20 req/min, 200/day). The licence name and URL MUST appear in the credit
+    line, so license_info takes them from each result and the footer line carries them."""
+    pid = "openverse"
+    _cache: Dict[str, tuple] = {}
+
+    def search(self, query, orientation="landscape", count=6):
+        ar = {"landscape": "wide", "portrait": "tall", "square": "square"}.get(orientation, "wide")
+        q = urllib.parse.urlencode({"q": query[:200], "page_size": max(3, min(count, 20)), "mature": "false",
+                                    "license_type": "commercial", "aspect_ratio": ar})
+        hit = self._cache.get(q)
+        if hit and time.time() - hit[0] < 3600:
+            d = hit[1]
+        else:
+            d = self._json(f"https://api.openverse.org/v1/images/?{q}", {})
+            self._cache[q] = (time.time(), d)
+        out = []
+        for i, r in enumerate(d.get("results", [])[:count]):
+            lic = (r.get("license") or "").lower()
+            out.append(Candidate("openverse", str(r.get("id", "")), int(r.get("width") or 0),
+                                 int(r.get("height") or 0), r.get("thumbnail") or r.get("url", ""),
+                                 r.get("url", ""), r.get("creator", ""), r.get("creator_url", ""),
+                                 r.get("foreign_landing_url", ""), _strip_html(r.get("title", "")), "", i,
+                                 {"title": _strip_html(r.get("title", "")),
+                                  "license": f"CC {lic.upper()} {r.get('license_version', '')}".strip()
+                                  if lic.startswith("by") else (lic.upper() or "CC"),
+                                  "license_url": r.get("license_url") or _cc_url(lic, r.get("license_version", ""))}))
+        return [c for c in out if c.full]
+
+    def sized_url(self, c, width):
+        return _wikimedia_thumb(c.full, width)
+
+    def download(self, c, width):
+        url = self.sized_url(c, width)
+        return self.fetch(url, {"User-Agent": WM_UA} if "wikimedia.org" in url else {})
+
+
+class WikimediaCommons(ImageProvider):
+    """Wikimedia Commons via the MediaWiki API: no key, public-domain and CC media. Files are downloaded and
+    resized locally; credit (author + licence) comes from each file's extmetadata, which is HTML, so it is
+    stripped before it reaches the page."""
+    pid = "commons"
+    _cache: Dict[str, tuple] = {}
+
+    def search(self, query, orientation="landscape", count=6):
+        q = urllib.parse.urlencode({"action": "query", "format": "json", "formatversion": "2",
+                                    "generator": "search", "gsrsearch": f"filetype:bitmap {query}"[:300],
+                                    "gsrnamespace": "6", "gsrlimit": max(3, min(count * 2, 20)),
+                                    "prop": "imageinfo", "iiprop": "url|size|mime|extmetadata",
+                                    "iiurlwidth": str(wm_width(max(WIDTHS)))})
+        hit = self._cache.get(q)
+        if hit and time.time() - hit[0] < 3600:
+            d = hit[1]
+        else:
+            d = self._json(f"https://commons.wikimedia.org/w/api.php?{q}", self.headers())
+            self._cache[q] = (time.time(), d)
+        out = []
+        for i, p in enumerate((d.get("query") or {}).get("pages") or []):
+            info = (p.get("imageinfo") or [{}])[0]
+            if not info.get("url") or info.get("mime") not in ("image/jpeg", "image/png", "image/webp"):
+                continue
+            meta = info.get("extmetadata") or {}
+
+            def m(k):
+                return _strip_html((meta.get(k) or {}).get("value", ""))
+            title = re.sub(r"^File:|\.\w+$", "", p.get("title", "")).strip()
+            # Use the thumbnailer, never the original file: anonymous downloads of originals are rate-limited (429)
+            # and a 1600 px JPEG is all the page needs.
+            full = info.get("thumburl") or info["url"]
+            w = int(info.get("thumbwidth") or info.get("width") or 0)
+            h = int(info.get("thumbheight") or info.get("height") or 0)
+            if info.get("thumbwidth") and int(info["thumbwidth"]) > int(info.get("width") or 0):
+                full, w, h = info["url"], int(info["width"]), int(info.get("height") or 0)  # never upscale
+            preview = re.sub(r"/\d+px-", "/640px-", full) if "thumb" in full else full
+            out.append(Candidate("commons", str(p.get("pageid", "")), w, h, preview, full,
+                                 m("Artist") or "Wikimedia Commons", info.get("descriptionurl", ""),
+                                 info.get("descriptionurl", ""), m("ImageDescription")[:200] or title, "", i,
+                                 {"title": title, "license": m("LicenseShortName") or m("UsageTerms") or "see file page",
+                                  "license_url": (meta.get("LicenseUrl") or {}).get("value", "")
+                                  or info.get("descriptionurl", "")}))
+            if len(out) >= count:
+                break
+        return out
+
+    def headers(self):
+        return {"User-Agent": WM_UA}
+
+    def sized_url(self, c, width):
+        return c.full if "/thumb/" in c.full else _wikimedia_thumb(c.full, width)
+
+
+class Flickr(ImageProvider):
+    """Flickr photo search restricted to the licence ids that allow commercial reuse: 4 (CC BY), 5 (CC BY-SA),
+    7 (no known copyright restrictions), 9 (CC0) and 10 (Public Domain Mark). Attribution is mandatory for the
+    CC ones, so the credit line names the photographer and the licence."""
+    pid = "flickr"
+    LICENSES = {"4": ("CC BY 2.0", "https://creativecommons.org/licenses/by/2.0/"),
+                "5": ("CC BY-SA 2.0", "https://creativecommons.org/licenses/by-sa/2.0/"),
+                "7": ("No known copyright restrictions", "https://www.flickr.com/commons/usage/"),
+                "9": ("CC0 1.0", _CC_URL["cc0"]),
+                "10": ("Public Domain Mark 1.0", _CC_URL["pdm"])}
+
+    def search(self, query, orientation="landscape", count=6):
+        q = urllib.parse.urlencode({"method": "flickr.photos.search", "api_key": self.key, "text": query[:200],
+                                    "license": "4,5,7,9,10", "sort": "relevance", "safe_search": "1",
+                                    "media": "photos", "content_types": "0",
+                                    "extras": "url_l,url_c,url_m,owner_name,license,description,o_dims",
+                                    "per_page": max(3, min(count * 2, 30)), "format": "json",
+                                    "nojsoncallback": "1"})
+        d = self._json(f"https://api.flickr.com/services/rest/?{q}", {})
+        if d.get("stat") != "ok":
+            raise RuntimeError(f"flickr: {d.get('message') or d.get('stat')}")
+        out = []
+        for i, p in enumerate(((d.get("photos") or {}).get("photo") or [])):
+            for sz in ("l", "c", "m"):
+                if p.get(f"url_{sz}"):
+                    url, w, h = p[f"url_{sz}"], int(p.get(f"width_{sz}") or 0), int(p.get(f"height_{sz}") or 0)
+                    break
+            else:
+                continue
+            name, lic_url = self.LICENSES.get(str(p.get("license")), ("Flickr licence", self.terms.site))
+            owner = p.get("owner", "")
+            out.append(Candidate("flickr", str(p.get("id", "")), w, h, p.get("url_m") or url, url,
+                                 p.get("ownername") or owner, f"https://www.flickr.com/people/{owner}/",
+                                 f"https://www.flickr.com/photos/{owner}/{p.get('id', '')}/",
+                                 _strip_html((p.get("description") or {}).get("_content", ""))[:200]
+                                 or _strip_html(p.get("title", "")), "", i,
+                                 {"title": _strip_html(p.get("title", "")) or "Untitled", "license": name,
+                                  "license_url": lic_url}))
+            if len(out) >= count:
+                break
+        return out
+
+
+PROVIDERS = {"pexels": Pexels, "pixabay": Pixabay, "unsplash": Unsplash, "flickr": Flickr,
+             "openverse": Openverse, "commons": WikimediaCommons}
 
 
 def key_id(pid: str) -> str:
@@ -200,10 +424,15 @@ def key_id(pid: str) -> str:
 
 
 def enabled_providers(cfg: Optional[dict] = None, fetch: Fetch = http_get) -> List[ImageProvider]:
+    """Providers the engine may use, best first. A provider whose terms need no key (Openverse, Wikimedia
+    Commons) is used as soon as it is enabled; a keyed one only once its key is in the Credential Manager."""
     cfg = cfg if cfg is not None else _settings_images()
     out = []
-    for pid in ("pexels", "unsplash", "pixabay"):
+    for pid in ORDER:
         if not (cfg.get(pid) or {}).get("enabled", True):
+            continue
+        if not POLICIES[pid].needs_key:
+            out.append(PROVIDERS[pid]("", fetch))
             continue
         k = secrets_store.get_key(key_id(pid))
         if k:
@@ -220,14 +449,15 @@ def _settings_images() -> dict:
 
 
 def test_provider(pid: str, fetch: Fetch = http_get) -> str:
-    k = secrets_store.get_key(key_id(pid))
-    if not k:
+    k = secrets_store.get_key(key_id(pid)) if POLICIES[pid].needs_key else ""
+    if POLICIES[pid].needs_key and not k:
         return "no key saved"
     try:
-        n = len(PROVIDERS[pid](k, fetch).search("coffee cup", "landscape", 3))
+        prov = PROVIDERS[pid](k, fetch)
+        n = len(prov.search("coffee cup", "landscape", 3))
         return f"OK: {n} results"
     except Exception as e:
-        return "failed: " + (redact.redact(str(e)).replace(k, "***"))[:160]
+        return "failed: " + PROVIDERS[pid](k, fetch).scrub(e)[:160]
 
 
 # ── colour maths ──────────────────────────────────────────────────────────────────────────────

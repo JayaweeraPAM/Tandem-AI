@@ -1,5 +1,6 @@
 """Settings window: Providers tab (one card per provider) + General tab."""
 import threading
+import webbrowser
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox
@@ -348,32 +349,45 @@ class SettingsWindow(ctk.CTkToplevel):
         cfg = self.S.data.setdefault("images", {})
         ctk.CTkLabel(tab, text="Stock photo providers", text_color=T.TEXT,
                      font=ctk.CTkFont(size=14, weight="bold")).pack(anchor="w", padx=12, pady=(10, 0))
-        ctk.CTkLabel(tab, text="Real photos for generated sites, fetched by the engine (never scraped). Keys are "
-                               "stored in Windows Credential Manager, never in settings.json. Without a key the "
-                               "engine draws palette-coloured SVG art and says so in the report.",
+        ctk.CTkLabel(tab, text="Real photos for generated sites, fetched by the engine (never scraped) and tried in "
+                               "the order below. Keys are stored in Windows Credential Manager, never in "
+                               "settings.json. Openverse and Wikimedia Commons need no key at all; the others are "
+                               "skipped until you save one. If every enabled provider fails, the engine draws "
+                               "palette-coloured SVG art and says so in the report.",
                      text_color=T.TEXT_TERT, font=ctk.CTkFont(size=11), wraplength=640,
                      justify="left").pack(anchor="w", padx=12, pady=(0, 6))
         self.image_rows = {}
-        for pid, Prov in images.PROVIDERS.items():
+        for pid in images.ORDER:
             pol = images.POLICIES[pid]
             box = ctk.CTkFrame(tab, fg_color=T.BG_ELEV, corner_radius=8)
             box.pack(fill="x", padx=12, pady=4)
             top = ctk.CTkFrame(box, fg_color="transparent")
             top.pack(fill="x", padx=10, pady=(8, 2))
             var = ctk.BooleanVar(value=bool((cfg.get(pid) or {}).get("enabled", True)))
-            ctk.CTkSwitch(top, text=pol.name, variable=var,
+            ctk.CTkSwitch(top, text=pol.name, variable=var, width=170,
                           command=lambda p=pid, v=var: self._save_image_enabled(p, bool(v.get()))).pack(side="left")
             has = secrets_store.has_key(images.key_id(pid))
-            key = ctk.CTkEntry(top, width=260, show="•", fg_color=T.BG_ELEV_2,
-                               placeholder_text="key saved" if has else "API key")
-            key.pack(side="left", padx=8)
-            status = ctk.CTkLabel(top, text="key saved" if has else "no key", text_color=T.TEXT_TERT,
-                                  font=ctk.CTkFont(size=11))
-            ctk.CTkButton(top, text="Save", width=60, height=26,
-                          command=lambda p=pid, e=key, st=status: self._save_image_key(p, e, st)).pack(side="left")
+            key = None
+            if pol.needs_key:
+                key = ctk.CTkEntry(top, width=240, show="•", fg_color=T.BG_ELEV_2,
+                                   placeholder_text="key saved" if has else "API key")
+                key.pack(side="left", padx=8)
+                status = ctk.CTkLabel(top, text="key saved" if has else "no key", text_color=T.TEXT_TERT,
+                                      font=ctk.CTkFont(size=11))
+                ctk.CTkButton(top, text="Save", width=60, height=26,
+                              command=lambda p=pid, e=key, st=status: self._save_image_key(p, e, st)).pack(side="left")
+            else:
+                status = ctk.CTkLabel(top, text="no key needed", text_color=T.TEXT_TERT,
+                                      font=ctk.CTkFont(size=11))
             ctk.CTkButton(top, text="Test", width=60, height=26, fg_color=T.BG_ELEV_2, hover_color=T.BG_HOVER,
                           command=lambda p=pid, st=status: self._test_image_provider(p, st)).pack(side="left", padx=6)
+            if pol.key_url:
+                ctk.CTkButton(top, text="Get a key", width=80, height=26, fg_color="transparent",
+                              hover_color=T.BG_HOVER, text_color=T.TEXT_SEC,
+                              command=lambda u=pol.key_url: webbrowser.open(u)).pack(side="left")
             status.pack(side="left", padx=6)
+            ctk.CTkLabel(box, text=pol.note, text_color=T.TEXT_SEC, font=ctk.CTkFont(size=11), wraplength=620,
+                         justify="left").pack(anchor="w", padx=10, pady=(0, 2))
             ctk.CTkLabel(box, text=("Hotlinked from the provider (required by its terms)" if pol.hotlink else
                                     "Downloaded into images/ (the terms forbid permanent hotlinking or are silent)")
                          + f"; rate limit {pol.rate}; credit line added to the footer and ATTRIBUTION.md.",

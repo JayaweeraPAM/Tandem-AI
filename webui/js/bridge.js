@@ -64,14 +64,23 @@
     async settings_get() {
       const prov = (id, name, url, o = {}) => Object.assign({ id, name, base_url: url, enabled: true, needs_key: true, has_key: false, builtin: true }, o);
       const sw = ["#7a3a1c", "#283c9e", "#1e7d70", "#8a2f68", "#454a56", "#2c6a42"];
-      return { workspace: "C:\\Users\\you\\Documents\\AI Agent Builds\\build-20261117-152039", keep_alive: "30m", ui: {}, design: { uiux_on: true, uiux_installed: true, reactbits_on: true, uiux_version: "UI/UX Pro Max 2.15.0 (MIT, (c) 2024 Next Level Builder)" }, agent: { command_mode: "ask", project_allow: ["npm run *"], instructions: ["TANDEM.md"] },
+      return { workspace: "C:\\Users\\you\\Documents\\AI Agent Builds\\build-20261117-152039", keep_alive: "30m", ui: {}, design: { uiux_on: true, uiux_installed: true, reactbits_on: true, uiux_version: "UI/UX Pro Max 2.15.0 (MIT, (c) 2024 Next Level Builder)",
+          image_providers: [
+            { id: "pexels", name: "Pexels", needs_key: true, has_key: true, enabled: true, hotlink: false, rate: "200/hour, 20,000/month", key_url: "https://www.pexels.com/api/", note: "Free key, curated modern photography; the best default for landing pages." },
+            { id: "unsplash", name: "Unsplash", needs_key: true, has_key: false, enabled: true, hotlink: true, rate: "50/hour demo, 1,000/hour production", key_url: "https://unsplash.com/developers", note: "Free key; its terms require hotlinking, so these photos are not stored in the build." },
+            { id: "pixabay", name: "Pixabay", needs_key: true, has_key: false, enabled: true, hotlink: false, rate: "100 per 60 s", key_url: "https://pixabay.com/api/docs/", note: "Free key; search results are cached 24 h and files are stored locally, as its terms require." },
+            { id: "flickr", name: "Flickr", needs_key: true, has_key: false, enabled: true, hotlink: false, rate: "3,600 per hour", key_url: "https://www.flickr.com/services/apps/create/apply/", note: "Free key. Only commercially reusable Creative-Commons and public-domain photos are searched; attribution is mandatory." },
+            { id: "openverse", name: "Openverse", needs_key: false, has_key: false, enabled: true, hotlink: false, rate: "20 per minute, 200 per day (anonymous)", key_url: "", note: "No key needed. Creative-Commons and public-domain images from 90+ sources; the licence name is put in the credit line, which CC requires." },
+            { id: "commons", name: "Wikimedia Commons", needs_key: false, has_key: false, enabled: true, hotlink: false, rate: "no published limit; be polite", key_url: "", note: "No key needed. Public-domain and CC media; strong for places, food, objects and history, weaker for polished commercial photography." }] }, agent: { command_mode: "ask", project_allow: ["npm run *"], instructions: ["TANDEM.md"] },
         wallpaper: { preset: "Ember", path: "", blur: 18, dim: 0.55, reduce_effects: false },
         presets: ["Ember", "Midnight", "Aurora", "Dusk", "Graphite", "Forest"].map((n, i) => ({ name: n, thumb: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><defs><radialGradient id='g' cx='.3' cy='.3'><stop offset='0' stop-color='#fff' stop-opacity='.35'/><stop offset='1' stop-color='#000' stop-opacity='0'/></radialGradient></defs><rect width='160' height='90' fill='${sw[i]}'/><rect width='160' height='90' fill='url(#g)'/></svg>`).replace(/'/g, "%27")}` })),
         providers: [prov("ollama", "Ollama", "http://localhost:11434", { local: true, needs_key: false }), prov("groq", "Groq", "https://api.groq.com/openai/v1", { has_key: true }),
           prov("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", { has_key: true }), prov("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1"),
           prov("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", { enabled: false }), prov("anthropic", "Anthropic", "https://api.anthropic.com", { enabled: false })] };
     },
-    async set_provider() { return { ok: true }; }, async set_design() { return { ok: true }; }, async set_command_mode() { return { ok: true }; }, async instructions_file() { return { ok: true, path: "TANDEM.md" }; },
+    async set_provider() { return { ok: true }; }, async set_design() { return { ok: true }; },
+    async set_image_provider() { return { ok: true }; }, async set_image_key() { return { ok: true }; },
+    async test_image_provider() { return { ok: true, message: "OK: 3 results" }; }, async open_image_key_page() { return { ok: true }; }, async set_command_mode() { return { ok: true }; }, async instructions_file() { return { ok: true, path: "TANDEM.md" }; },
     async permissions_get() { return { mode: "ask", workspace: "build", rules: [
       { kind: "allow", rule: "Bash(npm run *)", scope: "local" }, { kind: "ask", rule: "Edit(package.json)", scope: "project" },
       { kind: "deny", rule: "Read(./.env)", scope: "user" }], safe: ["Bash(npm run build)", "Bash(git diff *)"], deny: ["Bash(git push *)"] }; },
