@@ -85,7 +85,10 @@
   };
 
   /* ── boot ──────────────────────────────────────────────────────────────── */
-  document.addEventListener("DOMContentLoaded", async () => {
+  /* index.html loads these files dynamically (cache-busting), so DOMContentLoaded may already have fired by
+     the time this runs: boot straight away in that case, or the app would never start. */
+  const onReady = (fn) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", fn) : fn());
+  onReady(async () => {
     App.hydrateIcons();
     $("#sidebarToggle").innerHTML = UI.icon("panel-left");
     App.views = UI.segmented($("#views"), (v) => App.showView(v));

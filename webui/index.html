@@ -3,11 +3,19 @@
 <head>
 <meta charset="utf-8">
 <title>Tandem AI</title>
-<link rel="stylesheet" href="css/tokens.css">
-<link rel="stylesheet" href="css/base.css">
-<link rel="stylesheet" href="css/components.css">
-<link rel="stylesheet" href="css/app.css">
-<link rel="stylesheet" href="css/theme.css">
+<script>
+/* WebView2 keeps a persistent HTTP cache (tandem_web starts it with private_mode=False), so an edited
+   css/*.css or js/*.js can keep loading from the last run even after restarting the app. These files are
+   local, so re-fetching them costs nothing: every launch gets its own query string and therefore the file
+   as it is on disk right now. TANDEM_V is also used by the script loader at the end of <body>. */
+window.TANDEM_V = "?v=" + Date.now();
+["css/tokens.css", "css/base.css", "css/components.css", "css/app.css", "css/theme.css"].forEach(function (href) {
+  var l = document.createElement("link");
+  l.rel = "stylesheet";
+  l.href = href + window.TANDEM_V;
+  document.head.appendChild(l);
+});
+</script>
 </head>
 <body>
 <div class="backdrop"></div><div class="backdrop-dim"></div>
@@ -61,13 +69,16 @@
   </footer>
 </div>
 
-<script src="js/ui.js"></script>
-<script src="js/bridge.js"></script>
-<script src="js/app.js"></script>
-<script src="js/sidebar.js"></script>
-<script src="js/agent.js"></script>
-<script src="js/inspector.js"></script>
-<script src="js/views.js"></script>
-<script src="js/settings.js"></script>
+<script>
+/* Same cache-busting as the stylesheets above. async = false keeps them running in this order, which they
+   rely on: ui.js and bridge.js define the globals the rest use. */
+["js/ui.js", "js/bridge.js", "js/app.js", "js/sidebar.js", "js/agent.js", "js/inspector.js", "js/views.js",
+ "js/settings.js"].forEach(function (src) {
+  var s = document.createElement("script");
+  s.src = src + window.TANDEM_V;
+  s.async = false;
+  document.body.appendChild(s);
+});
+</script>
 </body>
 </html>
