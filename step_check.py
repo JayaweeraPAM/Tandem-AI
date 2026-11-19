@@ -122,7 +122,7 @@ def check_html(ws: Path, rel: str, spec_text: str) -> List[str]:
     return fails
 
 
-COVERAGE_CODES = ("css-missing-class", "hamburger")     # whole-page checks: only once the file is FINAL in the plan
+COVERAGE_CODES = ("css-missing-class", "hamburger", "css-hidden-forever")     # whole-page checks: only once the file is FINAL in the plan
 
 
 def later_files(plan, step) -> set:

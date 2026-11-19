@@ -85,6 +85,22 @@ assert autofix.wire_styles(ws_css) == []                                        
 (ws_css / "extra.css").write_text("b{color:red}\n", encoding="utf-8")
 assert autofix.wire_styles(ws_css) == []
 
+# content the stylesheet hides that nothing ever reveals: the sections render blank and no browser check can
+# tell you why. A class the script does know about, and a hiding rule for a class the page never uses, are fine.
+ws_hid = Path(tempfile.mkdtemp())
+(ws_hid / "index.html").write_text(
+    '<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body>'
+    '<section class="fade-in"><h2>Our story</h2></section><div class="nav-overlay">menu</div>'
+    '<script src="script.js"></script></body></html>', encoding="utf-8")
+(ws_hid / "style.css").write_text(
+    ".fade-in { opacity: 0; transition: opacity .6s; }\n.fade-in.visible { opacity: 1; }\n"
+    ".nav-overlay { opacity: 0; }\n.nav-overlay.open { opacity: 1; }\n.dead { opacity: 0; }\n", encoding="utf-8")
+(ws_hid / "script.js").write_text('document.querySelector(".nav-overlay").classList.add("open");\n', encoding="utf-8")
+hidden = [f for f in lint.lint_project(ws_hid, final=True) if f.code == "css-hidden-forever"]
+assert [f.file for f in hidden] == ["style.css"] and "'fade-in'" in hidden[0].msg, [f.msg for f in hidden]
+assert "nav-overlay" not in hidden[0].msg and "dead" not in hidden[0].msg
+assert "css-hidden-forever" in step_check.COVERAGE_CODES, "only once the stylesheet is final in the plan"
+
 # non-breaking hyphens become real hyphens, not glued words
 assert autofix.sanitize("self‑discipline, heart‑healthy, eco­friendly")[0] == \
     "self-discipline, heart-healthy, ecofriendly"

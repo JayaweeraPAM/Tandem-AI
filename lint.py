@@ -14,6 +14,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+import autofix
 import write_guard
 
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
@@ -621,6 +622,9 @@ CATEGORY_FIELD = re.compile(r"""\bcategory\s*:\s*['"`]([^'"`]{1,40})['"`]""")
 COMPOUND = re.compile(r"\.([A-Za-z_][\w-]*)\.([A-Za-z_][\w-]*)")
 THEME_CLASS = re.compile(r"(?:dark|light)(?:-mode|-theme)?|theme-(?:dark|light)")
 STATE_ONLY = re.compile(r"(?:js|is|has)-[\w-]+|hidden|active|open|show|shown|visible|selected|expanded")
+# declarations that make content invisible on the page (display:none is left out: menus and dialogs use it
+# legitimately, and a reveal for those is usually a media query this check cannot read)
+HIDES_CONTENT = re.compile(r"(?:^|;)\s*(?:opacity\s*:\s*0(?:\.0*)?\s*(?:;|$)|visibility\s*:\s*hidden)", re.I | re.M)
 
 
 def _contract_checks(ws: Path, html_text: str, h, css_text: Dict[str, str], js_text: Dict[str, str]) -> List[Finding]:
@@ -686,6 +690,36 @@ def _contract_checks(ws: Path, html_text: str, h, css_text: Dict[str, str], js_t
                                    f"filter '{m.group(1)}' matches none of the categories in "
                                    f"{cat_file}: ({', '.join(sorted(cats))}), so that tab always shows an empty list",
                                    "use exactly the categories in the data for the tabs", code="filter-data"))
+    # 5b. content the stylesheet hides by default that nothing ever reveals
+    #     (.fade-in { opacity: 0 } + .fade-in.visible { opacity: 1 }, while the script observes .reveal: every
+    #     one of those sections stays invisible, and check 3 above misses it because some OTHER element's
+    #     script does use the word 'visible')
+    if h is not None and css_text:
+        reported = set()
+        for name, css in css_text.items():
+            for _gap, rule in autofix.split_rules(css)[0]:
+                m = autofix.RULE_HEAD.match(rule.strip())
+                if not m or m.group(1).strip().startswith("@"):
+                    continue
+                body = rule[rule.index("{") + 1:rule.rindex("}")] if "{" in rule and "}" in rule else ""
+                if not HIDES_CONTENT.search(body):
+                    continue
+                for part in m.group(1).split(","):
+                    cm = re.fullmatch(r"\.([A-Za-z_][\w-]*)", part.strip())
+                    cls = cm.group(1) if cm else ""
+                    if not cls or cls in reported or cls not in h.classes:
+                        continue
+                    # revealed by the page itself (hover/focus/checked/target/media query), or by a script that
+                    # knows about this class at all - either is enough; we only report the hopeless case
+                    if re.search(rf"\.{re.escape(cls)}(?![\w-])\s*[:\[]", css) or \
+                            re.search(rf"""['"`.\s]{re.escape(cls)}['"`\s]""", js_all):
+                        continue
+                    reported.add(cls)
+                    out.append(Finding(name, css[:css.index(rule)].count("\n") + 1 if rule in css else 1,
+                                       f"elements with class '{cls}' are hidden by this rule and nothing ever "
+                                       f"reveals them: no script mentions '{cls}', so that content never appears",
+                                       f"either drop the hiding declaration, or have the script add the class "
+                                       f"that reveals .{cls}", code="css-hidden-forever"))
     # 5. no random photo services (an unrelated picture on every load)
     for name, src in [("index.html", html_text)] + list(js_text.items()) + list(css_text.items()):
         mm = RANDOM_IMG.search(src or "")
