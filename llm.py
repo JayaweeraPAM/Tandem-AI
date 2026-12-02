@@ -55,6 +55,16 @@ def fetch_models(pid: str) -> List[str]:
     return models
 
 
+def fetch_models_info(pid: str) -> List[dict]:
+    """Live fetch with metadata (context length, price, size where the server reports them). Also refreshes the
+    id cache, so a model the server just loaded shows up everywhere. Raises ProviderError."""
+    info = get_provider(pid).list_models_info()
+    settings.get().cache_models(pid, [m["id"] for m in info])
+    with _lock:
+        status[pid] = ("ok", status.get(pid, ("", 0, ""))[1], f"{len(info)} models")
+    return info
+
+
 def models_for(pid: str) -> List[str]:
     return settings.get().cached_models(pid)
 

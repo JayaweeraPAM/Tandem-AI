@@ -145,6 +145,11 @@ class LLMProvider:
     def list_models(self, timeout: float = 10) -> List[str]:
         raise NotImplementedError
 
+    def list_models_info(self, timeout: float = 10) -> List[dict]:
+        """[{id, context, free, price_in, price_out, size_gb}] with whatever the server reports; missing values are
+        None. The default is the plain id list, so a provider that reports nothing extra still works."""
+        return [_model_info(m) for m in self.list_models(timeout=timeout)]
+
     def test_connection(self, timeout: float = 10) -> Tuple[bool, int, str]:
         """Returns (ok, latency_ms, message). Never raises."""
         t0 = time.time()
@@ -311,6 +316,24 @@ class OllamaProvider(LLMProvider):
         d = self._json(self._request("GET", f"{self.base}/api/tags", timeout=timeout))
         return [m["name"] for m in d.get("models", []) if m.get("name")]
 
+    def list_models_info(self, timeout=10):
+        d = self._json(self._request("GET", f"{self.base}/api/tags", timeout=timeout))
+        return [_model_info(m["name"], size_gb=round(m["size"] / 1e9, 1) if isinstance(m.get("size"), (int, float)) else None)
+                for m in d.get("models", []) if m.get("name")]
+
+
+def _model_info(mid: str, context=None, price_in=None, price_out=None, size_gb=None) -> dict:
+    def num(v):
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return None
+    pi, po = num(price_in), num(price_out)
+    free = bool(mid.endswith(":free") or (pi == 0 and po == 0))
+    ctx = num(context)
+    return {"id": mid, "context": int(ctx) if ctx else None, "free": free,
+            "price_in": pi, "price_out": po, "size_gb": size_gb}
+
 
 # ── OpenAI-compatible ─────────────────────────────────────────────────────
 
@@ -422,6 +445,28 @@ class OpenAICompatProvider(LLMProvider):
             if mid:
                 ids.append(str(mid).removeprefix("models/"))   # Gemini prefixes ids
         return sorted(set(ids))
+
+    def list_models_info(self, timeout=10):
+        """OpenRouter reports context_length + pricing, llama.cpp meta.n_ctx_train, vLLM max_model_len."""
+        d = self._json(self._request("GET", f"{self.base}/models", timeout=timeout))
+        out = {}
+        for m in d.get("data") or d.get("models") or []:
+            if not isinstance(m, dict):
+                if m:
+                    out[str(m)] = _model_info(str(m))
+                continue
+            mid = m.get("id") or m.get("name")
+            if not mid:
+                continue
+            mid = str(mid).removeprefix("models/")
+            meta = m.get("meta") if isinstance(m.get("meta"), dict) else {}
+            pricing = m.get("pricing") if isinstance(m.get("pricing"), dict) else {}
+            ctx = (m.get("context_length") or m.get("max_model_len") or m.get("inputTokenLimit")
+                   or meta.get("n_ctx_train"))
+            size = meta.get("size")
+            out[mid] = _model_info(mid, ctx, pricing.get("prompt"), pricing.get("completion"),
+                                   round(size / 1e9, 1) if isinstance(size, (int, float)) else None)
+        return sorted(out.values(), key=lambda x: x["id"])
 
 
 # ── Anthropic ─────────────────────────────────────────────────────────────

@@ -326,13 +326,39 @@ class Api:
             same = role == "reviewer" and (r.get("use_planner") or not r.get("model"))
             eff = llm.resolve_role(role)
             pid = eff.get("provider", "")
+            cfg = cfgs.get(pid)
+            local = bool(cfg and cfg.local)
+            cached = llm.models_for(pid) if local else []
             out.append({"role": role, "same_as_planner": bool(same), "provider": pid,
                         "provider_name": cfgs[pid].name if pid in cfgs else pid, "model": eff.get("model", ""),
                         "online": llm.status.get(pid, ("",))[0] == "ok",
+                        "local": local, "kind": cfg.kind if cfg else "",
+                        # is the model on the server's list? None = unknown (nothing cached yet)
+                        "loaded": (eff.get("model", "") in cached) if cached else None,
+                        "num_ctx": eff.get("num_ctx") or 0,
+                        "vram_gb": self.vram_gb(),
+                        "reasoning": bool(llm.is_thinking_model(eff.get("model", "")) or "gpt-oss" in (eff.get("model", "") or "").lower()),
                         "warning": self._warning(role, eff, cfgs.get(pid)),
                         "fix": role == "coder" and bool(self._warning(role, eff, cfgs.get(pid)))
                         and eff.get("model") != RECOMMENDED_CODER})
         return out
+
+    _vram_cache = (0.0, None)
+
+    @staticmethod
+    def vram_gb() -> Optional[float]:
+        """Detected total GPU memory in GB (None without an NVIDIA GPU). nvidia-smi is slow: cached for 30 s."""
+        t, v = Api._vram_cache
+        if time.time() - t < 30:
+            return v
+        try:
+            from telemetry import gpu_snapshot
+            total = gpu_snapshot().get("vram_total") or 0
+            v = round(total / 1024, 1) if total else None
+        except Exception:
+            v = None
+        Api._vram_cache = (time.time(), v)
+        return v
 
     @staticmethod
     def _warning(role, eff, cfg) -> str:
@@ -341,7 +367,7 @@ class Api:
             return ""
         import vram
         msgs = []
-        w = vram.warning(eff.get("model", ""), eff.get("num_ctx") or 0, 8.0)
+        w = vram.warning(eff.get("model", ""), eff.get("num_ctx") or 0, Api.vram_gb() or 8.0)
         if w:
             msgs.append(w)
         m = (eff.get("model") or "").lower()
@@ -351,7 +377,8 @@ class Api:
         return " ".join(msgs)
 
     def providers(self) -> List[dict]:
-        return [{"id": pid, "name": c.name} for pid, c in llm.configs().items() if c.enabled]
+        return [{"id": pid, "name": c.name, "local": c.local, "kind": c.kind}
+                for pid, c in llm.configs().items() if c.enabled]
 
     def models(self, pid: str) -> List[str]:
         models = llm.models_for(pid)
@@ -361,6 +388,52 @@ class Api:
             except Exception:
                 models = []
         return models[:300]
+
+    def models_info(self, pid: str, refresh: bool = False) -> dict:
+        """Models with metadata for the picker: {"ok", "models": [{id, context, free, price_in, price_out,
+        size_gb}], "error"}. Local servers are always asked live (a model loaded a minute ago must show up); cloud
+        lists come from the cache unless `refresh`. Falls back to the cached ids when the server cannot be reached."""
+        cfg = llm.configs().get(pid)
+        if cfg is None:
+            return {"ok": False, "models": [], "error": f"Unknown provider {pid}"}
+        cached = llm.models_for(pid)
+        if cached and not refresh and not cfg.local:
+            return {"ok": True, "models": [{"id": m, "context": None, "free": m.endswith(":free"), "price_in": None,
+                                            "price_out": None, "size_gb": None} for m in cached[:2000]]}
+        try:
+            info = llm.fetch_models_info(pid)
+            return {"ok": True, "models": info[:2000]}
+        except Exception as e:
+            msg = redact.redact(str(getattr(e, "message", e)))
+            return {"ok": False, "error": msg, "models": [{"id": m, "context": None, "free": m.endswith(":free"),
+                                                         "price_in": None, "price_out": None, "size_gb": None}
+                                                        for m in cached[:2000]]}
+
+    _PREF_KEYS = ("model_recents", "fit_dismissed")
+
+    def pref_get(self, key: str) -> str:
+        if key not in self._PREF_KEYS:
+            return ""
+        v = _settings.get().data.get("ui", {}).get("pref_" + key, "")
+        return v if isinstance(v, str) else ""
+
+    def pref_set(self, key: str, value: str) -> dict:
+        """Small UI preferences (recent models, dismissed warnings) kept in settings: the page's own storage is a
+        throw-away profile, so localStorage would forget them on the next launch."""
+        if key not in self._PREF_KEYS or not isinstance(value, str) or len(value) > 20000:
+            return {"ok": False}
+        _settings.get().set_ui(**{"pref_" + key: value})
+        return {"ok": True}
+
+    def pick_gguf(self) -> dict:
+        """File dialog for a .gguf; the role is pointed at the file's name (what llama-server reports as its model)."""
+        import webview
+        if not self._window:
+            return {"ok": False, "error": "No window"}
+        res = self._window.create_file_dialog(webview.OPEN_DIALOG, file_types=("GGUF models (*.gguf)", "All files (*.*)"))
+        if not res:
+            return {"ok": False}
+        return {"ok": True, "path": res[0], "name": os.path.basename(res[0])}
 
     def _default_model(self, pid: str) -> str:
         """A model to start a provider on when the user picked the provider but no model yet."""
@@ -412,6 +485,7 @@ class Api:
         vram_pct = round(100 * g["vram_used"] / g["vram_total"]) if g["vram_total"] else None
         return {"cpu": round(cpu_pct), "gpu": g["util"], "vram": vram_pct, "ram": round(psutil.virtual_memory().percent),
                 "vram_text": f"{g['vram_used'] / 1024:.1f} / {g['vram_total'] / 1024:.0f} GB" if g["vram_total"] else "n/a",
+                "vram_total_gb": round(g["vram_total"] / 1024, 1) if g["vram_total"] else None,
                 "gpu_temp": g["temp"], "cpu_temp": cpu_temperature(), "power": round(cpu_pw + g["power"], 1)}
 
     def memory(self) -> dict:
@@ -512,7 +586,6 @@ class Api:
         b = wallpaper.web_backdrop(cfg, (w, h))
         if b is not None:
             b["preset"] = "" if cfg.get("path") else cfg.get("preset", "")
-            b["emblem"] = b["preset"] == "Neural"       # the page lines its hero up under the wallpaper's emblem
         return b
 
     # ── settings sheet ────────────────────────────────────────────────────────────
@@ -533,7 +606,7 @@ class Api:
             except Exception:
                 presets.append({"name": name, "thumb": ""})
         return {"providers": provs, "wallpaper": S.wallpaper(), "presets": presets,
-                "ui": {k: v for k, v in S.data.get("ui", {}).items() if isinstance(v, (bool, int, float, str))},
+                "ui": {k: v for k, v in S.data.get("ui", {}).items() if isinstance(v, (bool, int, float, str)) and not k.startswith("pref_")},
                 "keep_alive": S.keep_alive, "workspace": self.ui.current_workspace_path,
                 "design": self._design_info(), "agent": self._agent_info()}
 
@@ -845,7 +918,7 @@ class Api:
 
     # ── changes / diff ────────────────────────────────────────────────────────────
     def changes(self) -> List[dict]:
-        from diff_view import build_diff
+        from diff_util import build_diff
         with self.ui._changes_lock:
             items = list(self.ui.changes.values())
         out = []
@@ -859,7 +932,7 @@ class Api:
         return self.ui.changes.get(os.path.normcase(str(self._abs(rel))))
 
     def diff(self, rel: str) -> dict:
-        from diff_view import build_diff
+        from diff_util import build_diff
         try:
             ch = self._change(rel)
         except ValueError as e:
