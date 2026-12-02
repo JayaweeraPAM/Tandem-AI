@@ -85,7 +85,7 @@ if errorlevel 1 (echo Proxy check FAILED. Make sure this file stays inside the T
 echo.
 echo ============================================================
 echo  DONE.
-echo   Start the app :  %PY% agent.py      (classic UI: %PY% agent.py --classic)
+echo   Start the app :  %PY% agent.py
 echo   Then in the app: Settings ^> Coding Engine ^> Claude Code CLI
 echo   Set the upstream to your LOCAL model server (e.g. llama.cpp
 echo   host + port 9931). Tandem starts the proxy itself on

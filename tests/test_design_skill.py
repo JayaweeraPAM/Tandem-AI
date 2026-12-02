@@ -66,35 +66,3 @@ S.set_design(skill_path="")
 (design_skill.CLAUDE_SKILL_DIR / "SKILL.md").write_text("word " * 3000, encoding="utf-8")
 assert design_skill.reload()["source"] == "bundled"            # too big: ignored silently
 print("design skill loader tests passed")
-
-# ── the Reload button in Settings > Design ─────────────────────────────────────
-import agent  # noqa: E402
-
-(design_skill.CLAUDE_SKILL_DIR / "SKILL.md").unlink()
-a = agent.AgentGUI()
-res = {}
-
-
-def go():
-    a.open_settings()
-    w = a._settings_win
-    res["status0"] = w.skill_status.cget("text")
-    ov.write_text("# Edited\n" + "word " * 50, encoding="utf-8")
-    w.skill_path.insert(0, str(ov))
-    w._save_skill_path()                                       # same code path as Browse/Return
-    res["status1"] = w.skill_status.cget("text")
-    ov.write_text("# Edited again\n" + "word " * 70, encoding="utf-8")
-    w.reload_skill()                                           # what the Reload button calls
-    res["status2"] = w.skill_status.cget("text")
-    res["switch"] = w.use_skill_var.get()
-    a.destroy()
-
-
-a.after(800, go)
-a.update()
-a.mainloop()
-print(res)
-assert "bundled" in res["status0"] and f"{len(bundled.split())} words" in res["status0"]
-assert "override" in res["status1"] and "52 words" in res["status1"]
-assert "73 words" in res["status2"] and res["switch"] is True
-print("design skill Reload UI test passed")

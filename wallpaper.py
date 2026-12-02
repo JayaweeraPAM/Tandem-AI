@@ -1,12 +1,7 @@
-"""Wallpaper + glass system for the Tk UI.
+"""Wallpaper system for the web UI.
 
-Tk has no backdrop-filter, so "glass" is built from three layers:
-  1. a full-window wallpaper image, blurred and dimmed in code (rendered LARGER than the window and cropped, so the
-     blur never shows dark edges: the same effect as a -20px inset),
-  2. gutters between floating panels (the 8px grid) that show that wallpaper,
-  3. panels tinted from the wallpaper under them: panel colour = theme colour blended with the local average colour
-     of the blurred wallpaper at `panel_alpha`. Low alpha = more wallpaper colour; 1.0 = the solid theme colour.
-"Reduce effects" skips the wallpaper and blur entirely and uses the solid theme colours (no re-baking of anything).
+The wallpaper (the bundled Dune image, a picked image, or none) is blurred ONCE in Python and used as the page
+background; dim and glass are applied by CSS. "Reduce effects" skips the wallpaper and blur entirely.
 
 Settings live in settings.design["wallpaper"]; the image itself is copied into the app's user-data folder (so it
 survives the original moving) and downscaled to <= 1920 px wide. Only the PATH is stored/exported, never pixels."""
@@ -15,7 +10,7 @@ from __future__ import annotations
 import math
 import shutil
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -26,23 +21,16 @@ MAX_W = 1920
 RENDER_MAX_W = 1280                       # the on-screen backdrop is rendered at most this wide, then scaled
 BLEED = 20                                # px of image beyond every edge, so blur edges are never visible
 
-DEFAULT_PRESET = "Neural"                 # the bundled image wallpaper; the app's look is tuned to it
+DEFAULT_PRESET = "Dune"                   # the bundled image wallpaper; the app's look is tuned to it
 NONE = "none"                             # preset value for "no wallpaper" (empty means "use the default")
 ASSET_DIR = Path(__file__).resolve().parent / "assets" / "wallpapers"
 DEFAULTS = {"path": "", "preset": "", "blur": 18, "dim": 0.55, "panel_alpha": 0.62, "panel_blur": 16,
             "reduce_effects": False, "rev": 0}
 LIMITS = {"blur": (0, 40), "dim": (0.0, 0.9), "panel_alpha": (0.2, 0.9), "panel_blur": (0, 30)}
 
-# built-in presets: name -> (base gradient start, end, blob colours)
+# the one bundled wallpaper (assets/wallpapers); "look" = the blur/dim it is designed for
 PRESETS: Dict[str, dict] = {
-    # image presets ship in assets/wallpapers; "look" = the blur/dim they are designed for (applied when picked)
-    "Neural": {"file": "neural.jpg", "look": {"blur": 0, "dim": 0.22}},
-    "Ember": {"a": (70, 30, 18), "b": (170, 88, 36), "blobs": [(255, 170, 80), (190, 70, 40)]},
-    "Midnight": {"a": (16, 24, 64), "b": (60, 84, 190), "blobs": [(96, 160, 255), (150, 100, 240)]},
-    "Aurora": {"a": (10, 56, 60), "b": (30, 150, 130), "blobs": [(70, 230, 170), (80, 210, 240)]},
-    "Dusk": {"a": (60, 24, 76), "b": (170, 60, 120), "blobs": [(255, 110, 150), (180, 150, 255)]},
-    "Graphite": {"a": (30, 32, 40), "b": (92, 98, 114), "blobs": [(150, 156, 172), (100, 106, 122)]},
-    "Forest": {"a": (16, 50, 30), "b": (60, 130, 80), "blobs": [(110, 200, 130), (220, 210, 120)]},
+    "Dune": {"file": "dune.jpg", "look": {"blur": 8, "dim": 0.36}},
 }
 
 
@@ -78,30 +66,21 @@ def normalize(cfg: Optional[dict]) -> dict:
 
 # ── image sources ─────────────────────────────────────────────────────────────────────────────
 def make_preset(name: str, size: Optional[Tuple[int, int]] = None) -> Image.Image:
-    """The preset at `size` (cover-cropped); an image preset with no size comes back at its native resolution."""
+    """The preset at `size` (cover-cropped); with no size it comes back at its native resolution.
+    A missing asset gives a plain dark-amber gradient, never an error."""
     p = PRESETS[name]
-    if p.get("file"):
-        try:
-            with Image.open(ASSET_DIR / p["file"]) as im:
-                img = im.convert("RGB")
-            return cover(img, size) if size else img
-        except OSError:
-            name, p = "Midnight", PRESETS["Midnight"]           # asset missing: a gradient, never an error
-    size = size or (1600, 900)
-    w, h = size
-    img = Image.new("RGB", size)
-    px = ImageDraw.Draw(img)
-    for y in range(h):                                           # diagonal-ish vertical gradient
-        t = y / max(1, h - 1)
-        px.line([(0, y), (w, y)], fill=tuple(round(a + (b - a) * t) for a, b in zip(p["a"], p["b"])))
-    glow = Image.new("RGB", size, (0, 0, 0))
-    d = ImageDraw.Draw(glow)
-    for i, col in enumerate(p["blobs"]):
-        cx, cy = w * (0.25 + 0.5 * i), h * (0.3 + 0.35 * (i % 2))
-        r = min(w, h) * 0.55
-        d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
-    glow = glow.filter(ImageFilter.GaussianBlur(min(w, h) * 0.18))
-    return Image.blend(img, Image.composite(glow, img, Image.new("L", size, 255)), 0.35)
+    try:
+        with Image.open(ASSET_DIR / p["file"]) as im:
+            img = im.convert("RGB")
+        return cover(img, size) if size else img
+    except OSError:
+        w, h = size or (1600, 900)
+        img = Image.new("RGB", (w, h))
+        px = ImageDraw.Draw(img)
+        for y in range(h):
+            t = y / max(1, h - 1)
+            px.line([(0, y), (w, y)], fill=tuple(round(a + (b - a) * t) for a, b in zip((22, 18, 14), (150, 100, 40))))
+        return img
 
 
 def thumbnail(cfg: dict, size: Tuple[int, int] = (200, 112)) -> Optional[Image.Image]:
@@ -207,98 +186,6 @@ def contrast_ok(text_hex: str, bg_hex: str, need: float = 4.5) -> bool:
     a, b = lum(hex_to_rgb(text_hex)), lum(hex_to_rgb(bg_hex))
     hi, lo = max(a, b), min(a, b)
     return (hi + 0.05) / (lo + 0.05) >= need
-
-
-# ── the live layer ───────────────────────────────────────────────────────────────────────────────
-class Backdrop:
-    """Owns the wallpaper Label behind the whole UI and the list of glass panels to recolour.
-
-        bd = Backdrop(root, get_cfg=lambda: ..., on_change=callback)
-        bd.add_panel(widget, "#0F1014", name="sidebar")   # widget supports configure(fg_color=...)
-        bd.apply()                                          # after any setting changed
-    """
-
-    def __init__(self, root, get_cfg: Callable[[], dict]):
-        import tkinter as tk
-        from PIL import ImageTk
-        self._ImageTk = ImageTk
-        self.root, self.get_cfg = root, get_cfg
-        self.label = tk.Label(root, bd=0, highlightthickness=0, borderwidth=0)
-        self.label.place(x=0, y=0, relwidth=1, relheight=1)
-        self.label.lower()
-        self.label.bind("<Button-1>", lambda e: None)
-        self._photo = None
-        self._rendered: Optional[Image.Image] = None
-        self._key = None
-        self._after = None
-        self.panels: List[tuple] = []
-        self.active = False
-        root.bind("<Configure>", self._on_configure, add="+")
-
-    def add_panel(self, widget, base_hex: str, name: str = "", like=None) -> None:
-        """`like`: a widget whose position decides the colour (a child sharing its parent panel's tone)."""
-        self.panels.append((widget, base_hex, name, like))
-
-    # -- rendering --
-    def _on_configure(self, e):
-        if e.widget is not self.root:
-            return
-        if self._after:
-            self.root.after_cancel(self._after)
-        self._after = self.root.after(160, self.apply)
-
-    def apply(self) -> None:
-        self._after = None
-        cfg = normalize(self.get_cfg())
-        w, h = self.root.winfo_width(), self.root.winfo_height()
-        base = None if cfg["reduce_effects"] else load_source(cfg)
-        self.active = base is not None and w > 50 and h > 50
-        if not self.active:
-            self._rendered = None
-            self.label.place_forget()
-            self._recolor(None, cfg)
-            return
-        scale = min(1.0, RENDER_MAX_W / w)
-        size = (max(2, round(w * scale)), max(2, round(h * scale)))
-        key = (cfg["path"], cfg["preset"], cfg["blur"], cfg["dim"], cfg["rev"], size)
-        if key != self._key:
-            self._rendered = render(base, size, cfg, scale=scale)
-            shown = self._rendered if size == (w, h) else self._rendered.resize((w, h), Image.BILINEAR)
-            self._photo = self._ImageTk.PhotoImage(shown)
-            self._key = key
-            self.label.configure(image=self._photo)
-        self.label.place(x=0, y=0, relwidth=1, relheight=1)
-        self.label.lower()
-        self._recolor(self._rendered, cfg, scale)
-
-    def region(self, widget, base_hex: str) -> Optional[Image.Image]:
-        """What the panel under `widget` looks like there: the blurred wallpaper blended with the panel tint.
-        Used by the composer as its glass source (no screenshots needed). None without an active wallpaper."""
-        if not self.active or self._rendered is None:
-            return None
-        cfg = normalize(self.get_cfg())
-        w, h = self.root.winfo_width(), self.root.winfo_height()
-        sx, sy = self._rendered.width / max(1, w), self._rendered.height / max(1, h)
-        x, y = widget.winfo_rootx() - self.root.winfo_rootx(), widget.winfo_rooty() - self.root.winfo_rooty()
-        ww, wh = widget.winfo_width(), widget.winfo_height()
-        crop = self._rendered.crop((int(x * sx), int(y * sy), max(int(x * sx) + 1, int((x + ww) * sx)),
-                                    max(int(y * sy) + 1, int((y + wh) * sy)))).resize((max(1, ww), max(1, wh)), Image.BILINEAR)
-        tint = Image.new("RGB", crop.size, hex_to_rgb(base_hex))
-        return Image.blend(crop, tint, cfg["panel_alpha"])
-
-    def _recolor(self, img: Optional[Image.Image], cfg: dict, scale: float = 1.0) -> None:
-        for widget, base_hex, _name, like in self.panels:
-            try:
-                if img is None:
-                    color = base_hex                                  # solid: reduce effects / no wallpaper
-                else:
-                    ref = like or widget
-                    x, y = ref.winfo_rootx() - self.root.winfo_rootx(), ref.winfo_rooty() - self.root.winfo_rooty()
-                    box = (x * scale, y * scale, (x + ref.winfo_width()) * scale, (y + ref.winfo_height()) * scale)
-                    color = glass(base_hex, avg_color(img, box), cfg["panel_alpha"])
-                widget.configure(fg_color=color)
-            except Exception:
-                continue
 
 
 # ── web UI backdrop: blurred ONCE in Python, then used as the page background ─────────────────────────────────

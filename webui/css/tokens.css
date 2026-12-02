@@ -24,24 +24,24 @@
   --tracking-title: -0.01em;
 
   /* ── Text ─────────────────────────────────────────────────────────────── */
-  --text-1: rgba(236, 248, 255, 0.94);
-  --text-2: rgba(206, 228, 240, 0.68);
-  --text-3: rgba(180, 206, 222, 0.46);
-  --text-on-accent: #04141c;
+  --text-1: rgba(255, 246, 232, 0.94);
+  --text-2: rgba(236, 220, 196, 0.68);
+  --text-3: rgba(212, 194, 166, 0.46);
+  --text-on-accent: #1c1004;
 
-  /* ── Apple dark system colours (muted, never neon) ──────────────────────── */
-  --blue: #4FA9FF;
+  /* ── Accent colours sampled from the Dune wallpaper ──────────────────────── */
+  --blue: #F2B45E;
   --green: #30D158;
   --red: #FF453A;
   --orange: #FF9F0A;
-  --purple: #9B8CFF;                                   /* the violet edge of the emblem */
-  --teal: #5CD6F2;                                     /* the cyan glow of the network lines */
-  --cyan: #6FDCF6;
-  --violet: #9B8CFF;
+  --purple: #E0793F;                                   /* copper: the shadow edge of the dune */
+  --teal: #E9D3A6;                                     /* sand */
+  --cyan: #F0B052;
+  --violet: #E0793F;
   --accent: var(--cyan);
-  --accent-grad: linear-gradient(135deg, #7BE3FA 0%, #6FB8FF 48%, #A28EFF 100%);
-  --glow: 0 0 0 1px rgba(111, 220, 246, 0.35), 0 0 22px rgba(111, 220, 246, 0.28), 0 0 44px rgba(155, 140, 255, 0.16);
-  --glow-soft: 0 0 18px rgba(111, 220, 246, 0.16);
+  --accent-grad: linear-gradient(135deg, #F7C779 0%, #E8A04A 48%, #C9692A 100%);
+  --glow: 0 0 0 1px rgba(240, 176, 82, 0.35), 0 0 22px rgba(240, 176, 82, 0.28), 0 0 44px rgba(200, 100, 40, 0.16);
+  --glow-soft: 0 0 18px rgba(240, 176, 82, 0.16);
   --accent-soft: color-mix(in srgb, var(--accent) 18%, transparent);
   --accent-ring: color-mix(in srgb, var(--accent) 60%, transparent);
 
@@ -51,26 +51,26 @@
   --agent-reviewer: var(--teal);
 
   /* ── Fills (controls) ───────────────────────────────────────────────────── */
-  --fill-rest: rgba(150, 215, 240, 0.06);
-  --fill-hover: rgba(150, 215, 240, 0.11);
-  --fill-press: rgba(150, 215, 240, 0.16);
-  --separator: rgba(150, 215, 240, 0.10);
-  --hairline: rgba(130, 220, 255, 0.14);
-  --highlight: inset 0 1px 0 rgba(190, 240, 255, 0.08);
+  --fill-rest: rgba(255, 225, 185, 0.06);
+  --fill-hover: rgba(255, 225, 185, 0.11);
+  --fill-press: rgba(255, 225, 185, 0.16);
+  --separator: rgba(255, 225, 185, 0.10);
+  --hairline: rgba(255, 214, 150, 0.14);
+  --highlight: inset 0 1px 0 rgba(255, 236, 200, 0.08);
 
   /* ── Materials: 4 glass levels ──────────────────────────────────────────── */
-  /* deep slate-teal glass, sampled from the default wallpaper */
-  --mat-ultrathin-bg: rgba(10, 20, 27, 0.30);  --mat-ultrathin-blur: 12px;
-  --mat-thin-bg: rgba(10, 20, 27, 0.42);       --mat-thin-blur: 20px;
-  --mat-regular-bg: rgba(10, 20, 27, 0.55);    --mat-regular-blur: 30px;
-  --mat-thick-bg: rgba(12, 22, 30, 0.80);      --mat-thick-blur: 40px;
+  /* warm charcoal glass, sampled from the default wallpaper */
+  --mat-ultrathin-bg: rgba(16, 12, 8, 0.30);  --mat-ultrathin-blur: 12px;
+  --mat-thin-bg: rgba(16, 12, 8, 0.42);       --mat-thin-blur: 20px;
+  --mat-regular-bg: rgba(16, 12, 8, 0.55);    --mat-regular-blur: 30px;
+  --mat-thick-bg: rgba(20, 15, 10, 0.80);      --mat-thick-blur: 40px;
   --mat-saturate: 150%;
   --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px rgba(0, 0, 0, 0.28);
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.30), 0 18px 48px rgba(0, 0, 0, 0.40);
   /* solid fallbacks for Reduce effects */
-  --solid-1: #0f1b22;
-  --solid-2: #14232b;
-  --solid-3: #1a2c36;
+  --solid-1: #15100b;
+  --solid-2: #1b150e;
+  --solid-3: #241c13;
 
   /* ── Shape & space (4px grid) ───────────────────────────────────────────── */
   --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-6: 24px; --s-8: 32px;

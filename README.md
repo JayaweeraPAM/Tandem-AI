@@ -6,7 +6,7 @@ own hardware. Cloud providers are optional.
 
 > **Beta.** Windows only. Tested mainly with llama.cpp. Expect rough edges and please report them.
 
-![Tandem AI: agent roles, provider settings and the prompt bar](docs/screenshots/providers.webp)
+![Tandem AI: agent roles, starter ideas and the prompt bar](docs/screenshots/home.webp)
 
 ## What it does
 
@@ -34,7 +34,6 @@ own hardware. Cloud providers are optional.
    python agent.py
    ```
 
-   (`python agent.py --classic` opens the older Tk window.)
 4. In **Settings > Providers** enable your server. In **Settings > Coding Engine** choose the engine.
 5. Type a request in the prompt bar, pick a mode, and send.
 

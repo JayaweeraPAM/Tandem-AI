@@ -42,11 +42,10 @@ def backdrop_js(spec: str) -> str:
     if not b:
         return ""
     return (f"document.documentElement.style.setProperty('--wallpaper', 'url({b['data_url']})');"
-            f"document.documentElement.style.setProperty('--wallpaper-dim', '{b['dim']}');"
-            + ("document.documentElement.classList.add('wall-emblem');" if cfg.get("preset") == "Neural" else ""))
+            f"document.documentElement.style.setProperty('--wallpaper-dim', '{b['dim']}');")
 
 
-def shoot(page_rel: str, out: str, size=(1280, 800), wall="Neural", reduce=False, js="", wait_ms=500):
+def shoot(page_rel: str, out: str, size=(1280, 800), wall="Dune", reduce=False, js="", wait_ms=500):
     from playwright.sync_api import sync_playwright
     srv, port = serve(ROOT / "webui")
     try:
@@ -78,7 +77,7 @@ if __name__ == "__main__":
     ap.add_argument("page")
     ap.add_argument("out")
     ap.add_argument("--size", default="1280x800")
-    ap.add_argument("--wallpaper", default="Neural")
+    ap.add_argument("--wallpaper", default="Dune")
     ap.add_argument("--reduce", action="store_true")
     ap.add_argument("--eval", default="")
     ap.add_argument("--wait", type=int, default=500)

@@ -1,4 +1,4 @@
-"""Tandem AI with the web UI (pywebview + Edge WebView2). The Tk app (agent.py) remains available.
+"""Tandem AI with the web UI (pywebview + Edge WebView2).
 
     python tandem_web.py            # normal launch
     python tandem_web.py --debug    # with the WebView2 developer tools
