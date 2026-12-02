@@ -81,14 +81,13 @@
     const root = document.documentElement.style;
     if (b && b.data_url) { root.setProperty("--wallpaper", `url(${b.data_url})`); root.setProperty("--wallpaper-dim", b.dim); }
     else root.setProperty("--wallpaper", "none");
-    document.documentElement.classList.toggle("wall-emblem", !!(b && b.emblem));
   };
 
   /* ── boot ──────────────────────────────────────────────────────────────── */
   /* index.html loads these files dynamically (cache-busting), so DOMContentLoaded may already have fired by
      the time this runs: boot straight away in that case, or the app would never start. */
   const onReady = (fn) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", fn) : fn());
-  onReady(async () => {
+  const boot = async () => {
     App.hydrateIcons();
     $("#sidebarToggle").innerHTML = UI.icon("panel-left");
     App.views = UI.segmented($("#views"), (v) => App.showView(v));
@@ -110,5 +109,6 @@
     emit({ type: "init", state: App.state });
     Bridge.call("probe_agents");
     pump();
-  });
+  };
+  if (window.TANDEM_LOADING) document.addEventListener("tandem-scripts", boot, { once: true }); else onReady(boot);
 })();

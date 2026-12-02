@@ -9,7 +9,7 @@
    local, so re-fetching them costs nothing: every launch gets its own query string and therefore the file
    as it is on disk right now. TANDEM_V is also used by the script loader at the end of <body>. */
 window.TANDEM_V = "?v=" + Date.now();
-["css/tokens.css", "css/base.css", "css/components.css", "css/app.css", "css/theme.css"].forEach(function (href) {
+["css/tokens.css", "css/base.css", "css/components.css", "css/app.css", "css/agents.css", "css/theme.css"].forEach(function (href) {
   var l = document.createElement("link");
   l.rel = "stylesheet";
   l.href = href + window.TANDEM_V;
@@ -74,11 +74,17 @@ window.TANDEM_V = "?v=" + Date.now();
 <script>
 /* Same cache-busting as the stylesheets above. async = false keeps them running in this order, which they
    rely on: ui.js and bridge.js define the globals the rest use. */
-["js/ui.js", "js/bridge.js", "js/app.js", "js/sidebar.js", "js/agent.js", "js/inspector.js", "js/views.js",
- "js/visualqa.js", "js/settings.js"].forEach(function (src) {
+var srcs = ["js/ui.js", "js/bridge.js", "js/app.js", "js/model-utils.js", "js/agent-presets.js", "js/model-combobox.js", "js/agents-panel.js",
+  "js/sidebar.js", "js/agent.js", "js/inspector.js", "js/views.js", "js/visualqa.js", "js/settings.js"];
+/* app.js boots on this event, i.e. only after EVERY script has registered its handlers (otherwise the first
+   "init" could fire before sidebar.js / agent.js were listening and leave the panels empty). */
+window.TANDEM_LOADING = true;
+var left = srcs.length;
+srcs.forEach(function (src) {
   var s = document.createElement("script");
   s.src = src + window.TANDEM_V;
   s.async = false;
+  s.onload = s.onerror = function () { if (--left === 0) { window.TANDEM_LOADING = false; document.dispatchEvent(new Event("tandem-scripts")); } };
   document.body.appendChild(s);
 });
 </script>

@@ -8,11 +8,7 @@
       return {
         workspace: "C:\\Users\\you\\Documents\\AI Agent Builds\\build-20261117-152039",
         workspace_name: "build-20261117-152039",
-        agents: [
-          { role: "planner", provider_name: "Groq", model: "openai/gpt-oss-120b", online: true },
-          { role: "coder", provider_name: "Ollama", model: "gpt-oss:20b", online: true, warning: "gpt-oss:20b needs ~13.9 GB, likely over your 8 GB of VRAM." },
-          { role: "reviewer", provider_name: "NVIDIA NIM", model: "nemotron-3.5", online: true },
-        ],
+        agents: MOCK.agentList(),
         goal_types: ["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
         tiers: { simple: "Simple", normal: "Normal", premium: "Premium", custom: "Custom" }, tier: "premium",
         run_modes: { review: "Review plan then run", auto: "Auto-run" }, run_mode: "auto",
@@ -25,15 +21,52 @@
     async answer() { return { ok: true }; }, async set_option() { return { ok: true }; },
     async window_action() { return { ok: true }; }, async backdrop() { return null; },
     async probe_agents() { return { ok: true }; },
-    async agents() { return (await this.init()).agents; },
-    async providers() { return [{ id: "ollama", name: "Ollama" }, { id: "groq", name: "Groq" }, { id: "nim", name: "NVIDIA NIM" }, { id: "opencode", name: "OpenCode Zen" }]; },
-    async models(pid) { const base = ["qwen2.5-coder:7b-instruct-q4_K_M", "gpt-oss:20b", "llama3.1:8b"];
-      if (pid === "ollama") return base;
-      const fam = ["aion-labs/aion-", "amazon/nova-", "anthropic/claude-sonnet-", "anthropic/claude-opus-", "google/gemini-", "meta-llama/llama-", "mistralai/mistral-", "openai/gpt-oss-", "qwen/qwen3-", "deepseek/deepseek-"];
-      return fam.flatMap((f) => [1, 2, 3, 4, 5, 6].map((n) => f + n + (n % 2 ? "" : "-instruct"))); },
-    async set_role() { return { ok: true, agents: await this.agents() }; },
-    async use_recommended_coder() { const a = await this.agents(); a[1].model = "qwen2.5-coder:7b-instruct-q4_K_M"; delete a[1].warning; return { ok: true, agents: a }; },
-    async perf() { return { cpu: 14, gpu: 62, vram: 71, ram: 44, vram_text: "5.7 / 8 GB", gpu_temp: 61, cpu_temp: null, power: 112.4 }; },
+    async agents() { return MOCK.agentList(); },
+    agentList() {
+      const q = new URLSearchParams(location.search), P = this._roles;
+      const base = { vram_gb: 8, num_ctx: 16384 };
+      const mk = (role, o) => Object.assign({ role, same_as_planner: false, online: true, loaded: true, reasoning: false, ...base }, o);
+      const pl = mk("planner", { provider: P.planner.provider, provider_name: this._pname(P.planner.provider), model: P.planner.model, local: this._islocal(P.planner.provider) });
+      const co = mk("coder", { provider: P.coder.provider, provider_name: this._pname(P.coder.provider), model: P.coder.model, local: this._islocal(P.coder.provider),
+        online: q.get("offline") !== "1", reasoning: /gpt-oss|qwen3|r1/i.test(P.coder.model) });
+      const rv = P.reviewer.same ? mk("reviewer", { same_as_planner: true, provider: pl.provider, provider_name: pl.provider_name, model: pl.model, local: pl.local })
+        : mk("reviewer", { provider: P.reviewer.provider, provider_name: this._pname(P.reviewer.provider), model: P.reviewer.model, local: this._islocal(P.reviewer.provider) });
+      return [pl, co, rv].map((a) => { const w = a.local && /80b|gpt-oss:20b/i.test(a.model) ? `${a.model} needs ~54 GB` : ""; return w ? Object.assign(a, { warning: w, fix: a.role === "coder" }) : a; });
+    },
+    _roles: { planner: { provider: "openrouter", model: "particle-ai/particle-1:free" }, coder: { provider: "llamacpp", model: "Qwen3-Coder-Next-80B" }, reviewer: { same: true } },
+    _pname(id) { return { openrouter: "OpenRouter", llamacpp: "llama.cpp", ollama: "Ollama", groq: "Groq" }[id] || id; },
+    _islocal(id) { return id === "llamacpp" || id === "ollama"; },
+    _prefs: {},
+    async pref_get(k) { return this._prefs[k] || ""; }, async pref_set(k, v) { this._prefs[k] = v; return { ok: true }; },
+    async pick_gguf() { return { ok: true, path: "C:/models/Qwen2.5-Coder-7B-Q4_K_M.gguf", name: "Qwen2.5-Coder-7B-Q4_K_M.gguf" }; },
+    async providers() { return [{ id: "llamacpp", name: "llama.cpp", local: true, kind: "openai" }, { id: "ollama", name: "Ollama", local: true, kind: "ollama" },
+      { id: "openrouter", name: "OpenRouter", local: false, kind: "openai" }, { id: "groq", name: "Groq", local: false, kind: "openai" }]; },
+    async models_info(pid) {
+      await new Promise((r) => setTimeout(r, 250));
+      const q = new URLSearchParams(location.search);
+      if (pid === "llamacpp") {
+        const n = q.get("llama");
+        if (n === "err") return { ok: false, error: "Connection refused (192.168.1.20:9931)", models: [] };
+        if (n === "0") return { ok: true, models: [] };
+        if (n === "1") return { ok: true, models: [{ id: "Qwen3-Coder-Next-80B", context: 131072, size_gb: 48 }] };
+        return { ok: true, models: [{ id: "Qwen3-Coder-Next-80B", context: 131072, size_gb: 48 }, { id: "Qwen2.5-Coder-7B-Instruct-Q4_K_M", context: 32768, size_gb: 4.7 }, { id: "gpt-oss-20b-Q4_K_M", context: 131072, size_gb: 12 }] };
+      }
+      if (pid === "ollama") return { ok: true, models: ["qwen2.5-coder:7b-instruct-q4_K_M", "gpt-oss:20b", "llama3.1:8b", "qwen3:32b"].map((id) => ({ id, size_gb: null })) };
+      const fam = ["particle-ai/particle-", "aion-labs/aion-", "amazon/nova-", "anthropic/claude-sonnet-", "anthropic/claude-opus-", "google/gemini-", "meta-llama/llama-3.3-", "mistralai/devstral-", "mistralai/mistral-",
+        "openai/gpt-oss-", "qwen/qwen3-coder-", "qwen/qwen3-", "deepseek/deepseek-r1-", "deepseek/deepseek-v3-", "nvidia/nemotron-", "x-ai/grok-"];
+      const out = [];
+      fam.forEach((f, fi) => { for (let n = 1; n <= 20; n++) { const free = (n + fi) % 4 === 0;
+        out.push({ id: f + n + (free ? ":free" : n % 7 === 0 ? ":thinking" : ""), context: [8192, 32768, 131072, 200000, 1048576][(n + fi) % 5], free, price_in: free ? 0 : 0.0000002 * n, price_out: free ? 0 : 0.0000008 * n }); } });
+      return { ok: true, models: out };
+    },
+    async set_role(role, provider, model, same) {
+      const R = this._roles;
+      if (same) R.reviewer = { same: true };
+      else { const cur = R[role].provider === provider ? R[role].model : ""; R[role] = { provider: provider || R[role].provider, model: model || cur || (provider === "ollama" ? "llama3.1:8b" : "openai/gpt-oss-1") }; }
+      return { ok: true, agents: this.agentList() };
+    },
+    async use_recommended_coder() { this._roles.coder = { provider: "ollama", model: "qwen2.5-coder:7b-instruct-q4_K_M" }; return { ok: true, agents: this.agentList() }; },
+    async perf() { return { cpu: 14, gpu: new URLSearchParams(location.search).get("nogpu") ? null : 62, vram: new URLSearchParams(location.search).get("nogpu") ? null : 71, ram: 44, vram_text: "5.7 / 8 GB", vram_total_gb: new URLSearchParams(location.search).get("nogpu") ? null : 8, gpu_temp: 61, cpu_temp: null, power: 112.4 }; },
     async files() { return [{ path: "assets", dir: true }, { path: "assets/hero.webp", size: 81234 }, { path: "css", dir: true }, { path: "css/style.css", size: 5120 },
       { path: "index.html", size: 4210 }, { path: "app.js", size: 1530 }, { path: "README.md", size: 300 }]; },
     async changes() { return [{ path: "css/style.css", added: 6, removed: 2, status: "pending" }, { path: "index.html", added: 41, removed: 0, status: "pending", new: true },
@@ -76,7 +109,7 @@
     async engine_resume() { return { ok: true }; },
     async settings_get() {
       const prov = (id, name, url, o = {}) => Object.assign({ id, name, base_url: url, enabled: true, needs_key: true, has_key: false, builtin: true }, o);
-      const sw = ["#7a3a1c", "#283c9e", "#1e7d70", "#8a2f68", "#454a56", "#2c6a42"];
+      const sw = ["#B8782E"];
       return { workspace: "C:\\Users\\you\\Documents\\AI Agent Builds\\build-20261117-152039", keep_alive: "30m", ui: {}, design: { uiux_on: true, uiux_installed: true, reactbits_on: true, uiux_version: "UI/UX Pro Max 2.15.0 (MIT, (c) 2024 Next Level Builder)",
           image_providers: [
             { id: "pexels", name: "Pexels", needs_key: true, has_key: true, enabled: true, hotlink: false, rate: "200/hour, 20,000/month", key_url: "https://www.pexels.com/api/", note: "Free key, curated modern photography; the best default for landing pages." },
@@ -85,8 +118,8 @@
             { id: "flickr", name: "Flickr", needs_key: true, has_key: false, enabled: true, hotlink: false, rate: "3,600 per hour", key_url: "https://www.flickr.com/services/apps/create/apply/", note: "Free key. Only commercially reusable Creative-Commons and public-domain photos are searched; attribution is mandatory." },
             { id: "openverse", name: "Openverse", needs_key: false, has_key: false, enabled: true, hotlink: false, rate: "20 per minute, 200 per day (anonymous)", key_url: "", note: "No key needed. Creative-Commons and public-domain images from 90+ sources; the licence name is put in the credit line, which CC requires." },
             { id: "commons", name: "Wikimedia Commons", needs_key: false, has_key: false, enabled: true, hotlink: false, rate: "no published limit; be polite", key_url: "", note: "No key needed. Public-domain and CC media; strong for places, food, objects and history, weaker for polished commercial photography." }] }, agent: { command_mode: "ask", project_allow: ["npm run *"], instructions: ["TANDEM.md"] },
-        wallpaper: { preset: "Ember", path: "", blur: 18, dim: 0.55, reduce_effects: false },
-        presets: ["Ember", "Midnight", "Aurora", "Dusk", "Graphite", "Forest"].map((n, i) => ({ name: n, thumb: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><defs><radialGradient id='g' cx='.3' cy='.3'><stop offset='0' stop-color='#fff' stop-opacity='.35'/><stop offset='1' stop-color='#000' stop-opacity='0'/></radialGradient></defs><rect width='160' height='90' fill='${sw[i]}'/><rect width='160' height='90' fill='url(#g)'/></svg>`).replace(/'/g, "%27")}` })),
+        wallpaper: { preset: "Dune", path: "", blur: 8, dim: 0.36, reduce_effects: false },
+        presets: ["Dune"].map((n, i) => ({ name: n, thumb: `data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' width='160' height='90'><defs><radialGradient id='g' cx='.3' cy='.3'><stop offset='0' stop-color='#fff' stop-opacity='.35'/><stop offset='1' stop-color='#000' stop-opacity='0'/></radialGradient></defs><rect width='160' height='90' fill='${sw[i]}'/><rect width='160' height='90' fill='url(#g)'/></svg>`).replace(/'/g, "%27")}` })),
         providers: [prov("ollama", "Ollama", "http://localhost:11434", { local: true, needs_key: false }), prov("groq", "Groq", "https://api.groq.com/openai/v1", { has_key: true }),
           prov("nvidia", "NVIDIA NIM", "https://integrate.api.nvidia.com/v1", { has_key: true }), prov("opencode", "OpenCode Zen", "https://opencode.ai/zen/v1"),
           prov("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", { enabled: false }), prov("anthropic", "Anthropic", "https://api.anthropic.com", { enabled: false })] };
