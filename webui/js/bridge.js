@@ -61,6 +61,19 @@
         { type: "call_start", role: "reviewer", call_id: 3, model: "nemotron-3.5", tokens_est: 900, prompt: "Review index.html…" },
         { type: "call_end", role: "reviewer", call_id: 3, ok: true, text: "{\"ok\": true, \"issues\": []}", tokens_in: 900, tokens_out: 310, total_ms: 2100 }] };
     },
+    async engine_get() {
+      return { backend: "claude_code", backends: { builtin: "Built-in Agent", claude_code: "Claude Code CLI" }, endpoint: "http://127.0.0.1:8082/v1",
+        cli: { ok: true, version: "2.1.331", path: "C:/Users/you/.local/bin/claude.exe" },
+        proxy: { state: "running", pid: 4120, managed: true, totals: { requests: 42, errors: 1 } },
+        upstream: { provider: "llamacpp", host: "192.168.1.20", port: 9931, model: "qwen3-coder" }, upstream_url: "http://192.168.1.20:9931/v1",
+        credential: "not needed", providers: [{ id: "llamacpp", name: "llama.cpp" }, { id: "lmstudio", name: "LM Studio" }, { id: "openai", name: "OpenAI" }],
+        claude: { timeout_min: 60, idle_timeout_min: 15, run_tests: true, stop_proxy_on_exit: true }, task: null, orphans: [] };
+    },
+    async engine_set() { return { ok: true, engine: await this.engine_get() }; },
+    async engine_provider_defaults() { return { host: "127.0.0.1", port: 9931 }; },
+    async proxy_action(a) { return { ok: true, message: "Tandem proxy 1.0.0 answering", proxy: (await this.engine_get()).proxy }; },
+    async upstream_test() { return { ok: true, provider: "llama.cpp", latency_ms: 38, model_found: true, tools_accepted: true, models: ["qwen3-coder"] }; },
+    async engine_resume() { return { ok: true }; },
     async settings_get() {
       const prov = (id, name, url, o = {}) => Object.assign({ id, name, base_url: url, enabled: true, needs_key: true, has_key: false, builtin: true }, o);
       const sw = ["#7a3a1c", "#283c9e", "#1e7d70", "#8a2f68", "#454a56", "#2c6a42"];
@@ -94,6 +107,36 @@
     async open_folder() { return { ok: true }; }, async new_workspace() { return { ok: true }; }, async choose_workspace() { return { ok: false }; },
     async terminal_run() { return { ok: true }; }, async terminal_stop() { return { ok: true }; },
     async memory() { return { sessions: 3, files: 12, facts: ["Uses Inter"], last_goal: "Kiln coffee landing page" }; },
+    async visual_qa() {
+      /* One mobile viewport that changed and was critiqued, one desktop viewport that did not change and so
+         cost no vision call -- plus a category nothing measured, which must read "not measured". */
+      const shot = (w, h, bg) => "data:image/svg+xml;base64," + btoa(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}"><rect width="${w}" height="${h}" fill="${bg}"/>` +
+        `<rect x="${w * 0.08}" y="${h * 0.1}" width="${w * 0.84}" height="${h * 0.22}" rx="12" fill="#d88a54"/>` +
+        `<rect x="${w * 0.08}" y="${h * 0.4}" width="${w * 0.5}" height="18" rx="6" fill="#f5f2ed"/></svg>`);
+      return { ok: true, has_round: true, cached: false, max_shot_width: 1024,
+        brief: { fonts: { display: "Fraunces", body: "Inter" },
+                 palette: { bg: "#1a1210", surface: "#241a17", accent: "#d88a54", text: "#f5f2ed" },
+                 hero: { headline: "Roasted in small batches" } },
+        viewports: [
+          { viewport: "375x812", changed: true, diff: 0.21, regression: true, bytes: 920000, sent_bytes: 86000,
+            shot: shot(375, 640, "#1a1210"), previous: shot(375, 640, "#2b2b2b") },
+          { viewport: "1366x768", changed: false, diff: 0, regression: false, bytes: 1480000, sent_bytes: 0,
+            shot: shot(1366, 700, "#1a1210"), previous: "" }],
+        fixes: [{ selector: ".hero h1", property: "font-size", value: "clamp(2.5rem, 6vw, 4.5rem)", why: "the headline is smaller than the body copy on mobile" }],
+        scores: {
+          functional: { value: 100, measured: true, checks: 6, failed: 0, failures: [], notes: [] },
+          visual: { value: 67, measured: true, checks: 3, failed: 1, notes: ["vision rubric 82/100 over 8 dimensions"],
+                    failures: ["critique: .hero h1 font-size - the headline is smaller than the body copy on mobile"] },
+          technical: { value: 100, measured: true, checks: 2, failed: 0, failures: [], notes: [] },
+          accessibility: { value: null, measured: false, checks: 0, failed: 0, failures: [],
+                           notes: ["no Vision model configured (Settings > Images)"] } },
+        not_measured: ["accessibility"],
+        assets: [{ purpose: "hero", src: "assets/images/hero/roasted-beans.jpg", alt: "Roasted beans cooling on a copper tray",
+                   provider: "pexels", width: 1600, height: 900, fallback: false },
+                 { purpose: "card", src: "assets/images/products/placeholder.svg", alt: "", provider: "", width: 800, height: 800, fallback: true }],
+        history: [{ cached: false, viewports: 2, fixes: 3, regressions: 0 }, { cached: true, viewports: 2, fixes: 1, regressions: 1 }] };
+    },
   };
 
   let api = null;

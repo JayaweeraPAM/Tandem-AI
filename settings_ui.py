@@ -463,6 +463,7 @@ class SettingsWindow(ctk.CTkToplevel):
         self.S.data.setdefault("images", {})["vision"] = {"provider": self.vision_provider.get().strip(),
                                                            "model": self.vision_model.get().strip()}
         self.S.save()
+        vision.forget_capability()          # a different model: probe it again rather than trusting the last one
         self.vision_status.configure(text="configured" if vision.configured() else vision.SKIPPED)
 
     def _test_vision(self):

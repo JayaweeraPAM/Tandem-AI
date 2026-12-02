@@ -80,6 +80,60 @@
     $("#goal").value = ""; autosize();
   }
 
+  /* ── live activity: spinning logo + what the engine is doing now, while a run is active ──────────────── */
+  const PHASES = {
+    starting: ["Starting", "rocket"], thinking: ["Thinking", "brain"], writing: ["Writing", "message-square-text"],
+    coding: ["Coding", "code-xml"], reading: ["Reading files", "file-search"], running: ["Running a command", "square-terminal"],
+    validating: ["Validating", "shield-check"], fixing: ["Fixing what Tandem found", "wrench"], planning: ["Planning", "list-checks"], working: ["Working", "sparkles"],
+  };
+  const A = { el: null, t0: 0, timer: 0 };
+  function activity(phase, detail) {
+    const [label, icon] = PHASES[phase] || [phase, "sparkles"];
+    if (!A.el || !A.el.isConnected) {
+      A.el = document.createElement("div");
+      A.el.className = "tl-item tl-activity";
+      A.el.innerHTML = `<div class="act-card mat-thin" role="status" aria-live="polite">
+          <span class="act-logo"><span class="act-ring"></span><img src="assets/logo.png" alt="" width="28" height="28"></span>
+          <div class="act-body"><div class="act-phase"><span class="act-ic"></span><span class="act-label t-body-strong"></span><span class="act-dots"><i></i><i></i><i></i></span></div>
+            <div class="act-detail t-caption text-3"></div></div>
+          <span class="act-time t-caption text-3 mono"></span></div>`;
+      $("#agentEmpty").hidden = true;
+      $("#timeline").appendChild(A.el);
+      A.t0 = Date.now();
+      clearInterval(A.timer);
+      A.timer = setInterval(() => { if (A.el) { const s = Math.floor((Date.now() - A.t0) / 1000);
+        A.el.querySelector(".act-time").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; } }, 1000);
+    }
+    A.el.dataset.phase = phase;
+    A.el.querySelector(".act-ic").innerHTML = UI.icon(icon, "sm");
+    A.el.querySelector(".act-label").textContent = label;
+    A.el.querySelector(".act-detail").textContent = detail || "";
+  }
+  function activityEnd() { clearInterval(A.timer); if (A.el) A.el.remove(); A.el = null; }
+  App.on("activity", (e) => { if (App.state.running) activity(e.phase, e.detail); });
+  // the built-in agent reports through its existing status line: Planning / Running <step> / Complete
+  App.on("status", (e) => {
+    if (!App.state.running) return;
+    const s = (e.status || "").toLowerCase();
+    if (/complete|failed|stopped|done/.test(s)) return;
+    activity(/plan/.test(s) ? "planning" : /run/.test(s) ? "coding" : /valid/.test(s) ? "validating" : /claude/.test(s) ? "starting" : "working", e.meta || "");
+  });
+
+  /* the model's words as they stream in: one bubble per turn, a caret while it is still writing */
+  const ST = {};
+  App.on("engine_stream", (e) => {
+    let b = ST[e.turn];
+    if (!b || !b.isConnected) {
+      const el = add(`<div class="tl-note t-callout text-2 tl-stream">${UI.icon("message-square", "sm")}<div class="stream-text"></div></div>`);
+      b = ST[e.turn] = el.querySelector(".stream-text");
+      b.parentElement.classList.add("live");
+    }
+    b.textContent += e.text || "";
+    const sc = $("#agentScroll");
+    if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 240) sc.scrollTop = sc.scrollHeight;
+  });
+  App.on("engine_stream_end", (e) => { const b = ST[e.turn]; if (b) b.parentElement.classList.remove("live"); delete ST[e.turn]; });
+
   /* ── timeline ───────────────────────────────────────────────────────────── */
   function add(html, cls = "") {
     $("#agentEmpty").hidden = true;
@@ -88,6 +142,7 @@
     el.className = "tl-item " + cls;
     el.innerHTML = html;
     $("#timeline").appendChild(el);
+    if (A.el && A.el.isConnected) $("#timeline").appendChild(A.el);     // the live activity card stays last
     const sc = $("#agentScroll");
     if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) requestAnimationFrame(() => (sc.scrollTop = sc.scrollHeight));
     return el;
@@ -161,11 +216,38 @@
   App.on("planner_failed", (e) => add(`<div class="card tl-error">${UI.icon("circle-alert", "sm")}<div><div class="t-body-strong" style="font:var(--t-body-strong)">Planner failed</div>
     <div class="t-callout text-2">${UI.esc(e.reason)}</div><div class="t-caption text-3">No fallback plan was run. Check the Planner model and try again.</div></div></div>`));
   App.on("llm_error", (e) => add(`<div class="card tl-error">${UI.icon("circle-alert", "sm")}<div class="t-callout text-2">${UI.esc((e.card && e.card.role ? e.card.role + ": " : "") + e.error)}</div></div>`));
+  /* Claude Code engine: its narration between steps, and the verdict Tandem's own validation reached */
+  App.on("engine_note", (e) => add(`<div class="tl-note t-callout text-2">${UI.icon("message-square", "sm")}<div style="white-space:pre-wrap">${UI.esc(e.text)}</div></div>`));
+  App.on("engine_spec", (e) => {
+    const pal = e.palette || {}, f = e.fonts;
+    add(`<div class="card tl-plan tl-spec">
+      <div class="tl-head">${UI.icon(ROLE_ICON.planner, "sm")}<span class="t-body-strong" style="font:var(--t-body-strong)">Build spec from the Planner</span>
+        <span class="badge">${e.plan_steps || 0} steps</span><span class="badge">${(e.files || []).length} files</span>${e.images ? `<span class="badge">${e.images} images</span>` : ""}</div>
+      ${e.wireframe ? `<pre class="spec-wire">${UI.esc(e.wireframe)}</pre>` : ""}
+      ${f ? `<div class="t-callout text-2">Fonts: <b>${UI.esc(f.display)}</b> + <b>${UI.esc(f.body)}</b></div>` : ""}
+      ${Object.keys(pal).length ? `<div class="spec-swatches">${Object.entries(pal).map(([k, v]) => `<span class="sw" title="--${UI.esc(k)}: ${UI.esc(v)}"><i style="background:${/^#[0-9a-f]{3,8}$/i.test(v) ? v : "transparent"}"></i>${UI.esc(k)}</span>`).join("")}</div>` : ""}
+      ${(e.files || []).length ? `<div class="t-caption text-3 mono">${e.files.map(UI.esc).join(" · ")}</div>` : ""}
+      <details><summary class="t-caption text-3">Full spec (sent to Claude Code${e.path ? ", saved as .tandem/spec.md" : ""})</summary><pre>${UI.esc(e.markdown || "")}</pre></details>
+    </div>`);
+  });
+  App.on("engine_result", (e) => {
+    const ok = e.verdict === "completed", bad = e.verdict === "failed" || e.verdict === "cancelled";
+    const f = e.files || {}, n = (k) => (f[k] || []).length;
+    const tests = (e.tests || []).length ? e.tests.map((t) => `${UI.esc(t.label)}: ${t.ok ? "passed" : "FAILED"}`).join(" · ") : "the project declares no tests";
+    add(`<div class="card ${bad ? "tl-error" : ""}">${UI.icon(ok ? "circle-check" : bad ? "circle-x" : "circle-alert", "sm")}<div>
+      <div class="t-body-strong" style="font:var(--t-body-strong)">Claude Code task ${UI.esc(String(e.verdict).replace(/_/g, " "))}</div>
+      <div class="t-callout text-2">${n("created")} created · ${n("modified")} modified · ${n("deleted")} deleted · tests: ${tests}</div>
+      ${(e.reasons || []).concat(e.issues || []).length ? `<ul class="t-callout ${ok ? "text-2" : "err-text"}">${(e.reasons || []).concat(e.issues || []).map((x) => `<li>${UI.esc(x)}</li>`).join("")}</ul>` : ""}
+      ${e.summary ? `<details><summary class="t-caption text-3">Claude Code's summary</summary><pre>${UI.esc(e.summary)}</pre></details>` : ""}
+    </div></div>`);
+  });
   App.on("plan_change", (e) => add(`<div class="tl-note t-callout text-2">${UI.icon("git-branch", "sm")}${UI.esc(e.text)}</div>`));
   App.on("running", (e) => {
     const b = $("#runBtn"); if (!b) return;
     b.innerHTML = UI.icon(e.running ? "square" : "arrow-up"); b.classList.toggle("stop", !!e.running);
     b.setAttribute("aria-label", e.running ? "Stop" : "Run");
     if (!e.running && S.curStep) { S.curStep.classList.remove("live"); S.curStep = null; }
+    if (e.running) activity("starting", "");
+    else { activityEnd(); Object.keys(ST).forEach((k) => { ST[k].parentElement.classList.remove("live"); delete ST[k]; }); }
   });
 })();

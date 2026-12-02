@@ -1,0 +1,219 @@
+"""Claude Code CLI: find it, check its version and flags, and build the argv + environment for one task.
+
+The argv is a list (never a shell string) built only from constants, a validated model id, a UUID and
+file paths Tandem created; the task text goes to the process on stdin as a stream-json message, so nothing
+the user or a project file says can become a command-line switch.
+
+Flags were chosen against the installed CLI (2.1.x) and are verified at runtime: detect() reads
+`claude --help` and refuses to run when a required flag is missing, instead of guessing.
+"""
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from proxy import config as pc
+
+MIN_VERSION = (2, 0, 0)
+REQUIRED_FLAGS = ("--print", "--output-format", "--input-format", "--verbose", "--permission-prompt-tool",
+                  "--permission-mode", "--setting-sources", "--strict-mcp-config", "--model", "--session-id",
+                  "--resume", "--tools", "--disallowedTools")
+OPTIONAL_FLAGS = ("--include-partial-messages", "--append-system-prompt-file", "--append-system-prompt",
+                  "--no-chrome")
+
+# Built-in tools a coding task gets. Everything else (web access, cron/wake-ups, worktrees that leave the
+# workspace, remote triggers, messaging other sessions) is left out; unknown names are ignored by the CLI.
+TOOLS = ("Bash", "Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "LS", "NotebookEdit", "TodoWrite",
+         "Task", "TaskStop", "Skill")
+DISALLOWED = ("WebFetch", "WebSearch", "CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger",
+              "EnterWorktree", "ExitWorktree", "SendMessage", "Workflow")
+
+# The only parent environment variables a Claude Code task inherits (Windows needs these to run node, git,
+# npm and python). API keys, tokens and the parent's own Claude/Anthropic settings are NOT passed on.
+ENV_ALLOW = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PATH", "TEMP", "TMP",
+             "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA",
+             "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)",
+             "USERNAME", "USERDOMAIN", "COMPUTERNAME", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE",
+             "PROCESSOR_IDENTIFIER", "OS", "LANG", "LC_ALL", "TZ", "PUBLIC", "NVM_HOME", "NVM_SYMLINK",
+             "PSMODULEPATH", "TERM")
+
+_MODEL_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}$")
+_VERSION_RX = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+
+
+class CLIError(RuntimeError):
+    """kind: not_installed | unsupported_version | missing_flags | broken"""
+
+    def __init__(self, kind: str, message: str):
+        super().__init__(message)
+        self.kind, self.message = kind, message
+
+
+def find_executable() -> Optional[str]:
+    override = os.environ.get("TANDEM_CLAUDE_EXE")
+    if override and Path(override).is_file():
+        return override
+    found = shutil.which("claude")
+    if found:
+        return found
+    home = Path.home()
+    for cand in (home / ".local" / "bin" / "claude.exe", home / ".claude" / "local" / "claude.exe",
+                 Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd",
+                 home / ".local" / "bin" / "claude"):
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _run(argv: List[str], timeout: float = 30) -> str:
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    r = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                       creationflags=flags, stdin=subprocess.DEVNULL)
+    return (r.stdout or "") + (r.stderr or "")
+
+
+_cache: Dict[str, dict] = {}
+
+
+def detect(refresh: bool = False) -> dict:
+    """{'ok', 'path', 'version', 'flags', 'message'}. Never raises."""
+    exe = find_executable()
+    if not exe:
+        return {"ok": False, "kind": "not_installed", "path": "", "version": "",
+                "message": "Claude Code CLI is not installed (no 'claude' on PATH). Install it from "
+                           "https://claude.com/claude-code, then reopen Tandem."}
+    if exe in _cache and not refresh:
+        return _cache[exe]
+    try:
+        out = _run([exe, "--version"])
+    except (OSError, subprocess.SubprocessError) as e:
+        return {"ok": False, "kind": "broken", "path": exe, "version": "", "message": f"'{exe} --version' failed: {e}"}
+    m = _VERSION_RX.search(out)
+    if not m:
+        return {"ok": False, "kind": "broken", "path": exe, "version": "",
+                "message": f"Could not read the Claude Code version from: {out.strip()[:200]}"}
+    ver = tuple(int(x) for x in m.groups())
+    res = {"ok": True, "kind": "", "path": exe, "version": ".".join(map(str, ver)), "message": ""}
+    if ver < MIN_VERSION:
+        res.update(ok=False, kind="unsupported_version",
+                   message=f"Claude Code {res['version']} is too old; Tandem needs "
+                           f"{'.'.join(map(str, MIN_VERSION))} or newer (run: claude update).")
+        return res
+    try:
+        help_text = _run([exe, "--help"])
+    except (OSError, subprocess.SubprocessError) as e:
+        res.update(ok=False, kind="broken", message=f"'claude --help' failed: {e}")
+        return res
+    have = {f for f in REQUIRED_FLAGS + OPTIONAL_FLAGS if re.search(re.escape(f) + r"\b", help_text)}
+    if "--print" not in have and re.search(r"-p, --print", help_text):
+        have.add("--print")
+    missing = [f for f in REQUIRED_FLAGS if f not in have]
+    res["flags"] = sorted(have)
+    if missing:
+        res.update(ok=False, kind="missing_flags",
+                   message=f"This Claude Code ({res['version']}) lacks options Tandem relies on: {', '.join(missing)}.")
+    _cache[exe] = res
+    return res
+
+
+def config_dir() -> Path:
+    """Claude Code's own state for Tandem tasks (sessions, settings) - separate from the user's personal
+    ~/.claude, so a task never reads the user's Claude login, plugins, hooks or MCP servers."""
+    import paths
+    d = Path(os.environ.get("TANDEM_CLAUDE_CONFIG_DIR") or (paths.SETTINGS_DIR / "claude-code"))
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def write_settings(cfg_dir: Path) -> Path:
+    """settings.json in the isolated config dir (the only setting source a task loads: --setting-sources
+    user). Project .claude/settings.json files are NOT loaded, so a cloned repo cannot add hooks or
+    permissions of its own."""
+    import json
+    s = {"permissions": {"defaultMode": "default",
+                         "deny": ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.config/gcloud/**)",
+                                  "Read(**/.env)", "Read(**/.env.*)", "Read(~/.claude/**)",
+                                  "Edit(~/.claude/**)", "WebFetch", "WebSearch"]},
+         "includeCoAuthoredBy": False, "cleanupPeriodDays": 30}
+    # Keep this file to keys the CLI knows: in --print mode a settings file that fails validation is
+    # ignored silently. Workspace confinement does not depend on it (the PreToolUse hook enforces it).
+    p = cfg_dir / "settings.json"
+    p.write_text(json.dumps(s, indent=2), encoding="utf-8")
+    return p
+
+
+SKILLS_SRC = Path(__file__).resolve().parent.parent / "skills"
+SKILLS = ("ui-ux-pro-max",)
+
+
+def install_skills(cfg_dir: Path) -> Optional[Path]:
+    """Copy Tandem's bundled UI/UX Pro Max skill into Claude Code's (isolated) user skills folder, so the
+    Skill tool can load it. Re-copied only when the bundle is newer. Returns the installed folder or None."""
+    import shutil
+    installed = None
+    for name in SKILLS:
+        src = SKILLS_SRC / name
+        if not (src / "SKILL.md").is_file():
+            continue
+        dst = cfg_dir / "skills" / name
+        stamp = dst / ".tandem-source-mtime"
+        cur = str(int(max(p.stat().st_mtime for p in src.rglob("*") if p.is_file())))
+        if not (dst / "SKILL.md").is_file() or not stamp.is_file() or stamp.read_text().strip() != cur:
+            if dst.exists():
+                shutil.rmtree(dst, ignore_errors=True)
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            stamp.write_text(cur)
+        installed = dst
+    return installed
+
+
+def validate_model(model: str) -> str:
+    model = (model or "").strip()
+    if not _MODEL_RX.match(model):
+        raise CLIError("broken", f"'{model}' is not a valid model identifier")
+    return model
+
+
+def build_argv(exe: str, model: str, session_id: str, resume: bool = False, flags=(),
+               append_prompt_file: Optional[Path] = None) -> List[str]:
+    model = validate_model(model)
+    uuid.UUID(session_id)                                   # raises on anything that is not a UUID
+    argv = [exe, "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--permission-prompt-tool", "stdio", "--permission-mode", "default",
+            "--setting-sources", "user", "--strict-mcp-config", "--model", model,
+            "--tools", ",".join(TOOLS), "--disallowedTools", ",".join(DISALLOWED)]
+    if "--include-partial-messages" in flags:
+        argv.append("--include-partial-messages")
+    if "--no-chrome" in flags:
+        argv.append("--no-chrome")
+    argv += ["--resume", session_id] if resume else ["--session-id", session_id]
+    if append_prompt_file is not None and "--append-system-prompt-file" in flags:
+        argv += ["--append-system-prompt-file", str(append_prompt_file)]
+    return argv
+
+
+def build_env(model: str, token: str, cfg_dir: Path, api_timeout_s: int = 900,
+              parent: Optional[dict] = None) -> Dict[str, str]:
+    parent = dict(os.environ if parent is None else parent)
+    allow = {k.upper() for k in ENV_ALLOW}
+    env = {k: v for k, v in parent.items() if k.upper() in allow}
+    model = validate_model(model)
+    env.update({
+        "ANTHROPIC_BASE_URL": pc.ORIGIN,                  # the CLI appends /v1/messages -> pc.BASE_URL
+        "ANTHROPIC_API_KEY": token,                       # Tandem's proxy token, not a provider key
+        "ANTHROPIC_MODEL": model,
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": model, "ANTHROPIC_DEFAULT_SONNET_MODEL": model,
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": model, "ANTHROPIC_SMALL_FAST_MODEL": model,
+        "CLAUDE_CODE_SUBAGENT_MODEL": model,
+        "CLAUDE_CONFIG_DIR": str(cfg_dir),
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",  # no telemetry, error reports or update checks
+        "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1", "DISABLE_AUTOUPDATER": "1",
+        "DISABLE_BUG_COMMAND": "1",
+        "API_TIMEOUT_MS": str(int(api_timeout_s) * 1000),  # local models can take minutes per reply
+    })
+    return env

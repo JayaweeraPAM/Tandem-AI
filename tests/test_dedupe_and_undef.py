@@ -145,4 +145,16 @@ assert len(fixer.drop_noop_edits(fixer.parse_edits(real, "style.css"))) == 1
 app = "<<<EDIT style.css>>>\n<<<SEARCH\n\n=====\n.new { color: red; }\n>>>\n"
 assert len(fixer.drop_noop_edits(fixer.parse_edits(app, "style.css"))) == 1
 
+# anonymous function expressions declare their parameters (a to-do app's `forEach(function (task, i) {...})`
+# was reported as "'task' is used here but never declared")
+import lint as _lint  # noqa: E402
+assert _lint.undefined_identifiers("(function () {\n  tasks.forEach(function (task, i) { show(task.text, i); });\n"
+                                   "  const tasks = [];\n  const show = () => 0;\n})();") == []
+assert _lint.undefined_identifiers("list.map(function* (x) { yield y; });")[0][0] in ("list", "y")
+# nested template literals: the markup inside is text, the ${...} inside is code
+_nested = ("const p = {id: 1};\nconst on = true;\nconst html = `<div class=\"card\">${on ? `<button data-id=\"${p.id}\" "
+           "aria-label=\"Add\">+</button>` : ''}</div>`;\nconst bad = `${missing}`;")
+assert _lint.undefined_identifiers(_nested) == [("missing", 4)], _lint.undefined_identifiers(_nested)
+assert "toast" not in _lint._created_classes("el.className = `toast toast-${type}`;") - {"toast"}
+
 print("OK test_dedupe_and_undef")

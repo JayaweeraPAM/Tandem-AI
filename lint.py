@@ -344,7 +344,8 @@ def _created_classes(js: str) -> Set[str]:
     for m in re.finditer(r"className\s*=\s*['\"`]([^'\"`]+)|class=\\?['\"]([^'\"]+)|classList\.add\(([^)]*)\)", js):
         blob = " ".join(g for g in m.groups() if g)
         out.update(re.findall(r"[\w-]+", blob))
-    return out
+    # `toast-${type}` leaves the prefix 'toast-': a class assembled at run time, not one named here
+    return {c for c in out if not c.endswith("-")}
 
 
 LANDMARK_RX = re.compile(r"<(header|footer|nav)\b([^>]*)>(.*?)</\1\s*>", re.S | re.I)
@@ -423,10 +424,50 @@ IDENT = r"[A-Za-z_$][\w$]*"
 
 
 def _js_code_only(src: str) -> str:
-    """The script with comments and the inside of strings blanked, so scans never read them as code."""
-    out, i, n = [], 0, len(src or "")
+    """The script with comments and the inside of strings blanked, so scans never read them as code.
+
+    Template literals keep their ${...} expressions as code (they ARE code) and blank only the text around
+    them, at any depth: `${ok ? `<div data-id="${id}">` : ''}` must not leave `div`, `data` or `id` looking
+    like identifiers. `exprs` holds the brace depth of each open ${...}."""
+    src = src or ""
+    out, i, n = [], 0, len(src)
+    exprs: List[int] = []
+    in_tpl = False
     while i < n:
+        if in_tpl:                                       # inside the text part of a template literal
+            c = src[i]
+            if c == "\\":
+                out.append("".join(ch if ch == "\n" else " " for ch in src[i:i + 2]))
+                i += 2
+            elif c == "`":
+                out.append("`")
+                i += 1
+                in_tpl = False
+            elif src.startswith("${", i):
+                out.append(" (")
+                i += 2
+                exprs.append(0)
+                in_tpl = False
+            else:
+                out.append(c if c == "\n" else " ")
+                i += 1
+            continue
         c = src[i]
+        if c == "`":
+            out.append("`")
+            i += 1
+            in_tpl = True
+            continue
+        if exprs and c == "{":
+            exprs[-1] += 1
+        elif exprs and c == "}":
+            if exprs[-1] == 0:                           # the end of a ${...}: back into the template text
+                exprs.pop()
+                out.append(")")
+                i += 1
+                in_tpl = True
+                continue
+            exprs[-1] -= 1
         if src.startswith("//", i):
             j = src.find("\n", i)
             j = n if j < 0 else j
@@ -437,7 +478,7 @@ def _js_code_only(src: str) -> str:
             j = n if j < 0 else j + 2
             out.append("".join(ch if ch == "\n" else " " for ch in src[i:j]))
             i = j
-        elif c in "\"'`":
+        elif c in "\"'":
             j, q = i + 1, c
             while j < n:
                 if src[j] == "\\":
@@ -464,7 +505,9 @@ def _declared_names(code: str) -> Set[str]:
     names |= set(re.findall(rf"\bcatch\s*\(\s*({IDENT})", code))
     for m in re.finditer(r"\(([^()]*)\)\s*=>", code):            # arrow params
         names |= set(re.findall(IDENT, m.group(1)))
-    for m in re.finditer(rf"\bfunction\s*\*?\s*{IDENT}?\s*\(([^()]*)\)", code):
+    # (?:IDENT)? : the name is optional - `IDENT?` would only make IDENT's last `*` lazy, and every
+    # anonymous `function (task, i) {...}` callback's parameters were then reported as undeclared
+    for m in re.finditer(rf"\bfunction\s*\*?\s*(?:{IDENT})?\s*\(([^()]*)\)", code):
         names |= set(re.findall(IDENT, m.group(1)))
     names |= set(re.findall(rf"(?:^|[(,{{\s])({IDENT})\s*=>", code, re.M))   # single-param arrow
     for m in re.finditer(rf"(?:^|[\s;{{}}])(?:get\s+|set\s+|async\s+|\*\s*)?({IDENT})\s*\(([^()]*)\)\s*\{{",
@@ -897,6 +940,10 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                                "delete the duplicate: every listener it registers runs twice, so one click "
                                "counts twice", code="js-duplicate"))
         created = _created_classes(src)
+        # ids the scripts create themselves (markup in a template / innerHTML, or el.id = '...'): they exist
+        # once that code has run, so a lookup of them is not a missing element
+        js_ids = set(re.findall(r"""\bid\s*=\s*\\?["']([\w-]+)""", js_all)) | \
+            set(re.findall(r"""\.id\s*=\s*["'`]([\w-]+)""", js_all))
         guarded_vars = {}
         for i, line in enumerate(lines, 1):
             m = ASSIGN.search(line)
@@ -908,7 +955,7 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                     fn, sel = m.group("fn"), m.group("sel")
                     classes, ids = _selector_parts(sel)
                     missing = [f".{c}" for c in classes if c not in h.classes and c not in created] + \
-                              [f"#{d}" for d in ids if d not in h.ids]
+                              [f"#{d}" for d in ids if d not in h.ids and d not in js_ids]
                     if not missing:
                         continue
                     chained = bool(re.search(r"\)\s*\.(addEventListener|classList|style|textContent|innerHTML|setAttribute|focus)", line[m.end():m.end() + 40]))
@@ -923,7 +970,7 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
                                        + ("" if sev == "error" else " (guarded, so it will not crash)"),
                                        "add the element to index.html or guard the null with `if (el)`", sev, "js-selector"))
                 for m in ID_CALL.finditer(line):
-                    if m.group(2) not in h.ids:
+                    if m.group(2) not in h.ids and m.group(2) not in js_ids:
                         var = guarded_vars.get(i)
                         guarded = "?." in line[m.end():m.end() + 6] or (var and _is_guarded(src, var, i, lines))
                         out.append(Finding(name, i, f"'#{m.group(2)}' not found in index.html"

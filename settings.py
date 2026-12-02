@@ -48,6 +48,23 @@ DEFAULT_ORCHESTRATION = {
 }
 
 
+# Local Coding Engine (coding_engine/): which backend runs a coding task, and the upstream Tandem's fixed
+# proxy (proxy/, http://127.0.0.1:8082/v1) forwards Claude Code's requests to. The proxy address itself is an
+# application constant and is deliberately NOT a setting. No secrets here: an upstream key is the provider's
+# key in Credential Manager (secrets_store), the same one Settings > Providers saves.
+DEFAULT_CODING_ENGINE = {
+    "backend": "builtin",            # builtin = Tandem's own agent (read/write tools) | claude_code = Claude Code CLI
+    "upstream": {"provider": "llamacpp", "host": "127.0.0.1", "port": 9931, "scheme": "http", "path": "/v1",
+                 "model": ""},
+    "claude": {"timeout_min": 60,          # whole task wall clock
+               "idle_timeout_min": 15,     # no output from the CLI (and no approval pending) this long = stuck
+               "run_tests": True,          # Tandem runs the project's tests itself after the CLI finishes
+               "planner_spec": True,       # the Planner role writes a build spec (wireframe, design, files) first
+               "fix_rounds": 2,            # times Tandem sends the issues its checks found back to Claude Code
+               "stop_proxy_on_exit": True},
+}
+
+
 def default_settings() -> dict:
     return {
         "version": VERSION,
@@ -77,19 +94,26 @@ def default_settings() -> dict:
         # Licensed stock photos (keys in Credential Manager as img_<provider>); see images.py for each policy
         "images": {"pexels": {"enabled": True}, "unsplash": {"enabled": True}, "pixabay": {"enabled": True},
                    "flickr": {"enabled": True}, "openverse": {"enabled": True}, "commons": {"enabled": True},
-                   "critique_rounds": 2},
+                   "critique_rounds": 2,
+                   # Screenshots sent to the Vision model: downscaled and JPEG-encoded first, so an
+                   # unchanged-looking full-page PNG does not cost cloud tokens by the tile (visual_cache.py).
+                   "vision_max_width": 1024, "vision_jpeg_quality": 72},
         "design": {"use_skill": True, "use_reactbits": True, "use_motion": True, "skill_path": "",
                    # wallpaper + glass (wallpaper.py): the image PATH only; never pixels or keys
                    "wallpaper": {"path": "", "preset": "", "blur": 18, "dim": 0.55, "panel_alpha": 0.62,
                                  "panel_blur": 16, "reduce_effects": False, "rev": 0},
                    "disabled_components": [], "max_heavy": 2},
-        "ui": {"tier": "normal", "run_mode": "review"},     # run_mode: review | auto
+        # viewports: width x height the browser verification and screenshots use (verifier.py).
+        # Heights matter: a desktop screenshot proves nothing about what fits on a phone.
+        "ui": {"tier": "normal", "run_mode": "review",
+               "viewports": [[375, 812], [390, 844], [768, 1024], [1366, 768], [1920, 1080]]},
         "replan_every_n": 0,          # Planner review after N clean steps; 0 = only on failure / milestones / final
         "safety": dict(DEFAULT_SAFETY),
         # agent shell commands (agent_tools.decide): ask | allow_all | deny_unlisted; allow/deny = extra rules
         "permissions": {"mode": "ask", "allow": [], "deny": []},
         "hooks": {},                  # hooks.py: {event: [{matcher, if, hooks: [{type: command, command, timeout}]}]}
         "trusted_folders": [],        # folders whose own .tandem hooks may run
+        "coding_engine": copy.deepcopy(DEFAULT_CODING_ENGINE),
     }
 
 
@@ -143,6 +167,14 @@ class Settings:
         for key in ("ui", "safety", "design", "orchestration", "images", "permissions", "hooks"):
             if isinstance(incoming.get(key), dict):
                 d[key].update(incoming[key])
+        ce = incoming.get("coding_engine")
+        if isinstance(ce, dict):
+            cur = d.setdefault("coding_engine", copy.deepcopy(DEFAULT_CODING_ENGINE))
+            if ce.get("backend") in ("builtin", "claude_code"):
+                cur["backend"] = ce["backend"]
+            for sub in ("upstream", "claude"):
+                if isinstance(ce.get(sub), dict):
+                    cur[sub].update({k: v for k, v in ce[sub].items() if k in DEFAULT_CODING_ENGINE[sub]})
         if isinstance(incoming.get("trusted_folders"), list):
             d["trusted_folders"] = [str(x) for x in incoming["trusted_folders"]]
         for name, t in (incoming.get("tiers") or {}).items():
@@ -303,6 +335,30 @@ class Settings:
         with self._lock:
             self.data.setdefault("orchestration", dict(DEFAULT_ORCHESTRATION)).update(fields)
             self.save()
+
+    # -- local coding engine --------------------------------------------------------
+    def coding_engine(self) -> dict:
+        with self._lock:
+            out = copy.deepcopy(DEFAULT_CODING_ENGINE)
+            cur = self.data.get("coding_engine") or {}
+            if cur.get("backend") in ("builtin", "claude_code"):
+                out["backend"] = cur["backend"]
+            for sub in ("upstream", "claude"):
+                out[sub].update({k: v for k, v in (cur.get(sub) or {}).items() if k in out[sub]})
+            return out
+
+    def set_coding_engine(self, backend: str = None, upstream: dict = None, claude: dict = None) -> dict:
+        """Validated by the caller (coding_engine.config.validate_upstream); unknown keys are ignored here."""
+        with self._lock:
+            cur = self.data.setdefault("coding_engine", copy.deepcopy(DEFAULT_CODING_ENGINE))
+            if backend in ("builtin", "claude_code"):
+                cur["backend"] = backend
+            for sub, val in (("upstream", upstream), ("claude", claude)):
+                if isinstance(val, dict):
+                    cur.setdefault(sub, dict(DEFAULT_CODING_ENGINE[sub])).update(
+                        {k: v for k, v in val.items() if k in DEFAULT_CODING_ENGINE[sub]})
+            self.save()
+        return self.coding_engine()
 
     def set_ui(self, **fields) -> None:
         with self._lock:

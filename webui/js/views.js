@@ -86,7 +86,7 @@
     if (t === "state") return;
     if (t === "step") { roles(e.role).forEach((r) => monAdd(r, `${UI.icon("flag", "sm")}<span>${UI.esc(e.step || e.step_id)}</span>`, "mon-step")); return; }
     if (t === "call_start") {
-      const el = monAdd(e.role, `<div class="mon-h">${UI.icon("arrow-up-right", "sm")}<span class="t-body-strong">${UI.esc(e.model)}</span>
+      const el = monAdd(e.role, `<div class="mon-h">${e.agent === "claude_code" ? SRC.cli : ""}${UI.icon("arrow-up-right", "sm")}<span class="t-body-strong">${UI.esc(e.model)}</span>
         <span class="t-caption text-3">~${(e.tokens_est || 0).toLocaleString()} tokens in${e.attempt > 1 ? ` · attempt ${e.attempt}` : ""}${e.fallback ? " · fallback" : ""}</span></div>
         <details><summary class="t-caption text-3">Prompt</summary><pre>${UI.esc(e.prompt)}</pre></details>
         <details hidden><summary class="t-caption text-3">Thinking</summary><pre class="think"></pre></details>
@@ -96,7 +96,7 @@
     }
     if (t === "call_end") {
       const c = M.calls[e.call_id];
-      const meta = `${e.ok ? "" : "Failed · "}${(e.tokens_in || 0).toLocaleString()} in · ${(e.tokens_out || 0).toLocaleString()} out · ${((e.total_ms || 0) / 1000).toFixed(1)} s${e.ttft_ms ? ` · first token ${(e.ttft_ms / 1000).toFixed(1)} s` : ""}`;
+      const meta = `${e.ok ? "" : "Failed · "}${(e.tokens_in || 0).toLocaleString()} in · ${(e.tokens_out || 0).toLocaleString()} out${e.counted === false ? " (relayed by the CLI; counted once from the upstream)" : ""} · ${((e.total_ms || 0) / 1000).toFixed(1)} s${e.ttft_ms ? ` · first token ${(e.ttft_ms / 1000).toFixed(1)} s` : ""}`;
       if (c) {
         if (!c.out.textContent && e.text) c.out.textContent = e.text;
         c.el.querySelector(".mon-end").innerHTML = `${UI.icon(e.ok ? "check" : "x", "sm")}<span>${UI.esc(meta)}</span>${e.error ? `<span class="err-text">${UI.esc(short(e.error, 300))}</span>` : ""}`;
@@ -105,7 +105,7 @@
       return;
     }
     const line = {
-      tool_call: () => `${UI.icon(e.ok ? "wrench" : "x", "sm")}<span class="mono">${UI.esc(e.name)}</span><span class="text-3">${UI.esc(short(typeof e.args === "string" ? e.args : JSON.stringify(e.args), 90))} · ${e.duration_ms} ms</span>`,
+      tool_call: () => `${e.source === "claude_code" ? SRC.cli : ""}${UI.icon(e.ok ? (TOOL_ICON[e.kind] || "wrench") : "x", "sm")}<span class="mono">${UI.esc(e.name)}</span><span class="text-3">${UI.esc(short(typeof e.args === "string" ? e.args : JSON.stringify(e.args), 90))} · ${e.duration_ms} ms</span>`,
       parse: () => `${UI.icon("scan-text", "sm")}<span>Parsed as ${UI.esc(e.outcome)}${e.path ? " · " + UI.esc(e.path) : ""}</span>`,
       guard: () => `${UI.icon("shield-alert", "sm")}<span>Blocked (${UI.esc(e.kind)}) ${UI.esc(e.path)}: ${UI.esc(short(e.reason))}</span>`,
       retry: () => `${UI.icon("rotate-ccw", "sm")}<span>Retry ${e.attempt}/${e.of} in ${e.delay} s · ${UI.esc(short(e.message))}</span>`,
@@ -113,9 +113,29 @@
       fallback: () => `${UI.icon("shuffle", "sm")}<span>Fell back from ${UI.esc(e.frm)} to ${UI.esc(e.to)}</span>`,
       handoff: () => `${UI.icon("arrow-right-left", "sm")}<span>${UI.esc(NAMES[e.frm] || e.frm)} → ${UI.esc(NAMES[e.to] || e.to)}: ${UI.esc(e.handoff_title)}</span>`,
       escalation: () => `${UI.icon("triangle-alert", "sm")}<span>Escalated to ${UI.esc(NAMES[e.to] || e.to)}: ${UI.esc(short(e.reason))}</span>`,
+      /* Local Coding Engine: Claude Code CLI / proxy / upstream, each labelled with its source */
+      tool_start: () => e.source === "claude_code" ? `${SRC.cli}${UI.icon(TOOL_ICON[e.kind] || "wrench", "sm")}<span class="mono">${UI.esc(e.name)}</span><span class="text-3">${UI.esc(short(toolWhat(e.args), 110))}</span>` : "",
+      cc_session: () => e.phase === "started"
+        ? `${SRC.cli}${UI.icon("terminal", "sm")}<span>Session ${UI.esc(String(e.session_id).slice(0, 8))} started · ${UI.esc(e.model)} · Claude Code ${UI.esc(e.version)} · ${(e.tools || []).length} tools · ${UI.esc(e.permission_mode)} permissions</span>`
+        : `${SRC.cli}${UI.icon(e.verdict === "completed" ? "circle-check" : e.verdict === "failed" ? "circle-x" : "circle-alert", "sm")}<span class="${e.verdict === "failed" ? "err-text" : ""}">Task ${UI.esc(String(e.verdict).replace(/_/g, " "))} · ${(e.files && e.files.created || []).length} created, ${(e.files && e.files.modified || []).length} modified · ${UI.esc(short([...(e.reasons || []), ...(e.issues || [])].join("; "), 260))}</span>`,
+      cc_result: () => `${SRC.cli}${UI.icon(e.is_error ? "circle-x" : "flag", "sm")}<span class="${e.is_error ? "err-text" : ""}">CLI finished: ${UI.esc(e.subtype)} · ${e.num_turns ?? "?"} turns · ${((e.duration_ms || 0) / 1000).toFixed(1)} s (model ${((e.duration_api_ms || 0) / 1000).toFixed(1)} s)${e.errors && e.errors.length ? " · " + UI.esc(short(e.errors.join("; "), 200)) : ""}</span>`,
+      cc_permission: () => `${SRC.cli}${UI.icon(e.decision === "deny" ? "shield-x" : e.decision === "ask" ? "shield-question" : "shield-check", "sm")}<span class="${e.decision === "deny" ? "err-text" : ""}">${UI.esc(e.tool)}: ${UI.esc(e.decision)}${e.reason ? " · " + UI.esc(short(e.reason, 200)) : ""}</span>`,
+      cc_stderr: () => `${SRC.cli}${UI.icon("message-square-warning", "sm")}<span class="text-3 mono">${UI.esc(short(e.text, 240))}</span>`,
+      cc_malformed: () => `${SRC.cli}${UI.icon("file-warning", "sm")}<span class="err-text">Unreadable CLI event skipped: ${UI.esc(short(e.error, 160))}</span>`,
+      cc_note: () => `${SRC.cli}${UI.icon("info", "sm")}<span>${UI.esc(e.text)}</span>`,
+      proxy_request: () => e.phase === "start"
+        ? `${SRC.proxy}${UI.icon("arrow-right-left", "sm")}<span>Request → ${UI.esc(e.provider)} · ${UI.esc(e.upstream_model)} · ${e.n_messages} messages, ${e.n_tools} tools${e.stream ? " · streaming" : ""}</span>`
+        : `${SRC.proxy}${UI.icon(e.status === "ok" ? "check" : "x", "sm")}<span class="${e.status === "error" ? "err-text" : ""}">${UI.esc(e.status)}${e.http_status ? " (HTTP " + e.http_status + ")" : ""} · ${((e.duration_ms || 0) / 1000).toFixed(1)} s${e.ttft_ms != null ? ` · first token ${(e.ttft_ms / 1000).toFixed(1)} s` : ""}${(e.tool_calls || []).length ? " · tool calls: " + UI.esc(e.tool_calls.join(", ")) : ""}${e.error ? " · " + UI.esc(short(e.error, 220)) : ""}</span>`,
+      upstream_usage: () => `${SRC.upstream}${UI.icon("cpu", "sm")}<span>${UI.esc(e.model)} · ${e.input_tokens != null ? `${(e.input_tokens || 0).toLocaleString()} in · ${(e.output_tokens || 0).toLocaleString()} out` : "tokens not reported by the server"}${e.reasoning_chars ? ` · ${e.reasoning_chars.toLocaleString()} chars of reasoning` : ""}</span>`,
+      validation: () => `${UI.icon(e.ok ? "test-tube" : "test-tube-diagonal", "sm")}<span class="${e.ok ? "" : "err-text"}">Tandem ran ${UI.esc(e.check)}: ${e.ok ? "passed" : "failed"}</span>`,
     }[t];
-    if (line) roles(e.role).forEach((r) => monAdd(r, line(), "mon-line " + t));
+    if (line) { const html = line(); if (html) roles(e.role).forEach((r) => monAdd(r, html, "mon-line " + t)); }
   }
+  const SRC = { cli: `<span class="badge src-cli" title="Claude Code CLI event">CLI</span>`,
+                proxy: `<span class="badge src-proxy" title="Tandem proxy (127.0.0.1:8082)">Proxy</span>`,
+                upstream: `<span class="badge src-up" title="Reported by the model server">Upstream</span>` };
+  const TOOL_ICON = { file_read: "file-text", file_write: "file-plus", file_edit: "file-pen", search: "search", command: "square-terminal", task: "list-checks" };
+  const toolWhat = (a) => { a = a || {}; return a.file_path || a.notebook_path || a.command || a.pattern || a.path || a.description || JSON.stringify(a); };
   async function pollMonitor() {
     const r = await Bridge.call("monitor");
     if (r) {

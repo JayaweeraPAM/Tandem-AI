@@ -18,7 +18,7 @@
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { if (pal) close(pal); else if (sheet) close(sheet); } });
 
   /* ── Settings ───────────────────────────────────────────────────────── */
-  const TABS = [["providers", "server", "Providers"], ["design", "wand-sparkles", "Design"], ["appearance", "palette", "Appearance"], ["permissions", "shield-check", "Permissions"], ["general", "sliders-horizontal", "General"], ["about", "info", "About"]];
+  const TABS = [["providers", "server", "Providers"], ["engine", "cpu", "Coding Engine"], ["design", "wand-sparkles", "Design"], ["appearance", "palette", "Appearance"], ["permissions", "shield-check", "Permissions"], ["general", "sliders-horizontal", "General"], ["about", "info", "About"]];
   App.openSettings = async function (which) {
     if (which) tab = which;
     data = (await Bridge.call("settings_get")) || { providers: [], presets: [], wallpaper: {}, ui: {} };
@@ -34,7 +34,7 @@
   function render() {
     sheet.querySelectorAll(".sheet-tab").forEach((b) => b.classList.toggle("sel", b.dataset.t === tab));
     const body = $("#sheetBody");
-    ({ providers, design, appearance, permissions, general, about })[tab](body);
+    ({ providers, engine, design, appearance, permissions, general, about })[tab](body);
   }
 
   function design(body) {
@@ -131,6 +131,114 @@
         }
       }));
     });
+  }
+
+  /* ── Local Coding Engine: which backend runs coding tasks; Tandem's fixed proxy; the upstream it forwards to ── */
+  const CRED = { saved: ["ok", "Key saved"], missing: ["err", "Key missing"], "not needed": ["", "No key needed"] };
+  async function engine(body) {
+    const e = await Bridge.call("engine_get");
+    if (!e) { body.innerHTML = `<h2>Local Coding Engine</h2><p class="err-text">Could not read the engine settings.</p>`; return; }
+    const px = e.proxy || {}, up = e.upstream || {}, cli = e.cli || {}, cr = CRED[e.credential] || CRED["not needed"];
+    const pxState = { running: ["ok", "Running"], stopped: ["", "Stopped"], conflict: ["err", "Port in use"], token_mismatch: ["warn", "Needs restart"] }[px.state] || ["", px.state || "?"];
+    const pxSub = px.message || (px.state === "running"
+      ? `PID ${px.pid}${px.managed ? " · started by this Tandem" : " · reused"}${px.totals ? ` · ${px.totals.requests} requests, ${px.totals.errors} errors` : ""}`
+      : "Starts automatically when a Claude Code task runs");
+    const task = e.task;
+    body.innerHTML = `<h2>Local Coding Engine</h2>
+      <p class="text-2 t-callout">Which engine runs a coding task. The built-in agent uses Tandem's own planner, coder and read/write tools.
+        Claude Code CLI runs headless in the workspace and talks to your model through Tandem's local proxy; its activity streams into the Model Monitor.</p>
+      <div class="sheet-label t-callout text-2">Execution backend</div>
+      <div class="group">
+        <div class="row-item"><span class="label">Engine<span class="sub">Applies to the next run. A running task is never moved to another engine.</span></span>
+          <nav class="segmented sm" id="ceBackend">${Object.entries(e.backends).map(([v, l]) => `<button data-value="${v}" aria-selected="${v === e.backend}">${UI.esc(l)}</button>`).join("")}</nav></div>
+        <div class="row-item"><span class="label">Claude Code CLI<span class="sub">${UI.esc(cli.ok ? cli.path : (cli.message || "not found"))}</span></span>
+          <span class="badge ${cli.ok ? "ok" : "err"}">${cli.ok ? "v" + UI.esc(cli.version) : "Unavailable"}</span></div>
+      </div>
+      <div class="sheet-label t-callout text-2">Proxy</div>
+      <div class="group">
+        <div class="row-item"><span class="label">Endpoint<span class="sub">Fixed for Tandem: localhost only, never another port</span></span>
+          <input class="field mono" id="ceEndpoint" value="${UI.esc(e.endpoint)}" readonly aria-readonly="true" aria-label="Proxy endpoint (read-only)"></div>
+        <div class="row-item"><span class="label">Status<span class="sub">${UI.esc(pxSub)}</span></span>
+          <span class="badge ${pxState[0]}" id="cePxState">${pxState[1]}</span></div>
+        <div class="row-item"><span class="label"></span><span class="tl-actions">
+          <button class="btn" data-px="start">Start</button><button class="btn" data-px="stop">Stop</button>
+          <button class="btn" data-px="restart">Restart</button><button class="btn" data-px="test">Test proxy</button></span></div>
+        <div class="t-callout prov-msg pad" id="cePxMsg"></div>
+      </div>
+      <div class="sheet-label t-callout text-2">Upstream</div>
+      <div class="group prov-edit ce-up" style="display:block">
+        <label class="edit-row"><span class="t-callout text-2">Provider</span><button class="select" id="ceProv"></button></label>
+        <label class="edit-row"><span class="t-callout text-2">Host / IP</span><input class="field mono" id="ceHost" value="${UI.esc(up.host)}" autocomplete="off" spellcheck="false"></label>
+        <label class="edit-row"><span class="t-callout text-2">Port</span><input class="field mono" id="cePort" type="number" min="1" max="65535" value="${UI.esc(up.port)}"></label>
+        <label class="edit-row"><span class="t-callout text-2">Model</span><input class="field mono" id="ceModel" value="${UI.esc(up.model)}" list="ceModels" placeholder="the model id the server serves" autocomplete="off" spellcheck="false"><datalist id="ceModels"></datalist></label>
+        <div class="row-item"><span class="label">Credential<span class="sub">Keys are managed in Settings › Providers (Windows Credential Manager)</span></span><span class="badge ${cr[0]}" id="ceCred">${cr[1]}</span></div>
+        <div class="row-item"><span class="label">Forwards to<span class="sub mono" id="ceUrl">${UI.esc(e.upstream_url || e.upstream_error || "")}</span></span></div>
+        <div class="tl-actions"><button class="btn" id="ceTest">Test connection</button><button class="btn primary" id="ceSave">Save</button></div>
+        <div class="t-callout prov-msg" id="ceMsg"></div>
+      </div>
+      <div class="sheet-label t-callout text-2">Claude Code task limits</div>
+      <div class="group">
+        <div class="row-item"><span class="label">Time limit<span class="sub">Minutes for one task</span></span><input class="field mono ce-num" data-c="timeout_min" type="number" min="1" value="${e.claude.timeout_min}" aria-label="Time limit in minutes"></div>
+        <div class="row-item"><span class="label">Idle limit<span class="sub">Minutes without any output (waiting for your approval does not count)</span></span><input class="field mono ce-num" data-c="idle_timeout_min" type="number" min="1" value="${e.claude.idle_timeout_min}" aria-label="Idle limit in minutes"></div>
+        <div class="row-item"><span class="label">Planner writes the build spec first<span class="sub">The Planner model analyses the goal and gives Claude Code the wireframe, files, fonts, colours, images and copy to use</span></span><button class="switch" role="switch" data-c="planner_spec" aria-label="Planner writes the build spec"></button></div>
+        <div class="row-item"><span class="label">Fix rounds<span class="sub">How often Tandem sends what its checks found (lint, failing tests) back to Claude Code to fix. 0 = report only</span></span><input class="field mono ce-num" data-c="fix_rounds" type="number" min="0" max="5" value="${e.claude.fix_rounds ?? 2}" aria-label="Fix rounds"></div>
+        <div class="row-item"><span class="label">Run the project's tests<span class="sub">Tandem runs them itself after the CLI finishes</span></span><button class="switch" role="switch" data-c="run_tests" aria-label="Run tests"></button></div>
+        <div class="row-item"><span class="label">Stop the proxy on exit<span class="sub">Only if this Tandem started it</span></span><button class="switch" role="switch" data-c="stop_proxy_on_exit" aria-label="Stop proxy on exit"></button></div>
+      </div>
+      ${task ? `<div class="sheet-label t-callout text-2">Last task</div><div class="group">
+        <div class="row-item"><span class="label">${UI.esc(task.backend === "claude_code" ? "Claude Code" : "Built-in Agent")} · ${UI.esc(String(task.state).replace(/_/g, " "))}
+          <span class="sub">${UI.esc(task.detail || "")}</span>${task.session_id ? `<span class="sub mono">session ${UI.esc(task.session_id)}</span>` : ""}</span></div>
+        ${task.backend === "claude_code" && task.session_id && !task.running ? `<div class="row-item"><input class="field" id="ceResumeText" placeholder="Continue this session: what should Claude Code do next?" aria-label="Resume prompt"><button class="btn" id="ceResume">Resume</button></div>` : ""}
+      </div>` : ""}`;
+    const msg = (el, ok, text) => { el.className = "t-callout prov-msg " + (ok ? "add" : "err-text"); el.textContent = text; };
+    UI.segmented($("#ceBackend"), async (v) => {
+      const r = await Bridge.call("engine_set", { backend: v });
+      if (!r || !r.ok) { UI.toast((r && r.error) || "Could not switch the engine", "err"); engine(body); return; }
+      UI.toast(`Coding engine: ${e.backends[v]}`, "ok");
+      if (window.App && App.state) App.state.coding_backend = v;
+    });
+    let prov = up.provider;
+    UI.select($("#ceProv"), e.providers.map((p) => ({ value: p.id, label: p.name })), prov, async (v) => {
+      prov = v;
+      const d = await Bridge.call("engine_provider_defaults", v);
+      if (d && d.host) { $("#ceHost").value = d.host; $("#cePort").value = d.port; }
+    });
+    const fields = () => ({ provider: prov, host: $("#ceHost").value.trim(), port: +$("#cePort").value, model: $("#ceModel").value.trim() });
+    const save = async () => {
+      const r = await Bridge.call("engine_set", { upstream: fields() });
+      if (!r || !r.ok) { msg($("#ceMsg"), false, (r && r.error) || "Could not save"); return false; }
+      $("#ceUrl").textContent = r.engine.upstream_url;
+      const c = CRED[r.engine.credential] || CRED["not needed"]; $("#ceCred").className = "badge " + c[0]; $("#ceCred").textContent = c[1];
+      msg($("#ceMsg"), true, "Saved"); return true;
+    };
+    $("#ceSave").onclick = save;
+    $("#ceTest").onclick = async () => {
+      if (!(await save())) return;
+      const m = $("#ceMsg"); m.className = "t-callout prov-msg text-2"; m.textContent = "Testing through the proxy…";
+      const r = await Bridge.call("upstream_test", true);
+      if (r && r.models && r.models.length) $("#ceModels").innerHTML = r.models.map((x) => `<option value="${UI.esc(x)}">`).join("");
+      msg(m, r && r.ok, r ? (r.ok ? `Connected to ${r.provider} (${r.latency_ms} ms)${r.model_found ? ", model found" : ""}${r.tools_accepted ? ", tool calls accepted" : ""}` : r.message) : "Test failed");
+    };
+    body.querySelectorAll("[data-px]").forEach((b) => (b.onclick = async () => {
+      const m = $("#cePxMsg"); m.className = "t-callout prov-msg pad text-2"; m.textContent = "…";
+      const r = await Bridge.call("proxy_action", b.dataset.px);
+      if (b.dataset.px === "test") { msg(m, r && r.ok, r ? r.message : "No answer"); return; }
+      if (!r || !r.ok) { msg(m, false, (r && r.error) || "Failed"); return; }
+      engine(body);
+    }));
+    body.querySelectorAll(".ce-num").forEach((inp) => (inp.onchange = async () => {
+      const r = await Bridge.call("engine_set", { claude: { [inp.dataset.c]: +inp.value } });
+      if (!r || !r.ok) UI.toast((r && r.error) || "Invalid value", "err");
+    }));
+    ["run_tests", "stop_proxy_on_exit", "planner_spec"].forEach((k) => UI.switch(body.querySelector(`[data-c="${k}"]`), e.claude[k] !== false, async (v) => {
+      await Bridge.call("engine_set", { claude: { [k]: v } });
+    }));
+    const rb = $("#ceResume");
+    if (rb) rb.onclick = async () => {
+      const r = await Bridge.call("engine_resume", $("#ceResumeText").value);
+      if (!r || !r.ok) { UI.toast((r && r.error) || "Could not resume", "err"); return; }
+      close(sheet); if (App.showView) App.showView("monitor");
+    };
   }
 
   function appearance(body) {
@@ -275,7 +383,7 @@
     return [
       { label: "New goal", icon: "sparkles", run: () => { App.showView("agent"); setTimeout(() => $("#goal") && $("#goal").focus(), 50); } },
       { label: App.state.running ? "Stop the run" : "Stop the run (not running)", icon: "square", run: () => Bridge.call("stop") },
-      v("agent", "Agent", "sparkles", 1), v("diff", "Diff", "git-compare", 2), v("monitor", "Monitor", "activity", 3), v("editor", "Editor", "code-xml", 4), v("terminal", "Terminal", "square-terminal", 5),
+      v("agent", "Agent", "sparkles", 1), v("diff", "Diff", "git-compare", 2), v("visual", "Visual QA", "scan-eye", 3), v("monitor", "Monitor", "activity", 4), v("editor", "Editor", "code-xml", 5), v("terminal", "Terminal", "square-terminal", 6),
       { label: "Accept all changes", icon: "check-check", run: () => Bridge.call("decide_change", "*", true).then(() => { UI.toast("Kept all changes", "ok"); App.emit({ type: "files_changed" }); }) },
       { label: "Toggle sidebar", icon: "panel-left", hint: "Ctrl B", run: () => $(".app").classList.toggle("sidebar-collapsed") },
       { label: "Settings", icon: "settings", hint: "Ctrl ,", run: () => App.openSettings("providers") },

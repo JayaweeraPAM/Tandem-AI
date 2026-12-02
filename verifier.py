@@ -1,6 +1,6 @@
 """Engine-run browser verification (a gate, not a Coder task).
 
-Serves the workspace on localhost, opens index.html at 375 / 768 / 1024 / 1440 px in headless Chromium and
+Serves the workspace on localhost, opens index.html at each configured viewport (width x height) in headless Chromium and
 runs a fixed table of checks. VERIFIED means the WHOLE table passed. Every failure is mapped to the file
 that must change, with a diagnosis (a null-selector exception is traced back to the lint finding)."""
 from __future__ import annotations
@@ -16,7 +16,38 @@ from typing import Callable, Dict, List, Optional
 
 import lint
 
-VIEWPORTS = (375, 768, 1024, 1440)
+#  Width x height, because a desktop screenshot proves nothing about a phone: a short viewport changes
+#  what is above the fold, what a sticky header covers and whether a 100vh hero fits. Overridable in
+#  Settings (ui.viewports); ints are still accepted and get a 900px height.
+VIEWPORTS = ((375, 812), (390, 844), (768, 1024), (1366, 768), (1920, 1080))
+DEFAULT_HEIGHT = 900
+MOBILE_MAX = 768          # at or below this width the mobile navigation must be the one on show
+DESKTOP_MIN = 1024        # at or above this width the full navigation must be the one on show
+
+
+def sizes(viewports) -> List[tuple]:
+    """Accept (w, h) pairs or bare widths; always return pairs, smallest width first."""
+    out = []
+    for v in viewports or ():
+        if isinstance(v, (tuple, list)) and len(v) >= 2:
+            out.append((int(v[0]), int(v[1])))
+        else:
+            out.append((int(v), DEFAULT_HEIGHT))
+    return sorted(set(out))
+
+
+def configured_viewports() -> List[tuple]:
+    """Settings > ui.viewports, as [[w, h], ...]. Falls back to VIEWPORTS."""
+    try:
+        import settings
+        raw = (settings.get().data.get("ui") or {}).get("viewports")
+        got = sizes(raw) if raw else []
+        return got or sizes(VIEWPORTS)
+    except Exception:
+        return sizes(VIEWPORTS)
+
+
+
 HAMBURGER_SEL = ("#hamburger, .hamburger, .burger, .menu-toggle, .nav-toggle, .menu-btn, button[aria-controls], "
                  "button[aria-label*='menu' i], button[aria-label*='navigation' i]")
 MENU_SEL = ("#nav-menu, .nav-menu, .nav-links, .menu-list, .mobile-menu, [data-menu], nav ul, header nav ul, "
@@ -104,24 +135,31 @@ def dom_eval(ws, page_rel: str, js: str, width: int = 375):
         srv.shutdown()
 
 
-def screenshots(ws, widths=(375, 1440), max_height: int = 6000) -> List[bytes]:
-    """Full-page PNG screenshots (for the Vision critique). [] when Playwright is missing or the page fails."""
+def label_of(w: int, h: int) -> str:
+    return f"{int(w)}x{int(h)}"
+
+
+def capture(ws, viewports=((375, 812), (1366, 768)), max_height: int = 6000) -> List[tuple]:
+    """Full-page PNG screenshots as [(label, png), ...], label being "<w>x<h>".
+
+    [] when Playwright is missing or the page fails; never raises."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         return []
     srv, port = _serve(Path(ws))
-    out: List[bytes] = []
+    out: List[tuple] = []
     try:
         with sync_playwright() as p:
             b = p.chromium.launch(headless=True)
             try:
-                for w in widths:
-                    page = b.new_page(viewport={"width": w, "height": 900})
+                for w, vh in sizes(viewports):
+                    page = b.new_page(viewport={"width": w, "height": vh})
                     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load", timeout=20000)
                     page.wait_for_timeout(400)
                     h = min(max_height, page.evaluate("document.documentElement.scrollHeight"))
-                    out.append(page.screenshot(clip={"x": 0, "y": 0, "width": w, "height": h}, full_page=True))
+                    out.append((label_of(w, vh),
+                                page.screenshot(clip={"x": 0, "y": 0, "width": w, "height": h}, full_page=True)))
                     page.close()
             finally:
                 b.close()
@@ -130,6 +168,11 @@ def screenshots(ws, widths=(375, 1440), max_height: int = 6000) -> List[bytes]:
     finally:
         srv.shutdown()
     return out
+
+
+def screenshots(ws, widths=(375, 1440), max_height: int = 6000) -> List[bytes]:
+    """Screenshot bytes only, smallest width first. Kept for callers that do not need the labels."""
+    return [png for _, png in capture(ws, widths, max_height)]
 
 
 JS_VISIBLE ="""(sel) => { const e = document.querySelector(sel); if (!e) return {found:false};
@@ -196,8 +239,15 @@ def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] =
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
-                for w in viewports:
-                    page = browser.new_page(viewport={"width": w, "height": 900})
+                shape = sizes(viewports)
+                widths = [w for w, _ in shape]
+                #  Checks that only make sense once per run are keyed to a role, not to a magic width, so
+                #  they still run whatever viewport set is configured.
+                contrast_at = {widths[0], widths[-1]}
+                motion_at = next((w for w in widths if w >= DESKTOP_MIN), widths[-1])
+                flow_at = widths[0]
+                for w, h in shape:
+                    page = browser.new_page(viewport={"width": w, "height": h})
                     errors: List[str] = []
                     stacks: List[tuple] = []
                     page.on("console", lambda m, errs=errors: errs.append(m.text) if m.type == "error" else None)
@@ -227,14 +277,14 @@ def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] =
                             rep.rows.append(Row(w, "hamburger button exists", False, "no menu/hamburger button found", "index.html"))
                         else:
                             vis = hb.is_visible()
-                            if w <= 768:
+                            if w <= MOBILE_MAX:
                                 rep.rows.append(Row(w, "hamburger visible on mobile", vis,
                                                     "" if vis else "the hamburger is hidden at this width", "style.css"))
-                            if w >= 1024:
+                            if w >= DESKTOP_MIN:
                                 rep.rows.append(Row(w, "hamburger hidden on desktop", not vis,
                                                     "" if not vis else "the hamburger is visible at this width: hide it by default, show it only in a max-width media query",
                                                     "style.css"))
-                            if w == 375 and vis:
+                            if w == flow_at and vis:
                                 self_rows = _menu_flow(page, hb, w)
                                 rep.rows += self_rows
                     ok_err = not errors
@@ -257,10 +307,10 @@ def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] =
                         except Exception as e:          # a lint bug must never hide the functional results
                             rep.rows.append(Row(w, "design lint ran", False, f"{type(e).__name__}: {str(e)[:120]}",
                                                 "style.css", advisory=True))
-                    if w in (375, 1440):
+                    if w in contrast_at:
                         bad = page.evaluate(JS_CONTRAST)
                         rep.rows.append(Row(w, "text contrast >= 4.5:1 (computed)", not bad, ", ".join(bad), "style.css"))
-                    if w == 1024:
+                    if w == motion_at:
                         page.emulate_media(reduced_motion="reduce")
                         moving = page.evaluate(JS_MOTION)
                         rep.rows.append(Row(w, "prefers-reduced-motion honoured", not moving,

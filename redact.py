@@ -34,7 +34,8 @@ def refresh() -> None:
         from providers import PRESETS
         import secrets_store
         import settings as _settings
-        ids = set(PRESETS) | set(_settings.get().providers.keys())
+        # tandem_proxy_client: the token Tandem's Claude Code sessions present to the local proxy
+        ids = set(PRESETS) | set(_settings.get().providers.keys()) | {"tandem_proxy_client"}
         found = {k for pid in ids if (k := secrets_store.get_key(pid))}
         for h in _settings.get().sensitive_header_values():
             found.add(h)

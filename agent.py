@@ -453,6 +453,7 @@ class AgentGUI(AppShell, ctk.CTk):
         center.grid(row=1, column=1, sticky="nsew", padx=(T.GUTTER // 2, T.GUTTER // 2), pady=(T.GUTTER, T.GUTTER // 2))
         center.add("AI Agent Mode")      # default page
         center.add("Diff View")
+        center.add("Visual QA")
         center.add("Model Monitor")
         center.add("Editor")
         center.add("Terminal")           # last
@@ -507,6 +508,14 @@ class AgentGUI(AppShell, ctk.CTk):
         self.model_monitor = ModelMonitor(mm_frame, app=self, on_activity=self._monitor_activity)
         self.model_monitor.grid(row=0, column=0, sticky="nsew")
         self._build_monitor_dot()
+
+        # ── Visual QA Tab ────────────────────────────────────────────────
+        # Read-only: the design specification, the screenshots the engine took, the issues found,
+        # the four quality scores and the assets. Filled by the verify step; opening it costs nothing.
+        import visual_qa_view
+        vq_frame = self.vq_frame = center.tab("Visual QA")
+        vq_frame.configure(fg_color=T.BG_APP)
+        self.visual_qa = visual_qa_view.build(vq_frame, self)
 
         # ── Editor Tab ───────────────────────────────────────────────────
         self._build_editor_view(center.tab("Editor"))
@@ -1499,6 +1508,17 @@ class AgentGUI(AppShell, ctk.CTk):
         self.log_terminal(f"\n🚀 Goal [{goal_type}]: {goal}")
         if context_hints:
             self.log_terminal(f"🛈 Context hints: {context_hints}")
+        # Local Coding Engine: Claude Code CLI runs the whole task (its own preflight: CLI, proxy, upstream)
+        from coding_engine.coordinator import coordinator as _coordinator
+        if _coordinator.selected() == "claude_code":
+            self.log_terminal("⌨  Coding engine      : Claude Code CLI (Settings > Coding Engine)")
+            self._stop_requested = False
+            try:
+                _coordinator.start(self, goal, goal_type, context_hints, backend="claude_code")
+            except Exception as e:
+                self.log_terminal(_redact.redact(f"Claude Code could not start: {e}"), tag="error")
+                self.set_running(False)
+            return
         self.log_terminal(f"🧠 Brainstorming model : {self.get_brainstorming_model()}")
         self.log_terminal(f"⌨  Coding model       : {self.get_coding_model()}")
         # Preflight: never start a run on a provider that is already known to fail.

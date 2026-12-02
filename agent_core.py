@@ -1229,30 +1229,124 @@ def _critique(ui, ws) -> list:
     """Screenshot critique (Vision model): full-page 375 + 1440 with the brief and playbook, scored on the rubric.
     Returns lint Findings for style.css (empty when skipped or nothing to fix)."""
     import vision
+    import visual_cache
     if not vision.configured():
         if not getattr(ui, "_critique_skip_logged", False):
             ui.log_terminal("Design critique " + vision.SKIPPED + "; the code design lint ran instead.", tag="info")
             ui._critique_skip_logged = True
         return []
-    shots = verifier.screenshots(ws, (375, 1440))
-    if not shots:
+    if not vision.supports_images():
+        if not getattr(ui, "_critique_skip_logged", False):
+            ui.log_terminal("Design critique " + vision.NO_IMAGES + "; the code design lint ran instead.", tag="info")
+            ui._critique_skip_logged = True
+        return []
+    vps = verifier.configured_viewports()
+    pair = [vps[0], vps[-1]] if len(vps) > 1 else vps          # one mobile, one desktop: the critique set
+    shot_pairs = verifier.capture(ws, pair)
+    if not shot_pairs:
         ui.log_terminal("Design critique skipped: screenshots could not be taken", tag="error")
         return []
+    cache = visual_cache.VisualCache(ws)
+    prev = _shot_store(ws, shot_pairs, cache)
+    states = [cache.prepare(label, png) for label, png in shot_pairs]
+    if not any(s["changed"] for s in states):
+        last = (states[0].get("cached_result") or {})
+        ui.log_terminal("Design critique: screenshots unchanged at "
+                        + ", ".join(label for label, _ in shot_pairs)
+                        + " - reusing the last critique, no vision call.", tag="info")
+        _record_visual(ui, ws, shot_pairs, states, prev, last, cached=True)
+        return _critique_findings(last)
+    payload = [s["payload"] or png for s, (_, png) in zip(states, shot_pairs)]
+    mime = next((s["mime"] for s in states if s["mime"]), "image/png")
+    sent = sum(len(p) for p in payload)
+    raw = sum(len(png) for _, png in shot_pairs)
+    ui.log_terminal(f"Design critique: sending {len(payload)} screenshot(s), "
+                    f"{sent // 1024} KB (from {raw // 1024} KB) as {mime}", tag="tool")
     b = getattr(ui, "design_brief", None) or {}
-    res, err = vision.critique(shots, json.dumps({k: b.get(k) for k in ("fonts", "palette", "hero", "cta", "card")}),
-                               design_skill.skill_text())
+    res, err = vision.critique(payload, json.dumps({k: b.get(k) for k in ("fonts", "palette", "hero", "cta", "card")}),
+                               design_skill.skill_text(), mime=mime,
+                               labels=[label for label, _ in shot_pairs])
     if err:
         ui.log_terminal("Design critique: " + err, tag="error")
         return []
     scores = res.get("scores") or {}
     ui.log_terminal("Design critique scores: " + ", ".join(f"{k} {v}" for k, v in scores.items()), tag="tool")
-    out = []
-    for f in res.get("fixes") or []:
-        msg = f"design critique: {f['selector']} {{ {f['property']}: {f.get('value', '')} }}  ({f.get('why', '')[:100]})"
-        out.append(lint.Finding("style.css", 1, msg, code="critique"))
+    for label, png in shot_pairs:
+        cache.store(label, png, res)
+    cache.save()
+    _record_visual(ui, ws, shot_pairs, states, prev, res, cached=False)
+    out = _critique_findings(res)
     if out:
         ui.log_terminal(f"Design critique: {len(out)} fix(es) sent to style.css", tag="tool")
     return out
+
+
+def _critique_findings(res: dict) -> list:
+    """Vision fixes -> lint Findings for style.css. Same shape whether the result was fresh or cached."""
+    out = []
+    for f in (res or {}).get("fixes") or []:
+        if not (f.get("selector") and f.get("property")):
+            continue
+        msg = f"design critique: {f['selector']} {{ {f['property']}: {f.get('value', '')} }}  ({f.get('why', '')[:100]})"
+        out.append(lint.Finding("style.css", 1, msg, code="critique"))
+    return out
+
+
+SHOT_DIR = "shots"
+
+
+def _shot_store(ws, shot_pairs, cache) -> dict:
+    """Write this round's screenshots next to the cache and keep the round before it.
+
+    Returns {label: previous_png} for the before/after comparison; empty on the first round."""
+    import visual_cache
+    prev: dict = {}
+    d = Path(ws) / visual_cache.STATE_DIR / SHOT_DIR
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError):
+        return prev
+    for label, png in shot_pairs:
+        now, before = d / f"{label}.png", d / f"{label}.prev.png"
+        try:
+            if now.is_file():
+                old = now.read_bytes()
+                if old != png:                      # only a real change becomes the "before" image
+                    before.write_bytes(old)
+                    prev[label] = old
+                elif before.is_file():
+                    prev[label] = before.read_bytes()
+            now.write_bytes(png)
+        except (OSError, ValueError):
+            continue
+    return prev
+
+
+def _record_visual(ui, ws, shot_pairs, states, prev: dict, res: dict, cached: bool) -> None:
+    """Stash this round on the UI delegate: the Visual QA view and the quality report read it from here.
+    Holds paths and measurements, never image bytes."""
+    import visual_cache
+    shots = Path(ws) / visual_cache.STATE_DIR / SHOT_DIR
+    rounds = []
+    for (label, png), st in zip(shot_pairs, states):
+        cmp_ = visual_cache.VisualCache(ws).compare(label, png, prev[label]) \
+            if label in prev else {"diff": None, "regression": False, "measured": False, "label": label}
+        rounds.append({"viewport": label, "hash": st["hash"], "changed": st["changed"],
+                       "bytes": len(png), "sent_bytes": len(st["payload"] or b""),
+                       "diff": cmp_["diff"], "regression": cmp_["regression"],
+                       "shot": str(shots / f"{label}.png"),
+                       "previous": str(shots / f"{label}.prev.png") if label in prev else ""})
+    ui.visual_round = {"at": time.time(), "cached": bool(cached), "scores": (res or {}).get("scores") or {},
+                       "fixes": (res or {}).get("fixes") or [], "viewports": rounds}
+    hist = getattr(ui, "visual_history", None)
+    if hist is None:
+        hist = ui.visual_history = []
+    hist.append(ui.visual_round)
+    del hist[:-20]
+    for r in rounds:
+        if r["regression"]:
+            ui.log_terminal(f"Visual change at {r['viewport']}: {r['diff'] * 100:.1f}% of the page differs "
+                            "from the previous round", tag="info")
 
 
 def _run_verify_step(ui, goal, goal_type, plan, step, st) -> dict:
@@ -1419,6 +1513,28 @@ def _reviewer_on_build(ui, ws, output: str) -> list:
     return out_f
 
 
+def _quality_report(ui, ws, rep=None, findings=None, build_result=None) -> dict:
+    """Score this run from the evidence just collected, print it and write .tandem/quality.json.
+
+    Nothing here measures anything itself: a category with no evidence is reported as not measured."""
+    import quality
+    import vision
+    skipped = ""
+    if not vision.configured():
+        skipped = vision.SKIPPED
+    elif not vision.supports_images():
+        skipped = vision.NO_IMAGES
+    vr = getattr(ui, "visual_round", None) or {}
+    rep_d = quality.build(verify=rep, findings=findings, build_result=build_result,
+                          images=getattr(ui, "image_result", None),
+                          critique={"scores": vr.get("scores") or {}, "fixes": vr.get("fixes") or []} if vr else None,
+                          visual=vr, vision_skipped=skipped)
+    ui.quality_report = rep_d
+    ui.log_terminal(quality.table(rep_d), tag="info")
+    quality.save(ws, rep_d)
+    return rep_d
+
+
 def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
     ws = ui.current_workspace_path
     last = ""
@@ -1428,6 +1544,7 @@ def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
     # style.css" without calling anything. Two such attempts in a row that end on the same failures are the
     # signal to stop, and _verify_sig carries that across attempts.
     prev_sig, step._fixer, step._fix_progress = getattr(step, "_verify_sig", None), None, False
+    rep, findings = None, []
     visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual")) or _is_visual(goal_type, goal)
     tier = _settings.get().tier
     critique_rounds = int(((_settings.get().data.get("images") or {}).get("critique_rounds", 2)) or 0)
@@ -1442,9 +1559,11 @@ def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
             last = lint.format_findings(findings)
             ui.log_terminal(last, tag="error")
         else:
-            ui.log_terminal("Engine verification at 375 / 768 / 1024 / 1440 px"
+            vps = verifier.configured_viewports()
+            ui.log_terminal("Engine verification at "
+                            + " / ".join(verifier.label_of(w, h) for w, h in vps)
                             + (" + design lint" if visual else "") + " ...")
-            rep = verifier.verify(ws, goal, log=ui.log_terminal, design=visual,
+            rep = verifier.verify(ws, goal, viewports=vps, log=ui.log_terminal, design=visual,
                                   image_needs=getattr(ui, "image_needs", None), tier=tier)
             ui.log_terminal(rep.table(), tag="info" if rep.passed else "error")
             if rep.error:
@@ -1472,6 +1591,7 @@ def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
                         continue                     # re-verify after the critique fixes
                 state = _verify_state(ui)
                 state["ok"], state["errors"] = True, []
+                _quality_report(ui, ws, rep, findings)
                 ui.log_terminal("✔ VERIFIED: the full table passed"
                                 + (f" ({len(rep.warnings())} design warning(s), Simple tier)" if rep.warnings() else ""))
                 return {"ok": True, "message": "engine verification passed (all viewports)", "tail": [],
@@ -1489,6 +1609,7 @@ def _run_verify_step_inner(ui, goal, goal_type, plan, step, st) -> dict:
             break
     state = _verify_state(ui)
     state["ok"], state["errors"] = False, [last[:300]]
+    _quality_report(ui, ws, rep, findings)
     sig, step._verify_sig = last[:1500], last[:1500]
     stuck = ""
     if prev_sig is not None and sig == prev_sig and not getattr(step, "_fix_progress", False):
@@ -2227,7 +2348,7 @@ def _vision_pick(cands, need, palette):
 _vision_pick.last_alt = ""
 
 
-def _fetch_images(ui) -> None:
+def _fetch_images(ui, limit: int = 8) -> None:
     """ENGINE step before any markup: licensed photos for every image need (or palette SVG art, flagged)."""
     needs = getattr(ui, "image_needs", None) or []
     if not needs or getattr(ui, "image_result", None):
@@ -2239,10 +2360,11 @@ def _fetch_images(ui) -> None:
                     + ("" if provs else "; generating palette art instead"), tag="tool")
     try:
         ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], provs,
-                                         vision=_vision_pick, log=lambda m: ui.log_terminal(m, tag="error"))
+                                         vision=_vision_pick, log=lambda m: ui.log_terminal(m, tag="error"),
+                                         limit=limit)
     except Exception as e:                       # never block a build on images
         ui.log_terminal(f"Images: pipeline error ({type(e).__name__}); continuing with palette art", tag="error")
-        ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], [])
+        ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], [], limit=limit)
     ui.log_terminal(ui.image_result["report"]
                     + (" (ATTRIBUTION.md written)" if ui.image_result.get("credits") else ""), tag="tool")
 

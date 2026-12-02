@@ -129,4 +129,68 @@ assert "PX-TEST-1" not in json.dumps(api.settings_get())
 assert api.set_image_key("pexels", "")["ok"] and not api.settings_get()["design"]["image_providers"][0]["has_key"]
 assert api.test_image_provider("flickr") == {"ok": False, "message": "no key saved"}
 assert api.open_image_key_page("commons")["ok"] is False           # only POLICIES urls, and Commons has none
+
+# ── Visual QA view: the page gets what the engine recorded, screenshots as small data URIs ──────
+import io  # noqa: E402
+
+import quality  # noqa: E402
+import verifier  # noqa: E402
+from PIL import Image  # noqa: E402
+
+blank = api.visual_qa()
+assert blank["ok"] and blank["has_round"] is False and blank["viewports"] == [] and blank["fixes"] == []
+
+shots_dir = Path(tmp) / ".tandem" / "shots"
+shots_dir.mkdir(parents=True, exist_ok=True)
+
+
+def _png(path, colour, size=(1440, 1800)):
+    b = io.BytesIO()
+    Image.new("RGB", size, colour).save(b, "PNG")
+    path.write_bytes(b.getvalue())
+    return len(b.getvalue())
+
+
+raw_now = _png(shots_dir / "375x812.png", (26, 18, 16))
+_png(shots_dir / "375x812.prev.png", (240, 240, 240))
+
+
+class _Img:
+    purpose, provider, alt = "hero", "pexels", "Roasted beans"
+    src, width, height, fallback = "assets/images/hero/beans.jpg", 1600, 900, False
+
+
+api.ui.design_brief = {"fonts": {"display": "Fraunces"}, "palette": {"bg": "#1a1210"}}
+api.ui.image_result = {"hero": _Img()}
+api.ui.visual_round = {"cached": True, "scores": {"hierarchy": 4},
+                       "fixes": [{"selector": ".hero h1", "property": "font-size", "value": "4rem", "why": "small"}],
+                       "viewports": [{"viewport": "375x812", "changed": True, "diff": 0.21, "regression": True,
+                                      "bytes": raw_now, "sent_bytes": 90_000, "hash": "a" * 8,
+                                      "shot": str(shots_dir / "375x812.png"),
+                                      "previous": str(shots_dir / "375x812.prev.png")},
+                                     {"viewport": "1366x768", "changed": False, "diff": 0.0, "regression": False,
+                                      "bytes": 10, "sent_bytes": 0, "hash": "b" * 8,
+                                      "shot": str(shots_dir / "missing.png"), "previous": ""}]}
+api.ui.visual_history = [api.ui.visual_round]
+api.ui.quality_report = quality.build(verify=verifier.Report(rows=[verifier.Row(375, "no horizontal scroll", True)]),
+                                      images=api.ui.image_result)
+
+v = api.visual_qa()
+assert v["has_round"] and v["cached"] is True
+assert v["brief"]["fonts"]["display"] == "Fraunces"
+assert [x["viewport"] for x in v["viewports"]] == ["375x812", "1366x768"]
+assert v["viewports"][0]["regression"] is True and v["viewports"][1]["changed"] is False
+assert v["viewports"][0]["shot"].startswith("data:image/jpeg;base64,")
+assert v["viewports"][0]["previous"].startswith("data:image/")
+assert v["viewports"][1]["shot"] == "" and v["viewports"][1]["previous"] == ""   # no file, no invented image
+assert len(v["viewports"][0]["shot"]) < raw_now, "the view gets a thumbnail, not the full screenshot"
+assert v["fixes"][0]["selector"] == ".hero h1"
+assert v["assets"][0]["provider"] == "pexels" and v["assets"][0]["alt"] == "Roasted beans"
+assert v["history"] == [{"cached": True, "viewports": 2, "fixes": 1, "regressions": 1}]
+assert v["scores"]["accessibility"]["measured"] is True     # alt text was checked
+assert v["scores"]["technical"]["measured"] is False and "technical" in v["not_measured"]
+assert json.dumps(v)                                        # everything the page gets is JSON-serialisable
+light = api.visual_qa(False)
+assert "shot" not in light["viewports"][0], "shots=False skips the image bytes"
+
 print("web bridge tests passed")

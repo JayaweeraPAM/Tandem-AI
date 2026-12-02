@@ -96,7 +96,7 @@
     $$("[data-win]").forEach((b) => b.addEventListener("click", () => Bridge.call("window_action", b.dataset.win)));
     document.addEventListener("keydown", (e) => {
       if (e.ctrlKey && e.key.toLowerCase() === "b") { $(".app").classList.toggle("sidebar-collapsed"); e.preventDefault(); }
-      if (e.ctrlKey && /^[1-5]$/.test(e.key)) { App.showView(["agent", "diff", "monitor", "editor", "terminal"][+e.key - 1]); e.preventDefault(); }
+      if (e.ctrlKey && /^[1-6]$/.test(e.key)) { App.showView(["agent", "diff", "visual", "monitor", "editor", "terminal"][+e.key - 1]); e.preventDefault(); }
     });
     placeholder("agent", "sparkles", "Agent", "Built in phase 5");
     placeholder("diff", "git-compare", "Diff", "Built in phase 7");

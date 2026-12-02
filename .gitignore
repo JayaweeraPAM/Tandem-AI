@@ -1,3 +1,24 @@
+# Python
 __pycache__/
 *.pyc
+.venv/
+venv/
 
+# Local / machine specific
+.claude/
+.env
+*.env
+assets/Thumbs.db
+Thumbs.db
+desktop.ini
+
+# Archives and reference projects that must not ship
+*.zip
+claude-code-proxy/
+
+# Node
+node_modules/
+
+# Test / probe output
+docs/web_shots/
+docs/glass_probe/

@@ -109,6 +109,31 @@ class WebDelegate:
     def log_tool_call(self, tool: str, detail: str):
         self.ev.push("tool", tool=tool, detail=redact.redact(str(detail))[:800])
 
+    def engine_note(self, text: str):
+        """What the Claude Code engine said between its tool calls (Agent view timeline)."""
+        self.ev.push("engine_note", text=redact.redact(str(text))[:4000])
+
+    def engine_spec(self, spec: dict):
+        """The Planner's build spec for a Claude Code task (Agent view card)."""
+        keep = {k: spec.get(k) for k in ("markdown", "path", "plan_steps", "files", "wireframe", "fonts", "palette",
+                                         "images", "visual")}
+        self.ev.push("engine_spec", **json.loads(redact.redact(json.dumps(keep, default=str))))
+
+    def engine_activity(self, phase: str, detail: str = ""):
+        """What the engine is doing right now (the Agent view's live activity card)."""
+        self.ev.push("activity", phase=phase, detail=redact.redact(str(detail))[:200])
+
+    def engine_stream(self, turn: int, text: str):
+        """The model's words as they arrive (Agent view: one live bubble per turn)."""
+        self.ev.push("engine_stream", turn=int(turn), text=redact.redact(str(text)))
+
+    def engine_stream_end(self, turn: int):
+        self.ev.push("engine_stream_end", turn=int(turn))
+
+    def engine_result(self, **data):
+        """The Claude Code task's verdict as Tandem validated it (Agent view timeline)."""
+        self.ev.push("engine_result", **json.loads(redact.redact(json.dumps(data, default=str))))
+
     def log_plan_change(self, kind: str, text: str):
         self.ev.push("plan_change", kind=kind, text=redact.redact(text))
 
@@ -252,6 +277,17 @@ class Api:
             bus.open_session()
         except Exception:
             pass
+        self._orphans = []
+        try:                                   # Claude Code processes a crashed Tandem left behind: stop them
+            from coding_engine.process import recover_orphans
+            self._orphans = recover_orphans()
+            for o in self._orphans:
+                if o.get("was_running"):
+                    self.ui.log_terminal(f"Stopped a Claude Code process left from a previous Tandem session "
+                                         f"(session {str(o.get('session_id'))[:8]} in {o.get('workspace')}). "
+                                         f"It was not restarted.", tag="info")
+        except Exception:
+            pass
 
     def bind_window(self, window):
         self._window = window
@@ -265,6 +301,7 @@ class Api:
                 "agents": self.agents(), "goal_types": GOAL_TYPES,
                 "tiers": S.tier_labels(), "tier": S.tier, "run_modes": RUN_MODES, "run_mode": S.run_mode,
                 "engines": ENGINES, "engine": orch.get("engine", "solo"),
+                "coding_backend": S.coding_engine().get("backend", "builtin"),
                 "wallpaper": S.wallpaper(), "running": self.ui.running,
                 "reduce_motion": bool(S.data.get("ui", {}).get("reduce_motion"))}
 
@@ -391,23 +428,38 @@ class Api:
 
     # ── runs ─────────────────────────────────────────────────────────────────────
     def run(self, goal: str, goal_type: str = "Write code", hints: str = "") -> dict:
-        from agent_core import start_planning_thread
+        """One coding task. The coordinator picks the execution backend (Settings > Local Coding Engine): the
+        built-in agent runs exactly as before (Planner, plan review, Coder with Tandem's read/write tools);
+        Claude Code CLI runs headless through Tandem's fixed proxy."""
+        from coding_engine.base import BackendError
+        from coding_engine.coordinator import coordinator
         goal = (goal or "").strip()
         if not goal:
             return {"ok": False, "error": "Type what you want to build first."}
         if self.ui.running:
             return {"ok": False, "error": "A run is already in progress."}
+        backend = coordinator.selected()
+        goal_type = goal_type if goal_type in GOAL_TYPES else "Write code"
         self.ui._stop_requested = False
         self.ui.tokens = 0
         self.ui.set_running(True)
-        self.ui.log_ai_status("Planning", "the Planner is deciding what the goal needs")
-        self.ui.ev.push("goal", text=goal, goal_type=goal_type)
-        start_planning_thread(self.ui, goal, goal_type if goal_type in GOAL_TYPES else "Write code", hints or "")
-        return {"ok": True}
+        if backend == "builtin":
+            self.ui.log_ai_status("Planning", "the Planner is deciding what the goal needs")
+        else:
+            self.ui.log_ai_status("Claude Code", "starting the Claude Code CLI")
+        self.ui.ev.push("goal", text=goal, goal_type=goal_type, backend=backend)
+        try:
+            coordinator.start(self.ui, goal, goal_type, hints or "", backend=backend)
+        except BackendError as e:
+            self.ui.set_running(False)
+            return {"ok": False, "error": e.message}
+        return {"ok": True, "backend": backend}
 
     def stop(self) -> dict:
+        from coding_engine.coordinator import coordinator
         self.ui._stop_requested = True
         self.ui.log_terminal("Stop requested.")
+        coordinator.stop()
         return {"ok": True}
 
     def approve_plan(self) -> dict:
@@ -449,6 +501,7 @@ class Api:
             self._max = not getattr(self, "_max", False)
         elif action == "close":
             self.ui._stop_requested = True
+            self.shutdown()
             w.destroy()
         return {"ok": True}
 
@@ -839,6 +892,162 @@ class Api:
         self.events_q.push("files_changed")
         return {"ok": True, "changes": self.changes()}
 
+    # ── Local Coding Engine (Settings > Local Coding Engine) ─────────────────────────────────────────
+    def engine_get(self) -> dict:
+        """Backend choice, the CLI, the fixed proxy endpoint and its state, the upstream. Keys are only ever
+        reported as saved / missing / not needed."""
+        from coding_engine import cli as cc_cli, config as ce_config
+        from coding_engine.coordinator import BACKENDS, coordinator
+        from coding_engine.proxy_manager import manager
+        from proxy import config as pc
+        S = _settings.get()
+        eng = S.coding_engine()
+        up = dict(eng["upstream"])
+        _, err = ce_config.validate_upstream(up)
+        provs = [{"id": pid, "name": c.name, "kind": c.kind, "local": c.local, "needs_key": c.needs_key}
+                 for pid, c in S.provider_configs().items()]
+        try:
+            task = coordinator.status()
+        except Exception:
+            task = None
+        return {"backend": eng["backend"], "backends": BACKENDS, "endpoint": pc.BASE_URL,
+                "cli": cc_cli.detect(), "proxy": manager.status(), "claude": eng["claude"],
+                "upstream": up, "upstream_url": "" if err else ce_config.base_url(up), "upstream_error": err,
+                "credential": ce_config.credential_status(up.get("provider", "")), "providers": provs,
+                "task": json.loads(json.dumps(task, default=str)) if task else None,
+                "orphans": getattr(self, "_orphans", [])}
+
+    def engine_set(self, fields: dict) -> dict:
+        from coding_engine import config as ce_config
+        f = dict(fields or {})
+        S = _settings.get()
+        backend = f.get("backend")
+        if backend is not None and backend not in ("builtin", "claude_code"):
+            return {"ok": False, "error": f"unknown backend {backend}"}
+        if backend and self.ui.running:
+            return {"ok": False, "error": "Stop the current run before switching the coding engine."}
+        upstream = None
+        if isinstance(f.get("upstream"), dict):
+            merged = dict(S.coding_engine()["upstream"])
+            merged.update(f["upstream"])
+            upstream, err = ce_config.validate_upstream(merged)
+            if err:
+                return {"ok": False, "error": err}
+        claude = None
+        if isinstance(f.get("claude"), dict):
+            claude = {}
+            if "fix_rounds" in f["claude"]:
+                try:
+                    claude["fix_rounds"] = max(0, min(int(f["claude"]["fix_rounds"]), 5))
+                except (TypeError, ValueError):
+                    return {"ok": False, "error": "fix rounds must be a number"}
+            for k in ("timeout_min", "idle_timeout_min"):
+                if k in f["claude"]:
+                    try:
+                        claude[k] = max(1, min(int(f["claude"][k]), 24 * 60))
+                    except (TypeError, ValueError):
+                        return {"ok": False, "error": f"{k} must be a number of minutes"}
+            for k in ("run_tests", "stop_proxy_on_exit", "planner_spec"):
+                if k in f["claude"]:
+                    claude[k] = bool(f["claude"][k])
+        S.set_coding_engine(backend=backend, upstream=upstream, claude=claude)
+        if upstream is not None:
+            ce_config.write_proxy_upstream(upstream)       # a running proxy picks it up on the next request
+        return {"ok": True, "engine": self.engine_get()}
+
+    def engine_provider_defaults(self, pid: str) -> dict:
+        from coding_engine import config as ce_config
+        d = ce_config.preset_parts(pid)
+        if pid == "llamacpp":
+            d["port"] = 9931                                 # Tandem's llama.cpp default for the coding engine
+        return d
+
+    def proxy_action(self, action: str) -> dict:
+        """start | stop | restart | status | test (is the proxy answering on its fixed endpoint)."""
+        from coding_engine import config as ce_config
+        from coding_engine.proxy_manager import ProxyError, manager
+        try:
+            if action in ("start", "restart"):
+                up, err = ce_config.validate_upstream(_settings.get().coding_engine()["upstream"])
+                if not err:
+                    ce_config.write_proxy_upstream(up)
+            if action == "start":
+                st = manager.ensure_running()
+            elif action == "stop":
+                if self.ui.running:
+                    return {"ok": False, "error": "A task is running; stop it first."}
+                st = manager.stop()
+            elif action == "restart":
+                if self.ui.running:
+                    return {"ok": False, "error": "A task is running; stop it first."}
+                st = manager.restart()
+            elif action == "test":
+                h = manager.health()
+                if h["state"] != "running":
+                    return {"ok": False, "message": h.get("message") or "The proxy is stopped. Start it first.",
+                            "proxy": manager.status()}
+                st = manager.status()
+                if st["state"] != "running":
+                    return {"ok": False, "message": st.get("message", ""), "proxy": st}
+                return {"ok": True, "message": f"Tandem proxy {h.get('version')} answering on "
+                                               f"{h.get('endpoint')} (PID {h.get('pid')})", "proxy": st}
+            else:
+                st = manager.status()
+            return {"ok": True, "proxy": st}
+        except ProxyError as e:
+            return {"ok": False, "error": e.message, "kind": e.kind, "proxy": manager.status()}
+
+    def upstream_test(self, probe: bool = True) -> dict:
+        """Through the proxy (starting it if needed): is the server up, is the model served, are tools accepted."""
+        from coding_engine import config as ce_config
+        from coding_engine.proxy_manager import ProxyError, manager
+        up, err = ce_config.validate_upstream(_settings.get().coding_engine()["upstream"])
+        if err:
+            return {"ok": False, "message": err}
+        ce_config.write_proxy_upstream(up)
+        try:
+            manager.ensure_running()
+        except ProxyError as e:
+            return {"ok": False, "message": e.message}
+        r = manager.test(probe=bool(probe) and bool(up.get("model")))
+        r["message"] = redact.redact(str(r.get("message", "")))
+        return json.loads(json.dumps(r, default=str))
+
+    def engine_task(self) -> dict:
+        from coding_engine.coordinator import coordinator
+        return json.loads(json.dumps(coordinator.status() or {}, default=str))
+
+    def engine_resume(self, prompt: str) -> dict:
+        from coding_engine.base import BackendError
+        from coding_engine.coordinator import coordinator
+        prompt = (prompt or "").strip()
+        if not prompt:
+            return {"ok": False, "error": "Say what Claude Code should do next."}
+        if self.ui.running:
+            return {"ok": False, "error": "A run is already in progress."}
+        self.ui._stop_requested = False
+        self.ui.set_running(True)
+        try:
+            coordinator.resume(self.ui, prompt)
+        except BackendError as e:
+            self.ui.set_running(False)
+            return {"ok": False, "error": e.message}
+        return {"ok": True}
+
+    def shutdown(self) -> None:
+        """Window closing: end a running Claude Code task, and the proxy if this Tandem started it."""
+        try:
+            from coding_engine.coordinator import coordinator
+            coordinator.stop()
+        except Exception:
+            pass
+        try:
+            from coding_engine.proxy_manager import manager
+            if _settings.get().coding_engine()["claude"].get("stop_proxy_on_exit", True):
+                manager.shutdown_if_managed()
+        except Exception:
+            pass
+
     # ── model monitor ─────────────────────────────────────────────────────────────
     def monitor(self, limit: int = 400) -> dict:
         """Drain the engine's monitor bus (what each model receives and returns; the bus already redacts)."""
@@ -855,6 +1064,61 @@ class Api:
             out.append(ev)
         return {"events": json.loads(json.dumps(out, default=str)), "state": dict(bus.state),
                 "tokens": dict(bus.tokens_by_role)}
+
+    # ── visual QA ─────────────────────────────────────────────────────────────────
+    SHOT_VIEW_WIDTH = 520          # the page shows thumbnails; full-size bytes would bloat every poll
+
+    def visual_qa(self, shots: bool = True) -> dict:
+        """Everything the Visual QA view shows: the design specification, the screenshots of the last
+        round (as data URIs), the issues, the four quality scores, the assets and the round history.
+
+        Reads state the engine already recorded; it never takes a screenshot or calls a model here.
+        `shots=False` returns the same report without image bytes, for cheap polling."""
+        import quality
+        import visual_cache
+        ui = self.ui
+        rnd = dict(getattr(ui, "visual_round", None) or {})
+        rep = dict(getattr(ui, "quality_report", None) or {})
+        if not rep and self.ui.current_workspace_path:
+            rep = quality.load(self.ui.current_workspace_path)        # a report from an earlier session
+        vps = []
+        for v in rnd.get("viewports") or []:
+            item = {k: v.get(k) for k in ("viewport", "changed", "diff", "regression", "bytes", "sent_bytes")}
+            if shots:
+                item["shot"] = self._shot_uri(v.get("shot"))
+                item["previous"] = self._shot_uri(v.get("previous"))
+            vps.append(item)
+        assets = []
+        for r in (getattr(ui, "image_result", None) or {}).values():
+            assets.append({"purpose": getattr(r, "purpose", ""), "src": getattr(r, "src", ""),
+                           "alt": getattr(r, "alt", ""), "provider": getattr(r, "provider", ""),
+                           "width": getattr(r, "width", 0), "height": getattr(r, "height", 0),
+                           "fallback": bool(getattr(r, "fallback", False))})
+        hist = [{"cached": bool(h.get("cached")), "viewports": len(h.get("viewports") or []),
+                 "fixes": len(h.get("fixes") or []),
+                 "regressions": sum(1 for v in h.get("viewports") or [] if v.get("regression"))}
+                for h in (getattr(ui, "visual_history", None) or [])]
+        brief = getattr(ui, "design_brief", None) or {}
+        return {"ok": True, "cached": bool(rnd.get("cached")), "has_round": bool(rnd),
+                "brief": json.loads(json.dumps(brief, default=str)),
+                "viewports": vps, "fixes": rnd.get("fixes") or [], "scores": rep.get("scores") or {},
+                "not_measured": rep.get("not_measured") or [], "assets": assets, "history": hist,
+                "max_shot_width": visual_cache.MAX_WIDTH}
+
+    def _shot_uri(self, path: str) -> str:
+        """A screenshot on disk as a small JPEG data URI. "" when there is none or it cannot be read."""
+        import base64
+        import visual_cache
+        if not path:
+            return ""
+        try:
+            p = Path(path)
+            if not p.is_file() or p.stat().st_size > 30_000_000:
+                return ""
+            payload, mime = visual_cache.shrink(p.read_bytes(), self.SHOT_VIEW_WIDTH, 70)
+        except (OSError, ValueError):
+            return ""
+        return f"data:{mime};base64," + base64.b64encode(payload).decode("ascii")
 
     # ── terminal ──────────────────────────────────────────────────────────────────
     def terminal_run(self, command: str) -> dict:

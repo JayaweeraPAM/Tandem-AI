@@ -112,6 +112,11 @@ class AppShell:
         self.titlebar.set_active(name)
         if name == "Editor":
             self.editor.text.focus_set()
+        if name == "Visual QA":
+            try:
+                self.visual_qa.refresh()       # pick up whatever the last verify round recorded
+            except Exception:
+                pass
         try:
             _settings.get().set_ui(view=name)
         except Exception:

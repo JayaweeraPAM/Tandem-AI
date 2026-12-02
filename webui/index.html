@@ -31,6 +31,7 @@ window.TANDEM_V = "?v=" + Date.now();
     <nav class="segmented tb-views" id="views" aria-label="Views">
       <button data-value="agent" aria-selected="true" data-icon="sparkles">Agent</button>
       <button data-value="diff" data-icon="git-compare">Diff</button>
+      <button data-value="visual" data-icon="scan-eye">Visual QA</button>
       <button data-value="monitor" data-icon="activity">Monitor</button>
       <button data-value="editor" data-icon="code-xml">Editor</button>
       <button data-value="terminal" data-icon="square-terminal">Terminal</button>
@@ -51,6 +52,7 @@ window.TANDEM_V = "?v=" + Date.now();
     <main class="stage" id="stage">
       <section class="view active" data-view="agent" aria-label="Agent"></section>
       <section class="view" data-view="diff" aria-label="Diff"></section>
+      <section class="view" data-view="visual" aria-label="Visual QA"></section>
       <section class="view" data-view="monitor" aria-label="Model Monitor"></section>
       <section class="view" data-view="editor" aria-label="Editor"></section>
       <section class="view" data-view="terminal" aria-label="Terminal"></section>
@@ -73,7 +75,7 @@ window.TANDEM_V = "?v=" + Date.now();
 /* Same cache-busting as the stylesheets above. async = false keeps them running in this order, which they
    rely on: ui.js and bridge.js define the globals the rest use. */
 ["js/ui.js", "js/bridge.js", "js/app.js", "js/sidebar.js", "js/agent.js", "js/inspector.js", "js/views.js",
- "js/settings.js"].forEach(function (src) {
+ "js/visualqa.js", "js/settings.js"].forEach(function (src) {
   var s = document.createElement("script");
   s.src = src + window.TANDEM_V;
   s.async = false;

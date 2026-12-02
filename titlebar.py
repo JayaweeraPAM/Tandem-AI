@@ -13,7 +13,7 @@ import branding
 import theme as T
 from actions import Registry, SEP
 
-VIEWS = [("AI Agent Mode", "✦"), ("Diff View", "±"), ("Model Monitor", "◔"),
+VIEWS = [("AI Agent Mode", "✦"), ("Diff View", "±"), ("Visual QA", "◉"), ("Model Monitor", "◔"),
          ("Editor", "✎"), ("Terminal", ">_")]
 BAR_H = 40
 MIN_W, MIN_H = 900, 600
@@ -349,6 +349,13 @@ class TitleBar(ctk.CTkFrame):
                 stage = "hamburger"
         self._apply_stage(stage)
         self.refresh_controls()
+        #  Last resort, measured rather than estimated (widget scaling makes the estimate optimistic):
+        #  when the real side blocks would reach the centred logo, the wordmark goes, not the
+        #  navigation -- the mark alone still centres and nothing overlaps.
+        self.update_idletasks()
+        side = max(self.left.winfo_reqwidth(), self.right.winfo_reqwidth())
+        if 2 * side + self.logo.winfo_reqwidth() > width:
+            self.logo_text.pack_forget()
 
     def logo_center_offset(self) -> int:
         """Pixels between the logo's centre and the bar's centre (0 when truly centred)."""

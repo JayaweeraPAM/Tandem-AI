@@ -282,3 +282,68 @@ table.diff { border-collapse: collapse; width: 100%; font: var(--t-mono); }
 .perm-builtin summary { cursor: pointer; }
 .perm-builtin p { line-height: 18px; word-break: break-word; }
 .sheet-body > * { flex-shrink: 0; }   /* the sheet scrolls; sections never squash */
+
+/* ── Visual QA ─────────────────────────────────────────────────────────────────────────────── */
+.vq-pane { flex: 1; }
+.vq-body { flex: 1; overflow-y: auto; padding: var(--s-4); display: flex; flex-direction: column; gap: var(--s-5); }
+.vq-sec { display: flex; flex-direction: column; gap: 6px; }
+.vq-sec > h3 { margin: 0; }
+.vq-sec > p { margin: 0 0 2px; max-width: 72ch; line-height: 17px; }
+.vq-scores { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: var(--s-3); }
+.vq-score { border: 0.5px solid var(--separator); border-radius: var(--r-card, 12px); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.vq-num { font: var(--t-title); font-size: 26px; line-height: 1.1; color: var(--text-3); }
+.vq-score.ok .vq-num { color: var(--ok, #30d158); }
+.vq-score.warn .vq-num { color: var(--warn, #ffd60a); }
+.vq-score.bad .vq-num { color: var(--err, #ff453a); }
+.vq-notes { line-height: 17px; }
+.vq-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.vq-chip { display: inline-flex; align-items: center; gap: 6px; border: 0.5px solid var(--separator); border-radius: 999px; padding: 3px 9px 3px 4px; font: var(--t-caption); }
+.vq-chip i { width: 16px; height: 16px; border-radius: 50%; border: 0.5px solid var(--separator); }
+.vq-chip code { color: var(--text-3); }
+.vq-det pre { max-height: 240px; overflow: auto; font: var(--t-caption); white-space: pre-wrap; }
+.vq-shots { display: flex; gap: var(--s-4); flex-wrap: wrap; align-items: flex-start; }
+.vq-shot { margin: 0; display: flex; flex-direction: column; gap: 6px; max-width: 280px; }
+.vq-shot img { width: 100%; max-height: 420px; object-fit: contain; object-position: top; border-radius: 10px; border: 0.5px solid var(--separator); background: var(--fill-2, rgba(255,255,255,.04)); }
+.vq-shot.flag img { border-color: var(--warn, #ffd60a); }
+.vq-noshot { height: 160px; display: grid; place-items: center; border: 0.5px dashed var(--separator); border-radius: 10px; }
+.vq-issues, .vq-assets, .vq-hist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.vq-issues li, .vq-assets li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.vq-issues .mono, .vq-assets .mono { word-break: break-word; }
+.btn.sm { height: 24px; padding: 0 10px; font: var(--t-caption); align-self: flex-start; }
+/* Model Monitor: where an event came from (Local Coding Engine) */
+.badge.src-cli { background: color-mix(in srgb, var(--purple) 18%, transparent); color: var(--purple); }
+.badge.src-proxy { background: color-mix(in srgb, var(--teal) 16%, transparent); color: var(--teal); }
+.badge.src-up { background: color-mix(in srgb, var(--blue) 16%, transparent); color: var(--blue); }
+.ce-num { width: 88px; }
+#ceEndpoint { width: 240px; opacity: .85; cursor: default; }
+/* Agent view: live activity card (spinning Tandem logo + current phase) and streamed model text */
+.tl-activity { position: sticky; bottom: 0; z-index: 2; }
+.act-card { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--r-lg, 14px);
+  border: 1px solid color-mix(in srgb, var(--purple) 30%, transparent); box-shadow: 0 6px 24px -12px color-mix(in srgb, var(--purple) 60%, transparent); }
+.act-logo { position: relative; width: 40px; height: 40px; display: grid; place-items: center; flex: none; }
+.act-logo img { width: 26px; height: 26px; border-radius: 7px; animation: act-spin 2.4s cubic-bezier(.55,.1,.45,.9) infinite; }
+.act-ring { position: absolute; inset: 0; border-radius: 50%; animation: act-spin 1.2s linear infinite;
+  background: conic-gradient(from 0deg, transparent 0 55%, var(--teal) 75%, var(--purple) 100%);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px));
+          mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2px)); }
+.act-body { min-width: 0; flex: 1; }
+.act-phase { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.act-ic { display: inline-flex; color: var(--teal); }
+.act-detail { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.act-dots { display: inline-flex; gap: 3px; margin-left: 2px; }
+.act-dots i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; opacity: .3; animation: act-dot 1.2s infinite; }
+.act-dots i:nth-child(2) { animation-delay: .2s; } .act-dots i:nth-child(3) { animation-delay: .4s; }
+.tl-activity[data-phase="running"] .act-ic, .tl-activity[data-phase="validating"] .act-ic { color: var(--orange); }
+.tl-activity[data-phase="coding"] .act-ic, .tl-activity[data-phase="writing"] .act-ic { color: var(--purple); }
+@keyframes act-spin { to { transform: rotate(360deg); } }
+@keyframes act-dot { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
+.tl-stream .stream-text { white-space: pre-wrap; }
+.tl-stream.live .stream-text::after { content: "▍"; color: var(--teal); animation: act-dot 1s steps(1) infinite; margin-left: 1px; }
+.reduce-motion .act-logo img, .reduce-motion .act-ring, .reduce-motion .act-dots i { animation: none; }
+@media (prefers-reduced-motion: reduce) { .act-logo img, .act-ring, .act-dots i { animation: none; } }
+/* the Planner's build spec card */
+.spec-wire { font: 12px/1.35 var(--font-mono, ui-monospace, Consolas, monospace); background: color-mix(in srgb, var(--bg, #000) 55%, transparent);
+  border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 10px; padding: 10px 12px; overflow-x: auto; white-space: pre; color: var(--text); }
+.spec-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
+.spec-swatches .sw { display: inline-flex; align-items: center; gap: 5px; font: var(--t-caption); color: var(--text-2); }
+.spec-swatches .sw i { width: 14px; height: 14px; border-radius: 4px; border: 1px solid rgba(255,255,255,.18); }

@@ -152,13 +152,20 @@ class MonitorBus:
                         "text": self._clean(text), "thinking": self._clean(thinking)})
 
     def end_call(self, call_id, role, ok, text="", thinking="", tokens_in=0, tokens_out=0,
-                 ttft_ms=None, total_ms=0, error="", estimated=False, done_reason=""):
-        self.tokens_by_role[role] = self.tokens_by_role.get(role, 0) + int(tokens_in or 0) + int(tokens_out or 0)
+                 ttft_ms=None, total_ms=0, error="", estimated=False, done_reason="", count=True, **extra):
+        """count=False: the tokens are shown on the card but already counted elsewhere (a Claude Code turn
+        reports the same usage the proxy measured upstream - counting both would double it)."""
+        if count:
+            self.add_tokens(role, int(tokens_in or 0) + int(tokens_out or 0))
         self.emit("call_end", role, call_id=call_id, ok=bool(ok), text=text, thinking=thinking,
                   tokens_in=int(tokens_in or 0), tokens_out=int(tokens_out or 0), ttft_ms=ttft_ms,
                   total_ms=int(total_ms or 0), error=error, estimated=bool(estimated),
-                  done_reason=done_reason or "")
+                  done_reason=done_reason or "", counted=bool(count), **extra)
         self._set_state(role, "idle")
+
+    def add_tokens(self, role, n):
+        with self._lock:
+            self.tokens_by_role[role] = self.tokens_by_role.get(role, 0) + int(n or 0)
 
     def parse(self, role, outcome, mode="", how="", path="", raw="", retry=""):
         """How a Coder reply was understood: block | fence-salvaged | json | raw | degenerate | truncated."""
@@ -179,13 +186,13 @@ class MonitorBus:
         self.emit("fallback", role, frm=frm, to=to)
 
     # -- tools -----------------------------------------------------------------------------------
-    def tool_start(self, role, name, args, raw=""):
-        self.emit("tool_start", role, name=name, args=args, raw=raw)
+    def tool_start(self, role, name, args, raw="", **extra):
+        self.emit("tool_start", role, name=name, args=args, raw=raw, **extra)
         self._set_state(role, "tool")
 
-    def tool_call(self, role, name, args, result, duration_ms, ok, raw=""):
+    def tool_call(self, role, name, args, result, duration_ms, ok, raw="", **extra):
         self.emit("tool_call", role, name=name, args=args, result=result, raw=raw,
-                  duration_ms=int(duration_ms), ok=bool(ok))
+                  duration_ms=int(duration_ms), ok=bool(ok), **extra)
         self._set_state(role, "idle")
 
 

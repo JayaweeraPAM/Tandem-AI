@@ -305,6 +305,8 @@ class Openverse(ImageProvider):
                                  r.get("url", ""), r.get("creator", ""), r.get("creator_url", ""),
                                  r.get("foreign_landing_url", ""), _strip_html(r.get("title", "")), "", i,
                                  {"title": _strip_html(r.get("title", "")),
+                                  "tags": [str(t.get("name", "")) for t in (r.get("tags") or [])
+                                           if isinstance(t, dict)][:30],
                                   "license": f"CC {lic.upper()} {r.get('license_version', '')}".strip()
                                   if lic.startswith("by") else (lic.upper() or "CC"),
                                   "license_url": r.get("license_url") or _cc_url(lic, r.get("license_version", ""))}))
@@ -512,6 +514,8 @@ def _worst_region(img, text_rgb, box=(0.0, 0.25, 0.6, 0.85)):
 # ── selection ─────────────────────────────────────────────────────────────────────────────────
 def score(c: Candidate, need: dict, palette: dict) -> float:
     s = 10.0 - c.rank                                                 # provider relevance
+    s += 6 * relevance(c, need.get("query", ""))[0]                   # its title names what was searched for
+    s += min(4, 2 * scenic(c))                                        # tagged as a photo of a place / thing
     ar = c.width / max(1, c.height)
     want = need.get("orientation", "landscape")
     s += 3 if (want == "landscape" and ar > 1.2) or (want == "portrait" and ar < 0.85) or \
@@ -525,7 +529,58 @@ def score(c: Candidate, need: dict, palette: dict) -> float:
     return s
 
 
+# Open archives (Openverse, Commons) return flags, logos, maps and posters for place names; none of them is the
+# photo a page needs unless the search itself asked for one.
+OFF_TOPIC = ("flag", "flags", "logo", "map", "maps", "coat of arms", "emblem", "mascot", "mascots", "poster",
+             "diagram", "chart", "stamp", "seal", "screenshot", "document", "signage", "banner", "graffiti",
+             "mural", "drawing", "illustration", "painting", "icon", "cartoon", "costume", "cosplay", "protest",
+             "election", "parade", "meeting", "conference", "portrait of", "statue", "plaque", "postcard")
+
+
+def _terms(s: str) -> set:
+    return {w for w in re.findall(r"[a-z]{3,}", (s or "").lower()) if w not in ("the", "and", "with", "for")}
+
+
+SCENIC = ("landscape", "mountain", "mountains", "lake", "beach", "coast", "sea", "ocean", "skyline", "nature",
+          "sunset", "sunrise", "view", "panorama", "travel", "harbour", "harbor", "bay", "island", "village",
+          "old town", "temple", "street", "architecture", "hotel", "resort", "pool", "interior", "restaurant",
+          "food", "cafe", "coffee", "product", "studio")
+
+
+def _cand_text(c: Candidate) -> str:
+    ex = c.extra or {}
+    return f"{c.description} {ex.get('title', '')} {' '.join(ex.get('tags') or [])}".lower()
+
+
+def scenic(c: Candidate) -> int:
+    """How many tags/words say this is a photo of a place or thing a page would show."""
+    text = _cand_text(c)
+    return sum(1 for w in SCENIC if re.search(r"\b" + re.escape(w) + r"\b", text))
+
+
+def relevance(c: Candidate, query: str) -> tuple:
+    """(share of the query's words in the candidate's title/description/tags, has an off-topic word)."""
+    text = _cand_text(c)
+    q = _terms(query)
+    hit = len(q & _terms(text)) / len(q) if q else 0.0
+    off = any(re.search(r"\b" + re.escape(w) + r"\b", text) and w not in query.lower() for w in OFF_TOPIC)
+    return hit, off
+
+
+def suitable(cands: List[Candidate], query: str) -> List[Candidate]:
+    """Drop non-photos and, when a candidate has a title at all, candidates that share no word with the search."""
+    out = []
+    for c in cands:
+        hit, off = relevance(c, query)
+        has_text = bool((c.description or (c.extra or {}).get("title") or "").strip())
+        if off or (has_text and hit == 0):
+            continue
+        out.append(c)
+    return out
+
+
 def pick(cands: List[Candidate], need: dict, palette: dict, vision: Optional[Callable] = None) -> Optional[Candidate]:
+    cands = suitable(cands, need.get("query", ""))
     if not cands:
         return None
     if vision:
@@ -571,9 +626,11 @@ def _fallback_svg(ws: Path, need: dict, palette: dict) -> ImageResult:
 
 
 def process(ws, needs: List[dict], palette: dict, providers: Optional[List[ImageProvider]] = None,
-            vision: Optional[Callable] = None, log: Callable[[str], None] = lambda s: None) -> dict:
+            vision: Optional[Callable] = None, log: Callable[[str], None] = lambda s: None,
+            limit: int = 8) -> dict:
     """Fetch, choose, size and record every image need. Returns {"images": {id: ImageResult}, "report": str,
-    "fallbacks": [ids]}. Writes images/, ATTRIBUTION.md. Never raises for a provider failure."""
+    "fallbacks": [ids]}. Writes images/, ATTRIBUTION.md. Never raises for a provider failure.
+    A need may carry "alt_queries": broader searches tried, in order, when the main query finds nothing."""
     from PIL import Image
     ws = Path(ws)
     providers = enabled_providers() if providers is None else providers
@@ -581,17 +638,19 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
     over_rgb = hex_rgb(palette.get("bg", "#1a1210")) or (26, 18, 16)
     out: Dict[str, ImageResult] = {}
     credits = []
-    for need in needs[:8]:
+    for need in needs[:limit]:
         nid = re.sub(r"[^a-z0-9-]+", "-", str(need.get("id", "img")).lower()).strip("-") or "img"
         need = {**need, "id": nid}
         res = None
-        for prov in providers:
+        queries = list(dict.fromkeys(q.strip() for q in [need.get("query", "")] + list(need.get("alt_queries") or [])
+                                     if isinstance(q, str) and q.strip())) or [""]
+        for query, prov in ((q, p) for q in queries for p in providers):     # specific query first, everywhere
             try:
-                cands = prov.search(need.get("query", ""), need.get("orientation", "landscape"), 6)
+                cands = prov.search(query, need.get("orientation", "landscape"), 10)
             except Exception as e:
                 log(f"images: {prov.terms.name} search failed for {nid}: {prov.scrub(e)[:120]}")
                 continue
-            c = pick(cands, need, palette, vision)
+            c = pick(cands, {**need, "query": query}, palette, vision)
             if not c:
                 continue
             try:

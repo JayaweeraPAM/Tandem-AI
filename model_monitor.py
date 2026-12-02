@@ -53,6 +53,49 @@ def try_json(text):
         return None
 
 
+ENGINE_EVENTS = {"tool_start", "cc_session", "cc_result", "cc_permission", "cc_stderr", "cc_malformed", "cc_note",
+                 "proxy_request", "upstream_usage", "validation"}
+
+
+def engine_line(ev):
+    """(one-line text, is_error) for the Local Coding Engine's events; ('', False) for ones not shown here."""
+    t, g = ev.get("type"), ev.get
+    if t == "tool_start":
+        if g("source") != "claude_code":
+            return "", False
+        a = g("args") or {}
+        what = a.get("file_path") or a.get("command") or a.get("pattern") or a.get("path") or ""
+        return f"[CLI] ▶ {g('name')}  {_short(what, 120)}", False
+    if t == "cc_session":
+        if g("phase") == "started":
+            return (f"[CLI] Claude Code {g('version', '')} session {str(g('session_id', ''))[:8]} on {g('model', '')}"
+                    f" ({len(g('tools') or [])} tools)"), False
+        return (f"[CLI] Task {str(g('verdict', '')).replace('_', ' ')}: "
+                f"{_short('; '.join((g('reasons') or []) + (g('issues') or [])), 240)}"), g("verdict") == "failed"
+    if t == "cc_result":
+        return (f"[CLI] finished: {g('subtype')} · {g('num_turns')} turns · {(g('duration_ms') or 0) / 1000:.1f} s",
+                bool(g("is_error")))
+    if t == "cc_permission":
+        return f"[CLI] {g('tool')}: {g('decision')}  {_short(g('reason', ''), 160)}", g("decision") == "deny"
+    if t in ("cc_stderr", "cc_note"):
+        return f"[CLI] {_short(g('text', ''), 200)}", False
+    if t == "cc_malformed":
+        return f"[CLI] unreadable event skipped: {_short(g('error', ''), 160)}", True
+    if t == "proxy_request":
+        if g("phase") == "start":
+            return f"[Proxy] → {g('provider')} {g('upstream_model')} ({g('n_messages')} messages, {g('n_tools')} tools)", False
+        ttft = f", first token {g('ttft_ms') / 1000:.1f} s" if g("ttft_ms") is not None else ""
+        return (f"[Proxy] {g('status')} in {(g('duration_ms') or 0) / 1000:.1f} s{ttft}"
+                f"{'  ' + _short(g('error'), 200) if g('error') else ''}"), g("status") == "error"
+    if t == "upstream_usage":
+        tok = (f"{g('input_tokens')} in / {g('output_tokens')} out" if g("input_tokens") is not None
+               else "tokens not reported")
+        return f"[Upstream] {g('model')}: {tok}", False
+    if t == "validation":
+        return f"[Tandem] {g('check')}: {'passed' if g('ok') else 'FAILED'}", not g("ok")
+    return "", False
+
+
 class MonitorColumn(ctk.CTkFrame):
     def __init__(self, master, role, app):
         super().__init__(master, fg_color=T.BG_ELEV, corner_radius=T.R_CARD, border_width=1,
@@ -313,6 +356,11 @@ class MonitorColumn(ctk.CTkFrame):
                          "brain_fallback": "Brain fallback"}.get(kind, kind)
                 self._ins(f" ⛔ {label} {ev.get('path', '')}: {_short(ev.get('reason', ''), 220)}  "
                           "(file on disk kept)\n", "err", "cat_error")
+        elif t in ENGINE_EVENTS:                      # Local Coding Engine: Claude Code CLI / proxy / upstream
+            text, bad = engine_line(ev)
+            if text:
+                self._begin_event()
+                self._ins(f" {text}\n", "err" if bad else "stat", "cat_error" if bad else "cat_tool")
 
     def _render_call_start(self, ev):
         cid = ev["call_id"]
