@@ -54,7 +54,13 @@ def _steps_text(plan) -> str:
 
 def _wireframe(ui, goal: str, goal_type: str, hints: str, plan) -> dict:
     from agent_core import call_planner
-    prompt = WIREFRAME_PROMPT.format(goal_type=goal_type, goal=goal, steps=_steps_text(plan) or "(none)",
+    steps = _steps_text(plan) or "(none)"
+    ub = getattr(ui, "ui_brief", None)
+    if ub and ub.get("sections"):
+        import handoff
+        steps += ("\n\nSECTIONS YOU ALREADY DECIDED (use exactly these ids and classes in the wireframe):\n"
+                  + handoff.ui_text({"sections": ub["sections"]}, "css"))
+    prompt = WIREFRAME_PROMPT.format(goal_type=goal_type, goal=goal, steps=steps,
                                      hints=f"CONTEXT FROM THE USER: {hints}\n" if hints else "")
     data = call_planner(ui, prompt)
     if "error" in data:
@@ -73,6 +79,7 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
     """{'ok', 'markdown', 'path', 'plan_steps', 'visual', 'error'}. Never raises."""
     import agent_core
     import design_brief
+    import handoff
     try:
         plan, brief = agent_core.generate_plan(ui, goal, goal_type, hints,
                                                getattr(ui, "get_brainstorming_model", lambda: "")())
@@ -94,6 +101,9 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
             log(f"Images: the Planner named none; searching {len(ui.image_needs)} from the content "
                 "(" + ", ".join(n["query"] for n in ui.image_needs[:6])
                 + (", ..." if len(ui.image_needs) > 6 else "") + ")")
+        made = handoff.scaffold_dirs(ui.current_workspace_path, getattr(ui, "file_map", None) or [])
+        if made:
+            log("Structure: created " + ", ".join(m + "/" for m in made))
         log("Images: fetching licensed photos for the design")
         try:
             agent_core._fetch_images(ui, limit=16)
@@ -106,6 +116,9 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
         md.append(f"**Context from the user:** {hints}\n")
     if getattr(plan, "reasoning", ""):
         md.append(f"## Analysis\n{plan.reasoning.strip()}\n")
+    hand = handoff.spec_markdown(getattr(ui, "file_map", None) or [], getattr(ui, "ui_brief", None))
+    if hand:
+        md.append(hand)
     if wf.get("wireframe"):
         md.append("## Structure (wireframe) - build exactly this layout\n```\n" + wf["wireframe"] + "\n```\n")
     files = list(dict.fromkeys(f for s in plan.steps for f in (s.files or [])))
@@ -123,7 +136,7 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
                   + "\n" + design_brief.COMPONENT_VALUES + "\n")
         try:
             import images
-            mb = images.markup_block(img)
+            mb = images.markup_block(img, getattr(ui, "image_needs", None))
         except Exception:
             mb = ""
         if mb:
@@ -151,7 +164,8 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
     except OSError:
         path = None
     return {"ok": True, "markdown": text, "path": str(path) if path else "", "visual": visual,
-            "plan_steps": len(plan.steps), "files": files, "wireframe": wf.get("wireframe", ""),
+            "plan_steps": len(plan.steps), "files": files,
+            "file_map": len(getattr(ui, "file_map", None) or []), "ui_brief": bool(getattr(ui, "ui_brief", None)), "wireframe": wf.get("wireframe", ""),
             "fonts": (b or {}).get("fonts") if visual and b else None,
             "palette": (b or {}).get("palette") if visual and b else None,
             "images": len((img.get("images") or {})) if img else 0,

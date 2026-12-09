@@ -54,4 +54,13 @@ assert.ok(P.isDismissed("ollama", "a") && !P.isDismissed("ollama", "b"));
 P.undismiss("ollama", "a");
 assert.ok(!P.isDismissed("ollama", "a"));
 
+// ranking: earliest pattern wins, then size, then context; unmatched last
+const R = [/qwen3-coder|devstral/i, /gpt-oss/i];
+const ranked = M.rankModels([
+  { id: "x/tiny-3b:free", context: 8000 }, { id: "openai/gpt-oss-20b:free", context: 131072 },
+  { id: "qwen/qwen3-coder-480b:free", context: 262144 }, { id: "mistralai/devstral-small-24b:free", context: 32768 },
+], R).map((m) => m.id);
+assert.deepStrictEqual(ranked, ["qwen/qwen3-coder-480b:free", "mistralai/devstral-small-24b:free", "openai/gpt-oss-20b:free", "x/tiny-3b:free"]);
+assert.deepStrictEqual(M.rankModels([{ id: "a" }, { id: "b", context: 9 }], []).map((m) => m.id), ["b", "a"]);   // no patterns: context decides
+
 console.log("model-utils tests passed");

@@ -99,6 +99,28 @@ def derive_needs(goal: str, content: Optional[dict], limit: int = 16) -> List[di
     return needs
 
 
+def fill_item_needs(goal: str, content: Optional[dict], needs: Optional[List[dict]], limit: int = 16) -> List[dict]:
+    """The Planner's needs, plus one derived need for every content item (and a hero) the Planner gave no photo
+    for, so every card gets a photo of ITS OWN subject. The Planner's needs always come first and win."""
+    out = [dict(n) for n in (needs or []) if isinstance(n, dict)]
+    covered = {str(n.get("item_id")) for n in out if n.get("item_id") is not None}
+    covered |= {str(n.get("for")) for n in out if n.get("for")}
+    ids = {str(n.get("id")) for n in out}
+    has_hero = any(n.get("purpose") == "hero" for n in out)
+    for d in derive_needs(goal, content, limit=limit):
+        if len(out) >= limit:
+            break
+        if d["purpose"] == "hero":
+            if not has_hero and "hero" not in ids:
+                out.insert(0, d)
+            continue
+        if str(d.get("item_id")) in covered or d["id"] in ids:
+            continue
+        out.append(d)
+        ids.add(d["id"])
+    return out[:limit]
+
+
 def _is_remote_image(v: str) -> bool:
     v = v.strip().lower()
     return v.startswith(("http://", "https://", "//")) and (

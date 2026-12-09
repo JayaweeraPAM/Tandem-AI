@@ -83,9 +83,16 @@
         const res = await modelsFor(prov.id, prov.local, true);
         const vram = S.hwVram;
         const usable = res.models.filter((m) => !prov.local || MU.estimateFit(m.id, { vramGb: vram, sizeGb: m.size_gb }).level !== "too_large");
-        const pool = usable.length ? usable : res.models;
-        const rx = Cfg.modelPrefs[role] || [];
-        const chosen = rx.map((r) => pool.find((m) => r.test(m.id))).find(Boolean) || pool[0];
+        let pool = usable.length ? usable : res.models;
+        let chosen;
+        if (rule.free) {                                      // best FREE model for the role, never a paid one by surprise
+          const free = pool.filter((m) => MU.tagsFor(m).free);
+          if (!free.length) { UI.toast(`${prov.name} lists no free models right now, so the ${NAMES[role]} was not changed.`, "warn", 6000); continue; }
+          chosen = MU.rankModels(free, (Cfg.freeRanking || {})[role])[0];
+        } else {
+          const rx = Cfg.modelPrefs[role] || [];
+          chosen = rx.map((r) => pool.find((m) => r.test(m.id))).find(Boolean) || pool[0];
+        }
         if (!chosen) { UI.toast(`${prov.name} has no models to pick for the ${NAMES[role]}.`, "warn", 6000); continue; }
         applyResult(await Bridge.call("set_role", role, prov.id, chosen.id));
       }
@@ -134,6 +141,7 @@
         <div class="ed-field"><span class="ed-label" id="pl-${a.role}">Provider</span><button class="select ed-select" data-k="p" aria-labelledby="pl-${a.role}"></button></div>
         <div class="ed-field"><span class="ed-label" id="ml-${a.role}">Model</span><div class="ed-model" data-k="m" aria-labelledby="ml-${a.role}"></div></div>
       </div>
+      ${a.engine_upstream ? `<div class="ed-upstream t-caption text-3">${UI.icon("link", "sm")}<span>Runs through the Claude Code engine, so this is its upstream${a.upstream_url ? `: ${esc(a.upstream_url)}` : ""}.</span></div>` : ""}
       <div class="ed-fit"></div>`;
     if (rev) el.querySelector("input").addEventListener("change", async (e) => {
       const same = e.target.checked;

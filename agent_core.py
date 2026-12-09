@@ -12,6 +12,7 @@ import design_intel
 from monitor import bus
 import design_skill
 import design_brief
+import handoff
 import images
 import coder_assist
 import llm
@@ -158,27 +159,23 @@ DEPTH
   separation. Rounded corners from a radius token.
 - Hover states on everything clickable, 150-300ms transitions, cursor:pointer.
 
-IMAGES - keyword photo services return the WRONG PICTURE far more often than
-they return a broken one. A hero photo of the Eiffel Tower on a coffee site
-destroys the premium feel even when the palette is perfect. So:
+IMAGES - the Planner searched licensed photo libraries for each content item
+and section; the engine lists them as IMAGES (exact <img> markup) and puts
+each item's own photo in its data ("image", "image_alt"). So:
 
-- BRAND-CRITICAL SURFACES (hero, section banners, empty states, decorative
-  panels): do NOT use a random photo service. Build them from CSS gradients
-  using the palette tokens, plus inline SVG shapes/patterns and real type. This
-  always looks deliberate, always matches the brand, and can never 404 or
-  return an off-topic image.
-- PRODUCT / THUMBNAIL images, where a generic photo is acceptable: use
-  https://loremflickr.com/<w>/<h>/<keyword>?lock=<n> with a distinct lock per
-  image, or https://picsum.photos/seed/<keyword>/<w>/<h>. NEVER
-  source.unsplash.com. Use concrete, common nouns as keywords.
-- Any photo placed BEHIND text needs a gradient scrim over it, or the text
-  fails contrast as soon as the photo changes.
+- Use ONLY the photos listed in IMAGES or in an item's "image" field, each one
+  exactly where it says (an item's photo goes in THAT item's card). Never
+  write any other image URL or file name, never a placeholder service
+  (loremflickr, picsum, placehold, source.unsplash.com): they show the wrong
+  picture or nothing at all.
+- No photo listed for a surface (hero, banner, empty state, decorative panel)?
+  Build it from CSS gradients using the palette tokens, plus inline SVG
+  shapes/patterns and real type. That always matches the brand.
+- Any photo placed BEHIND text needs a gradient scrim over it (the listed
+  --overlay-<id> token when there is one), or the text fails contrast.
 - EVERY <img> gets width/height (or aspect-ratio) to reserve space, real alt
-  text, loading="lazy" below the fold, and a two-stage onerror: first swap to
-  the picsum URL, then to an inline SVG data-URI placeholder styled in the
-  palette. Clear onerror before reassigning src or a failing image loops.
-- loremflickr answers an unmatched keyword with a generic default image rather
-  than an error, so onerror will not save you from a bad keyword.
+  text, loading="lazy" below the fold, and object-fit: cover; cards share one
+  aspect ratio.
 
 ICONS
 - Inline SVG only. Emoji are NOT icons - no emoji in buttons, nav or badges.
@@ -363,9 +360,15 @@ def build_system_prompt(ui_delegate, goal_type: str, goal: str = "",
     if brief_values:      # the Coder gets the extracted VALUES, never the playbook prose
         design_extra += ("DESIGN VALUES (use exactly):\n" + design_brief.root_css(
             brief_values, getattr(ui_delegate, "image_result", None)) + "\n" + design_brief.COMPONENT_VALUES + "\n"
-            + images.markup_block(getattr(ui_delegate, "image_result", None) or {}) + "\n\n")
+            + images.markup_block(getattr(ui_delegate, "image_result", None) or {},
+                                  getattr(ui_delegate, "image_needs", None)) + "\n\n")
     elif ctx.get("use_skill"):
         design_extra += "DESIGN PLAYBOOK (follow it):\n" + design_skill.skill_text() + "\n\n"
+    if step is not None and (getattr(ui_delegate, "file_map", None) or getattr(ui_delegate, "ui_brief", None)):
+        hand = handoff.coder_block((step.files or [""])[0], getattr(ui_delegate, "file_map", None) or [],
+                                   getattr(ui_delegate, "ui_brief", None))
+        if hand:
+            design_extra += hand + "\n\n"
     if ctx.get("use_rb") and plan is not None and getattr(plan, "sections", None):
         design_extra += ("REACT BITS (these rules override STEP 0 and OPTION B above for this build):\n"
                          + rb.CODER_RULES + "\n"
@@ -705,6 +708,8 @@ def parse_plan_reply(text: str, ctx: dict) -> Plan:
     plan.design_brief_raw = data.get("design_brief")
     plan.image_needs_raw = data.get("image_needs")
     plan.content_raw = data.get("content") if isinstance(data.get("content"), dict) else None
+    plan.file_map_raw = data.get("file_map")
+    plan.ui_brief_raw = data.get("ui_brief")
     if ctx.get("use_rb"):
         plan.sections = read_sections(data)
         # no components planned: the run builds without React Bits (see run_agent) instead of failing the plan
@@ -716,8 +721,9 @@ def parse_plan_reply(text: str, ctx: dict) -> Plan:
 STATIC_RULES = (
     "PLAIN HTML/CSS/JS RULES: name the stylesheet style.css and the script script.js exactly (never style.js). "
     "Say \"classes are defined in style.css; no utility frameworks (no Tailwind)\" in the instructions. "
-    "Colors and spacing come from CSS custom properties in :root in style.css. Image placeholders are inline "
-    "SVG or CSS gradients, never a missing image file. List the files of each step in \"files\".\n\n")
+    "Colors and spacing come from CSS custom properties in :root in style.css. Photos come ONLY from the "
+    "engine's IMAGES list (fetched from your image_needs); where no photo is listed use CSS gradients or inline "
+    "SVG, never a missing image file or a placeholder service. List the files of each step in \"files\".\n\n")
 
 
 def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str,
@@ -747,6 +753,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         f"{design_block}"
         f"{design_text}"
         f"{design_brief.PLANNER_BLOCK if ctx.get('visual') else ''}"
+        f"{handoff.PLANNER_BLOCK if ctx.get('visual') else ''}"
         f"Working directory: {ui_delegate.current_workspace_path}\n"
         f"Working directory contents:\n"
         f"{workspace_tree(ui_delegate.current_workspace_path)}\n\n"
@@ -832,12 +839,31 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     plan = _planner_json(ui_delegate, prompt, lambda t: parse_plan_reply(t, ctx))
     ui_delegate.design_brief, ui_delegate.image_needs, ui_delegate.image_result = None, [], None
     ui_delegate.site_content = None
+    ui_delegate.file_map, ui_delegate.ui_brief = [], None
     if ctx.get("visual"):
+        content = getattr(plan, "content_raw", None) or _planner_content(ui_delegate, goal, plan, design or "")
         # what the Planner leaves out of the brief comes from the UI/UX Pro Max design system for THIS build
         b, needs, notes = design_brief.validate(getattr(plan, "design_brief_raw", None),
-                                                getattr(plan, "image_needs_raw", None), design or "")
+                                                getattr(plan, "image_needs_raw", None), design or "", content)
+        if content:
+            # every content item gets a photo of its OWN subject: what the Planner did not cover is derived from
+            # the item's title / place
+            from coding_engine import image_fix
+            before = len(needs)
+            needs = image_fix.fill_item_needs(goal, content, needs, limit=design_brief.MAX_NEEDS)
+            if len(needs) > before:
+                notes.append(f"{len(needs) - before} image need(s) added for content items the Planner gave no photo")
         ui_delegate.design_brief, ui_delegate.image_needs = b, needs
-        content = getattr(plan, "content_raw", None) or _planner_content(ui_delegate, goal, plan, design or "")
+        fm, fm_notes = handoff.validate_file_map(getattr(plan, "file_map_raw", None), plan,
+                                                 static=detect_stack(goal, context_hints) == "static")
+        ub, ub_notes = handoff.validate_ui_brief(getattr(plan, "ui_brief_raw", None))
+        if getattr(plan, "file_map_raw", None) is None:
+            fm_notes.append("the Planner gave no file_map; derived from the plan's steps")
+        if ub is None and getattr(plan, "ui_brief_raw", None) is None:
+            ub_notes.append("the Planner gave no ui_brief")
+        plan.file_map, plan.ui_brief = fm, ub
+        ui_delegate.file_map, ui_delegate.ui_brief = fm, ub
+        notes += fm_notes + ub_notes
         if content:
             ui_delegate.site_content = content
             plan.site_content = content                 # step checks verify the items reach the data array
@@ -1760,9 +1786,13 @@ def _produce_file(ui, goal, step, rel: str, st, correction: str = "", current: s
         if ir.get("images"):
             quality = re.sub(r"Image placeholders:[^\n]*\n?", "Images: use ONLY the IMAGES listed below (real "
                              "photos, local paths). NEVER base64 or data: URIs.\n", quality)
-        extra = design_brief.coder_block(ui.design_brief, ir, rel, getattr(ui, "site_content", None))
+        extra = design_brief.coder_block(ui.design_brief, ir, rel, getattr(ui, "site_content", None),
+                                         getattr(ui, "image_needs", None))
         if extra:
             quality = (quality + "\n\n" + extra).strip()
+    hand = handoff.coder_block(rel, getattr(ui, "file_map", None) or [], getattr(ui, "ui_brief", None))
+    if hand:
+        quality = (quality + "\n\n" + hand).strip()
     kind, detail, last_prompt = "", "", ""
     for attempt in range(file_mode.MAX_TRIES):
         if ui._stop_requested:
@@ -2348,7 +2378,7 @@ def _vision_pick(cands, need, palette):
 _vision_pick.last_alt = ""
 
 
-def _fetch_images(ui, limit: int = 8) -> None:
+def _fetch_images(ui, limit: int = design_brief.MAX_NEEDS) -> None:
     """ENGINE step before any markup: licensed photos for every image need (or palette SVG art, flagged)."""
     needs = getattr(ui, "image_needs", None) or []
     if not needs or getattr(ui, "image_result", None):
@@ -2367,6 +2397,25 @@ def _fetch_images(ui, limit: int = 8) -> None:
         ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], [], limit=limit)
     ui.log_terminal(ui.image_result["report"]
                     + (" (ATTRIBUTION.md written)" if ui.image_result.get("credits") else ""), tag="tool")
+    _attach_item_images(ui)
+
+
+def _attach_item_images(ui) -> None:
+    """Each content item carries ITS OWN photo (path or link) in the data the Coder copies, so no card shows another
+    item's picture and no model has to make up an image URL."""
+    content = getattr(ui, "site_content", None)
+    if not isinstance(content, dict) or not (getattr(ui, "image_result", None) or {}).get("images"):
+        return
+    from coding_engine import image_fix
+    linked = image_fix.attach(content, getattr(ui, "image_needs", None) or [], ui.image_result)
+    if isinstance(linked, dict):
+        ui.site_content = linked
+        plan = getattr(ui, "plan", None)
+        if plan is not None and getattr(plan, "site_content", None) is not None:
+            plan.site_content = linked
+        n = sum(1 for it in (linked.get("items") or []) if isinstance(it, dict) and it.get("image"))
+        if n:
+            ui.log_terminal(f"Images: {n} content item(s) linked to their own photo", tag="tool")
 
 
 def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
@@ -2383,6 +2432,9 @@ def agent_loop(ui, goal: str, goal_type: str, coding_model: str, plan: Plan,
     if ctx.get("use_rb") and not getattr(plan, "sections", None):
         ui.design_ctx = dict(ctx, use_rb=False)       # nothing planned: no tool, no rules
     ui.plan = plan
+    made = handoff.scaffold_dirs(ui.current_workspace_path, getattr(plan, "file_map", None) or [])
+    if made:
+        ui.log_terminal("Structure: created " + ", ".join(m + "/" for m in made), tag="tool")
     _fetch_images(ui)
     st = RunState()
     every_n = _settings.get().replan_every_n

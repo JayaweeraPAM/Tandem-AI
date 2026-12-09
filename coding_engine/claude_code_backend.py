@@ -90,9 +90,8 @@ class ClaudeCodeBackend(ExecutionBackend):
         d = cc_cli.detect()
         return {"ok": d["ok"], "message": d.get("message", ""), "version": d.get("version", ""), "path": d.get("path", "")}
 
-    def preflight(self, ws: str) -> dict:
-        """Raises BackendError with the failing condition, else returns what the task will use."""
-        import settings as _settings
+    def preflight_basic(self, ws: str) -> dict:
+        """The cheap local checks (CLI installed, workspace usable). Raises BackendError, else returns the CLI info."""
         d = cc_cli.detect()
         if not d["ok"]:
             raise BackendError(d.get("kind") or "cli", d["message"],
@@ -100,6 +99,12 @@ class ClaudeCodeBackend(ExecutionBackend):
         prob = _workspace_problem(ws)
         if prob:
             raise BackendError("workspace", f"Workspace: {prob}.")
+        return d
+
+    def preflight(self, ws: str) -> dict:
+        """Raises BackendError with the failing condition, else returns what the task will use."""
+        import settings as _settings
+        d = self.preflight_basic(ws)
         eng = _settings.get().coding_engine()
         up, err = ce_config.validate_upstream(eng["upstream"])
         if err:
@@ -182,12 +187,15 @@ class ClaudeCodeBackend(ExecutionBackend):
         spec = rec.spec
         ws = str(Path(spec.workspace).resolve()) if spec.workspace else ""
         cfg = _settings.get().coding_engine()["claude"]
+        # The Planner comes FIRST: a goal goes to the Planner before the coder is touched. Only the cheap local
+        # checks (CLI, workspace) run before it; the proxy and the coder's upstream are checked after, so a model
+        # server that is down never hides the Planner's work (it used to fail here, before the Planner ran).
         try:
-            rec.set_state("preflight", "checking the CLI, workspace, proxy and upstream")
-            self._ui(rec, "log_ai_status", "Claude Code", "checking the CLI, proxy and upstream")
-            self._ui(rec, "engine_activity", "starting", "checking Claude Code, the proxy and the model server")
+            rec.set_state("preflight", "checking the CLI and workspace")
+            self._ui(rec, "log_ai_status", "Claude Code", "checking the CLI and workspace")
+            self._ui(rec, "engine_activity", "starting", "checking Claude Code and the workspace")
             bus.set_step("claude_code", "Claude Code CLI", kind="engine")
-            pre = self.preflight(ws)
+            self.preflight_basic(ws)
         except BackendError as e:
             return self._fail(rec, e.kind, e.message, e.hint)
         except Exception as e:
@@ -204,6 +212,19 @@ class ClaudeCodeBackend(ExecutionBackend):
             if build_spec == "cancelled" or rec.cancel_requested or getattr(spec.ui, "_stop_requested", False):
                 rec.set_state("cancelled", "stopped before the CLI started")
                 return
+
+        try:
+            rec.set_state("preflight", "checking the proxy and the coder's upstream")
+            self._ui(rec, "log_ai_status", "Claude Code", "checking the proxy and the coder's upstream")
+            self._ui(rec, "engine_activity", "starting", "checking the proxy and the model server")
+            pre = self.preflight(ws)
+        except BackendError as e:
+            return self._fail(rec, e.kind, e.message, e.hint)
+        except Exception as e:
+            return self._fail(rec, "preflight", f"preflight failed unexpectedly: {e}")
+        if rec.cancel_requested or getattr(spec.ui, "_stop_requested", False):
+            rec.set_state("cancelled", "stopped before the CLI started")
+            return
 
         up = pre["upstream"]
         model = up["model"]

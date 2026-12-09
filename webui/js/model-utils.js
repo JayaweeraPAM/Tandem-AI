@@ -72,6 +72,15 @@
     return { free, code: CODE_RX.test(id), reasoning: REASON_RX.test(id) };
   }
 
+  /* Order models best-first: the earliest matching pattern wins, then bigger parameter count, then longer context.
+     `patterns` is an array of RegExp (best first); models matching none come last. Pure: returns a new array. */
+  function rankModels(models, patterns) {
+    const score = (m) => { const i = (patterns || []).findIndex((rx) => rx.test(m.id)); return i < 0 ? 99 : i; };
+    return [...models].sort((a, b) => score(a) - score(b)
+      || (parseModelId(b.id).size || 0) - (parseModelId(a.id).size || 0)
+      || (b.context || 0) - (a.context || 0) || a.id.localeCompare(b.id));
+  }
+
   /* ── formatting ────────────────────────────────────────────────────────────────────────────────────────── */
   function fmtCtx(n) {
     if (!n) return "";
@@ -137,6 +146,6 @@
     return make(lo);
   }
 
-  root.ModelUtils = { parseModelId, estimateFit, estimateGb, tagsFor, fmtCtx, fmtPrice, Prefs, midEllipsis };
+  root.ModelUtils = { rankModels, parseModelId, estimateFit, estimateGb, tagsFor, fmtCtx, fmtPrice, Prefs, midEllipsis };
   if (typeof module !== "undefined" && module.exports) module.exports = root.ModelUtils;
 })(typeof window !== "undefined" ? window : globalThis);

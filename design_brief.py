@@ -40,11 +40,16 @@ DESIGN BRIEF + CONTENT + IMAGES (visual build): add three more keys to the JSON 
 },
 "image_needs": [ {"id": "hero", "purpose": "hero|card|about|gallery|background", "query": "<specific photo search,
   e.g. 'espresso pour close-up dark moody'>", "orientation": "landscape|portrait|square", "min_width": 1600,
-  "mood": "<warm, low-key>", "text_overlay": true, "alt_hint": "<what the photo shows>"} ]
+  "mood": "<warm, low-key>", "text_overlay": true, "alt_hint": "<what the photo shows>",
+  "for": "<the content item id or ui_brief section id this photo belongs to>"} ]
 """ + "{CONTENT_SPEC}" + """
-Give 3-8 image_needs with SPECIFIC queries (never just "coffee"). Never write image URLs or file names: the engine
-fetches licensed photos and gives the coder exact local paths. Markup steps must use real <img> elements for every
-image need, not gradient placeholders.
+IMAGES ARE PER CONTENT: give one image need for the hero, one for each section that shows a photo, and one for EACH
+content item that shows a picture (a card, product, dish, destination, team member), with "for" set to that item's
+"id". Build each query from THAT item's own name and details so the photo shows that exact thing (e.g. "flat white
+latte art ceramic cup top view", "Kyoto Fushimi Inari torii gates path"), never a generic topic word ("coffee",
+"travel"). Up to 16 needs. Never write image URLs or file names: the engine searches licensed photo libraries with
+your queries and gives the coder the exact path or link for each item. Markup steps must use real <img> elements
+for every image need, not gradient placeholders.
 """
 
 PLANNER_BLOCK = PLANNER_BLOCK.replace("{CONTENT_SPEC}", CONTENT_SPEC)
@@ -165,7 +170,10 @@ def _fix_contrast(pal: dict, notes: list, label: str = "") -> list:
     return table
 
 
-def validate(brief, needs, design_system: str = "") -> tuple:
+MAX_NEEDS = 16
+
+
+def validate(brief, needs, design_system: str = "", content: dict = None) -> tuple:
     """Returns (brief, needs, notes). Never raises. What the Planner left out comes from the UI/UX Pro Max design
     system chosen for THIS build; only without one does it fall back to the playbook defaults (logged)."""
     notes = []
@@ -193,6 +201,9 @@ def validate(brief, needs, design_system: str = "") -> tuple:
     b["palette"], b["fonts"], b["contrast"] = pal, fonts, table
     b["mode"], b["alt_mode"], b["palette_alt"] = mode, alt_mode, alt
     out = []
+    items = (content or {}).get("items") if isinstance(content, dict) else None
+    item_ids = {str(it["id"]): it["id"] for it in (items if isinstance(items, list) else [])
+                if isinstance(it, dict) and it.get("id") is not None}
     for i, n in enumerate(needs if isinstance(needs, list) else []):
         if not isinstance(n, dict) or not str(n.get("query") or "").strip():
             continue
@@ -205,9 +216,14 @@ def validate(brief, needs, design_system: str = "") -> tuple:
                     "min_width": int(n.get("min_width") or (1600 if purpose == "hero" else 960)),
                     "mood": str(n.get("mood") or ""), "text_overlay": bool(n.get("text_overlay")),
                     "alt_hint": str(n.get("alt_hint") or "")[:140]})
+        target = str(n.get("for") or n.get("item_id") or "").strip().lstrip("#")
+        if target:
+            out[-1]["for"] = target[:60]
+            if target in item_ids:
+                out[-1]["item_id"] = item_ids[target]
     if needs and not out:
         notes.append("image_needs were present but unusable")
-    return b, out[:8], notes
+    return b, out[:MAX_NEEDS], notes
 
 
 def font_link(brief: dict) -> str:
@@ -298,13 +314,17 @@ def content_block(content: dict, rel: str) -> str:
                      "array exactly as given (same fields, full text, every item); do not shorten or drop any. The "
                      "data does not count toward the line limit:\n"
                      + _json.dumps(items, ensure_ascii=False, indent=1)[:16000])
+        if any(isinstance(i, dict) and i.get("image") for i in items):
+            parts.append("Each item's \"image\" is a real photo of THAT item (a local path or a licensed link): "
+                         "render it as <img src={item.image} alt={item.image_alt} loading=\"lazy\"> in the item's "
+                         "card, never another item's photo and never a different URL.")
     if ext in ("html", "htm") and items and not any(rel.endswith(e) for e in (".js",)):
         parts.append(f"The {len(items)} items are rendered by the script from its data array; the HTML only needs "
                      "their empty container.")
     return "\n\n".join(parts)
 
 
-def coder_block(brief: dict, image_result: dict, rel: str, content: dict = None) -> str:
+def coder_block(brief: dict, image_result: dict, rel: str, content: dict = None, needs: list = None) -> str:
     """Values for one file. HTML gets the font link, image markup and copy; CSS the tokens and components; JS the
     theme contract and the data."""
     if not brief:
@@ -313,7 +333,7 @@ def coder_block(brief: dict, image_result: dict, rel: str, content: dict = None)
     parts = []
     if ext in ("html", "htm"):
         parts.append("PUT THIS IN <head> (fonts must load):\n" + font_link(brief))
-        mb = images.markup_block(image_result or {})
+        mb = images.markup_block(image_result or {}, needs)
         if mb:
             parts.append(mb)
         parts.append('The primary CTA is <a class="btn-primary" href="#...">; the logo is <a class="logo" href="#top">.')

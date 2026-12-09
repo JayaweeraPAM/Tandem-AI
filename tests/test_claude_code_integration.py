@@ -312,6 +312,42 @@ def test_cancellation_stops_process_tree_and_upstream():
     UP.set_mode("normal")
 
 
+def test_planner_runs_before_the_upstream_is_checked():
+    """A goal goes to the Planner first. With the coder's upstream down, the Planner still runs (and is shown),
+    then the task fails on the upstream: the Planner is never skipped by an upstream error."""
+    import agent_core
+    import settings
+    ws = H.workspace("planner_first")
+    order = []
+
+    class Plan:
+        steps, reasoning = [], "r"
+
+    def fake_generate_plan(ui, goal, goal_type, hints, model=""):
+        order.append("planner")
+        return Plan(), None
+
+    real = (agent_core.generate_plan, agent_core.call_planner)
+    agent_core.generate_plan = fake_generate_plan
+    agent_core.call_planner = lambda ui, prompt: {"response": "WIREFRAME:" + chr(10) + "```" + chr(10) + "+--+" + chr(10) + "```" + chr(10) + "ACCEPTANCE:" + chr(10) + "- ok"}
+    settings.get().set_coding_engine(backend="claude_code", claude={"planner_spec": True},
+                                     upstream={"provider": "llamacpp", "host": "127.0.0.1", "port": 1, "path": "/v1",
+                                               "model": "mock-coder"})
+    settings.get().set_ui(run_mode="auto")
+    coord = TaskCoordinator()
+    ui = H.FakeUI(ws)
+    try:
+        name, tid = coord.start(ui, "hi", "Write code")
+        rec = coord.backends[name].tasks[tid]
+        assert rec.done.wait(60)
+    finally:
+        agent_core.generate_plan, agent_core.call_planner = real
+        settings.get().set_coding_engine(claude={"planner_spec": False})
+        H.use_upstream(UP.base_url)                      # later tests need the working mock upstream back
+    assert order == ["planner"], order
+    assert rec.state == "failed" and rec.result["error_kind"] == "upstream_unreachable", rec.result
+
+
 def test_preflight_errors_are_specific():
     import settings
     ws = H.workspace("pre")
@@ -406,6 +442,15 @@ def test_planner_build_spec_reaches_claude_code():
         ui.design_brief, ui.image_needs, notes = design_brief.validate(
             {"palette": {"bg": "#0f172a", "accent": "#22d3ee"}, "fonts": {"display": "Sora", "body": "Inter"}}, [])
         ui.image_result = None
+        import handoff
+        ui.file_map, _ = handoff.validate_file_map(
+            [{"path": "index.html", "role": "the app page", "links_to": ["style.css", "app.js"],
+              "provides": ["#tasks", "#add"]},
+             {"path": "app.js", "role": "task behaviour", "provides": ["addTask"], "uses": ["#tasks"]}], plan)
+        ui.ui_brief, _ = handoff.validate_ui_brief(
+            {"user_need": "Capture small tasks and tick them off fast.", "primary_action": "add a task",
+             "sections": [{"id": "tasks", "class": "task-list", "purpose": "the list"}],
+             "interactions": [{"trigger": "submit form#add", "result": "task appears at the top"}]})
         ui.site_content = {"site_name": "Tickd", "tagline": "Small lists, done.",
                            "items": [{"id": "desk", "title": "Tidy desk", "location": "Home office",
                                       "image": "https://images.unsplash.com/photo-1234567890123-made0up00000"}]}
@@ -414,6 +459,7 @@ def test_planner_build_spec_reaches_claude_code():
     def fake_call_planner(ui, prompt):
         calls.append("wireframe")
         assert "Write the HTML for the to-do app" in prompt               # the plan is in the wireframe prompt
+        assert "#tasks .task-list" in prompt                               # the decided section ids too
         wire = "\n".join([
             "WIREFRAME:", "```",
             "+------ header.app-header ------+",
@@ -455,7 +501,8 @@ def test_planner_build_spec_reaches_claude_code():
     assert "ul#tasks" in sp["wireframe"] and sp["fonts"] == {"display": "Sora", "body": "Inter"}
     md = (ws / ".tandem" / "spec.md").read_text(encoding="utf-8")
     for must in ("ul#tasks", "fonts.googleapis.com/css2?family=Sora", "--accent: #22d3ee", "Tickd",
-                 "Tasks survive a reload", "`style.css`"):
+                 "Tasks survive a reload", "`style.css`", "## File structure and links", "addTask",
+                 "## What the user needs (UI brief)", "Capture small tasks", "task appears at the top"):
         assert must in md, must
     # Claude Code received the spec in its task (first upstream request with tools carries the user message)
     first = next(r for r in UP.requests[n_before:] if r["body"].get("tools"))

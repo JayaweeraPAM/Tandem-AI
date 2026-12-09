@@ -51,6 +51,9 @@
 .ed-select .mb-main { display: flex; align-items: baseline; min-width: 0; flex: 1; text-align: left; }
 .ed-select .msub { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ed-using { padding-left: 24px; }
+.ed-upstream { display: flex; gap: 6px; align-items: flex-start; }
+.ed-upstream .icon { flex: none; margin-top: 1px; }
+.ed-upstream span { min-width: 0; overflow-wrap: anywhere; }
 .ed-loading { display: flex; align-items: center; gap: 6px; height: var(--control-h); }
 .ed-loading .icon { animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }

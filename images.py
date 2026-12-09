@@ -705,16 +705,25 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
             "providers_used": sorted({lic["provider"] for _, lic in credits})}
 
 
-def markup_block(result: dict) -> str:
-    """The exact instruction the Coder gets for images: local paths and attributes, nothing to invent."""
-    imgs = result.get("images") or {}
+def markup_block(result: dict, needs: Optional[List[dict]] = None) -> str:
+    """The exact instruction the Coder gets for images: local paths and attributes, nothing to invent. With the
+    image needs, each line also says which content item or section the photo belongs to."""
+    imgs = (result or {}).get("images") or {}
     if not imgs:
         return ""
-    lines = ["IMAGES (use exactly these; never invent other image paths or URLs):"]
+    owner = {}
+    for n in needs or []:
+        what = n.get("item_title") or n.get("for") or ""
+        if n.get("id") and what:
+            owner[n["id"]] = (f'item "{what}"' if n.get("item_id") is not None or n.get("item_title")
+                              else f"#{what}")
+    lines = ["IMAGES (use exactly these; never invent other image paths or URLs; each photo goes ONLY where it "
+             "says - an item's photo shows that item):"]
     for r in imgs.values():
         lazy = "" if r.purpose == "hero" else ' loading="lazy"'
         ss = f' srcset="{r.srcset}" sizes="(min-width: 1024px) 50vw, 100vw"' if r.srcset else ""
-        lines.append(f'- {r.id} ({r.purpose}): <img src="{r.src}"{ss} width="{r.width}" height="{r.height}" '
+        where = f" for {owner[r.id]}" if r.id in owner else ""
+        lines.append(f'- {r.id}{where} ({r.purpose}): <img src="{r.src}"{ss} width="{r.width}" height="{r.height}" '
                      f'alt="{r.alt}"{lazy} decoding="async">'
                      + (f"  text overlay token: --overlay-{r.id}: {r.overlay}" if r.overlay else ""))
     lines.append("Images use object-fit: cover inside a fixed aspect-ratio box; cards share one aspect ratio.")

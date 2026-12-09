@@ -2,14 +2,15 @@
 
    presets[].roles[role]:  { kind: "local" | "cloud" }  -> the first enabled provider of that kind in providerOrder,
                            "same"                       -> Reviewer only: use the Planner's model.
+   free: true              -> only free models (OpenRouter ":free"), the best first by freeRanking[role].
    The model for a role is the first available one that matches modelPrefs[role] (and fits VRAM for local
    providers), else the first available model.
    recommended[role]: patterns for the "Recommended" section at the top of the model picker. */
 window.AgentConfig = {
   presets: [
     { id: "local", label: "Local only", icon: "hard-drive", roles: { planner: { kind: "local" }, coder: { kind: "local" }, reviewer: "same" } },
-    { id: "cloud", label: "Cloud only", icon: "cloud", roles: { planner: { kind: "cloud" }, coder: { kind: "cloud" }, reviewer: "same" } },
-    { id: "hybrid", label: "Hybrid", icon: "layers", roles: { planner: { kind: "cloud" }, coder: { kind: "local" }, reviewer: "same" } },
+    { id: "cloud", label: "Cloud only", icon: "cloud", roles: { planner: { kind: "cloud", free: true }, coder: { kind: "cloud", free: true }, reviewer: "same" } },
+    { id: "hybrid", label: "Hybrid", icon: "layers", roles: { planner: { kind: "cloud", free: true }, coder: { kind: "local" }, reviewer: "same" } },
   ],
   providerOrder: {
     local: ["llamacpp", "ollama", "lmstudio", "openai_compat"],
@@ -19,6 +20,13 @@ window.AgentConfig = {
     planner: [/gpt-oss-120b|llama-3\.3-70b|qwen3-235b|deepseek-r1|claude|gemini-2\.5|gpt-4\.1|gpt-5/i, /70b|32b|instruct/i],
     coder: [/qwen2\.5-coder|qwen3-coder|devstral|codestral|deepseek-coder/i, /coder|code/i],
     reviewer: [/gpt-oss-120b|llama-3\.3-70b|claude|gemini-2\.5|gpt-4\.1|gpt-5/i],
+  },
+  /* Best free models first. A model matching an earlier pattern beats a later one; the rest are ordered by size,
+     then context length. Free lists change often, so this ranks families, not exact ids. The Coder runs through
+     Claude Code, which needs tool calling: strong tool-capable coders come first. */
+  freeRanking: {
+    planner: [/deepseek-r1(?!-distill)|deepseek-v3|qwen3-235b|gpt-oss-120b|kimi-k2|glm-4\.[5-9]|llama-3\.3-70b/i, /qwen3-(next|32b|30b)|gemini|mistral-(large|medium)|nemotron.*(ultra|super)|gpt-oss-20b/i, /70b|72b|32b/i],
+    coder: [/qwen3-coder|devstral|kimi-k2|glm-4\.[5-9]/i, /qwen-?2\.5-coder|codestral|gpt-oss-120b|deepseek-(chat|v3)/i, /gpt-oss|qwen3|llama-3\.3-70b/i],
   },
   recommended: {
     planner: [/gpt-oss-120b|llama-3\.3-70b|qwen3-235b|claude-(sonnet|opus)|gemini-2\.5-pro|gpt-4\.1|gpt-5/i],

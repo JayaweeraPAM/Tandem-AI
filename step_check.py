@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import List, Tuple
 
+import handoff
 import lint
 import write_guard
 
@@ -233,6 +234,9 @@ def check_step(workspace, step, goal: str = "", plan=None) -> Tuple[bool, List[s
         elif ext == ".js":
             mine = check_js(ws, rel, spec_text)
             mine += check_content_items(body, getattr(plan, "site_content", None), spec_text)
+        # the Planner's file map: what this file must provide to / load from the others (only once it is final)
+        if rel not in later and getattr(plan, "file_map", None):
+            mine += handoff.contract_problems(ws, rel, plan.file_map)
         # every failure names its file, so fixes are routed per file (never a multi-file list to one call)
         fails += [m if m.startswith(rel + ":") else f"{rel}: {m}" for m in mine]
     # cross-file consistency lint (code, no model): only findings that must be fixed in this step's files

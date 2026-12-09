@@ -28,7 +28,7 @@
       const mk = (role, o) => Object.assign({ role, same_as_planner: false, online: true, loaded: true, reasoning: false, ...base }, o);
       const pl = mk("planner", { provider: P.planner.provider, provider_name: this._pname(P.planner.provider), model: P.planner.model, local: this._islocal(P.planner.provider) });
       const co = mk("coder", { provider: P.coder.provider, provider_name: this._pname(P.coder.provider), model: P.coder.model, local: this._islocal(P.coder.provider),
-        online: q.get("offline") !== "1", reasoning: /gpt-oss|qwen3|r1/i.test(P.coder.model) });
+        online: q.get("offline") !== "1", reasoning: /gpt-oss|qwen3|r1/i.test(P.coder.model), engine_upstream: true, upstream_url: "http://192.168.50.152:9931/v1" });
       const rv = P.reviewer.same ? mk("reviewer", { same_as_planner: true, provider: pl.provider, provider_name: pl.provider_name, model: pl.model, local: pl.local })
         : mk("reviewer", { provider: P.reviewer.provider, provider_name: this._pname(P.reviewer.provider), model: P.reviewer.model, local: this._islocal(P.reviewer.provider) });
       return [pl, co, rv].map((a) => { const w = a.local && /80b|gpt-oss:20b/i.test(a.model) ? `${a.model} needs ~54 GB` : ""; return w ? Object.assign(a, { warning: w, fix: a.role === "coder" }) : a; });

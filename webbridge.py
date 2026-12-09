@@ -318,13 +318,29 @@ class Api:
         threading.Thread(target=run, daemon=True).start()
         return {"ok": True}
 
+    @staticmethod
+    def _engine_upstream() -> Optional[dict]:
+        """The Claude Code engine's upstream when that engine is selected, else None. With it selected the Coder
+        agent IS this upstream (the proxy forwards every Claude Code request to it), so the two never disagree."""
+        try:
+            from coding_engine.coordinator import coordinator
+            if coordinator.selected() != "claude_code":
+                return None
+            up = _settings.get().coding_engine()["upstream"]
+            return dict(up) if up.get("provider") else None
+        except Exception:
+            return None
+
     def agents(self) -> List[dict]:
         cfgs = llm.configs()
         out = []
+        engine_up = self._engine_upstream()
         for role in _settings.ROLES:
             r = _settings.get().role(role)
             same = role == "reviewer" and (r.get("use_planner") or not r.get("model"))
             eff = llm.resolve_role(role)
+            if role == "coder" and engine_up:
+                eff = {**eff, "provider": engine_up["provider"], "model": engine_up.get("model", "")}
             pid = eff.get("provider", "")
             cfg = cfgs.get(pid)
             local = bool(cfg and cfg.local)
@@ -333,6 +349,8 @@ class Api:
                         "provider_name": cfgs[pid].name if pid in cfgs else pid, "model": eff.get("model", ""),
                         "online": llm.status.get(pid, ("",))[0] == "ok",
                         "local": local, "kind": cfg.kind if cfg else "",
+                        "engine_upstream": bool(role == "coder" and engine_up),
+                        "upstream_url": self._upstream_url(engine_up) if role == "coder" and engine_up else "",
                         # is the model on the server's list? None = unknown (nothing cached yet)
                         "loaded": (eff.get("model", "") in cached) if cached else None,
                         "num_ctx": eff.get("num_ctx") or 0,
@@ -359,6 +377,36 @@ class Api:
             v = None
         Api._vram_cache = (time.time(), v)
         return v
+
+    @staticmethod
+    def _upstream_url(up: dict) -> str:
+        try:
+            from coding_engine import config as ce_config
+            return ce_config.base_url(up)
+        except Exception:
+            return ""
+
+    def _sync_upstream(self, pid: str, model: str) -> str:
+        """Point the Claude Code engine's upstream at provider `pid` and `model` ('' on success, else the reason).
+        The same provider keeps its (possibly hand-edited) host and port; a new one starts from the provider's
+        configured base URL, like Settings > Coding Engine does."""
+        from coding_engine import config as ce_config
+        S = _settings.get()
+        cur = S.coding_engine()["upstream"]
+        if cur.get("provider") == pid and cur.get("host"):
+            up = {**cur, "model": model}
+        else:
+            parts = self.engine_provider_defaults(pid)
+            if not parts:
+                return f"unknown provider {pid}"
+            up = {"provider": pid, "host": parts.get("host", ""), "port": parts.get("port"),
+                  "scheme": parts.get("scheme", "http"), "path": parts.get("path", "/v1"), "model": model}
+        up, err = ce_config.validate_upstream(up)
+        if err:
+            return err
+        S.set_coding_engine(upstream=up)
+        ce_config.write_proxy_upstream(up)              # a running proxy picks it up on the next request
+        return ""
 
     @staticmethod
     def _warning(role, eff, cfg) -> str:
@@ -468,6 +516,10 @@ class Api:
                     "error": f"No models available from {llm.configs().get(pid).name if pid in llm.configs() else pid}. "
                              f"Check the provider in Settings, then pick a model."}
         S.set_role(role, **fields)
+        if role == "coder" and self._engine_upstream() is not None:
+            err = self._sync_upstream(pid, fields["model"])      # the Coder is the engine's upstream
+            if err:
+                return {"ok": False, "agents": self.agents(), "error": f"Coder saved, but the engine upstream was not updated: {err}"}
         return {"ok": True, "agents": self.agents()}
 
     def use_recommended_coder(self) -> dict:
@@ -1026,6 +1078,8 @@ class Api:
         S.set_coding_engine(backend=backend, upstream=upstream, claude=claude)
         if upstream is not None:
             ce_config.write_proxy_upstream(upstream)       # a running proxy picks it up on the next request
+        if upstream is not None or backend:
+            self.events_q.push("agents", agents=self.agents())      # the Coder row follows the upstream
         return {"ok": True, "engine": self.engine_get()}
 
     def engine_provider_defaults(self, pid: str) -> dict:
