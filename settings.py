@@ -61,6 +61,9 @@ DEFAULT_CODING_ENGINE = {
                "run_tests": True,          # Tandem runs the project's tests itself after the CLI finishes
                "planner_spec": True,       # the Planner role writes a build spec (wireframe, design, files) first
                "fix_rounds": 2,            # times Tandem sends the issues its checks found back to Claude Code
+               "uiux_review": True,        # one extra round: Claude Code fixes what the browser check measured
+               "browser_check": True,      # web builds: open the page at 375px and 1440px and measure it
+               "review_timeout_min": 15,   # the clock for that one fix round
                "stop_proxy_on_exit": True},
 }
 

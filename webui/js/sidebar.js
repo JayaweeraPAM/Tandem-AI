@@ -36,14 +36,25 @@
   let perfData = null;
   function renderPerf(p) {
     perfData = p;
-    /* no data reads "N/A", never a bare dash; a GPU that reports 0 % while its memory total is known is "idle" */
-    const ring = (label, v, color, idle) => {
-      const txt = v == null ? "N/A" : (idle && v === 0 ? "idle" : v);
-      return `<span class="perf-item" aria-label="${label}: ${txt}${typeof txt === "number" ? " percent" : ""}"><span class="ring${v == null ? " na" : ""}" style="--v:${v ?? 0};--ring-c:${color}">
-        <span>${txt}</span></span><span class="t-caption text-3">${label}</span></span>`;
+    /* every value carries its unit; no reading shows "—" with a caption saying why (no GPU vs. GPU at rest) */
+    const noGpu = p.vram_text === "n/a" || (p.gpu == null && p.vram == null);
+    /* a 2x2 grid of tiles: label + value (with its unit) on one line, a thin usage bar, one short caption */
+    const ring = (label, v, color, opts = {}) => {
+      const idle = opts.idle && v === 0;
+      const na = v == null;
+      const cap = na ? (noGpu && opts.gpu ? "No GPU" : "No data") : idle ? "Idle" : (opts.detail || "");
+      const say = na ? `${label}: ${noGpu && opts.gpu ? "no GPU telemetry" : "no data"}`
+        : `${label}: ${v} percent${idle ? ", idle" : ""}${opts.detail ? ", " + opts.detail : ""}`;
+      const tone = na ? "" : v >= 90 ? " hot" : v >= 75 ? " warm" : "";
+      return `<span class="perf-tile${na ? " na" : ""}${tone}" role="img" aria-label="${UI.esc(say)}" style="--bar-c:${color}">
+        <span class="perf-top"><span class="perf-label">${label}</span>
+          <span class="perf-val">${na ? "—" : `${v}<small>%</small>`}</span></span>
+        <span class="perf-bar"><i style="width:${na ? 0 : Math.max(2, Math.min(100, v))}%"></i></span>
+        <span class="perf-cap">${UI.esc(cap) || "&nbsp;"}</span></span>`;
     };
-    $("#perfCard").innerHTML = ring("CPU", p.cpu, "var(--blue)") + ring("GPU", p.gpu, "var(--purple)", true) +
-      ring("VRAM", p.vram, "var(--orange)", true) + ring("RAM", p.ram, "var(--teal)");
+    const vramGb = p.vram_total_gb ? (p.vram != null ? `${(p.vram_total_gb * p.vram / 100).toFixed(1)} of ${p.vram_total_gb} GB` : `${p.vram_total_gb} GB`) : "";
+    $("#perfCard").innerHTML = ring("CPU", p.cpu, "var(--blue)") + ring("GPU", p.gpu, "var(--purple)", { idle: true, gpu: true }) +
+      ring("VRAM", p.vram, "var(--orange)", { gpu: true, detail: vramGb }) + ring("RAM", p.ram, "var(--teal)");
     if (window.AgentsPanel) AgentsPanel.setHardware(p.vram_total_gb || null);      // the detected total feeds the fit logic
   }
   function openPerf() {

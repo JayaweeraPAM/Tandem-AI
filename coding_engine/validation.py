@@ -121,8 +121,8 @@ def run_tests(ws: str, ui=None, should_stop: Callable[[], bool] = lambda: False,
 
 def static_findings(ws: str) -> List[str]:
     """Errors from Tandem's own linter (static web projects: index.html + css/js at the root)."""
-    if not (Path(ws) / "index.html").is_file():
-        return []
+    if not (Path(ws) / "index.html").is_file() or (Path(ws) / "package.json").is_file():
+        return []                    # a bundler project (React, Vite...): its own build and type check are the lint
     try:
         import lint
         return [f"{f.file}:{f.line} {f.msg[:160]}" for f in lint.lint_project(ws, final=True) if f.sev == "error"]
@@ -187,7 +187,7 @@ def fix_prompt(verdict: dict, tests: List[dict]) -> str:
     return "\n".join(lines)
 
 
-def quality_report(ui, ws: str, tests: List[dict] = None) -> Optional[dict]:
+def quality_report(ui, ws: str, tests: List[dict] = None, verify=None) -> Optional[dict]:
     """The same .tandem/quality.json the built-in agent writes (what nothing measured says 'not measured').
     Test commands count as the technical check that the built-in agent's build step is."""
     try:
@@ -200,7 +200,7 @@ def quality_report(ui, ws: str, tests: List[dict] = None) -> Optional[dict]:
         if tests:
             ok = all(t.get("ok") for t in tests)
             build_result = (ok, "; ".join(f"{t['label']}: {'passed' if t.get('ok') else 'FAILED'}" for t in tests))
-        rep = quality.build(findings=findings, build_result=build_result)
+        rep = quality.build(verify=verify, findings=findings, build_result=build_result)
         quality.save(ws, rep)
         if ui is not None:
             ui.quality_report = rep

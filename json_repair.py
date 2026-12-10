@@ -1,6 +1,7 @@
 """Best-effort repair of the usual model JSON mistakes. It only fixes SYNTAX; it never invents content.
 
-Handled: raw newlines/tabs inside strings, trailing commas, unescaped inner double quotes, a reply that was cut off
+Handled: raw newlines/tabs inside strings, invalid backslash escapes (a regex like \\s+ or \\d written into a
+string), trailing commas, unescaped inner double quotes, a reply that was cut off
 (open string, dangling key, unclosed brackets)."""
 from __future__ import annotations
 
@@ -8,14 +9,21 @@ import json
 import re
 
 
+_VALID_ESC = set('"\\/bfnrtu')
+
+
 def _escape_control(src: str) -> str:
     out, in_str, esc = [], False, False
-    for ch in src:
+    for i, ch in enumerate(src):
         if in_str:
             if esc:
                 esc = False
             elif ch == "\\":
-                esc = True
+                nxt = src[i + 1:i + 2]
+                if nxt and nxt not in _VALID_ESC:          # \s, \d, \. from code: keep the backslash literally
+                    ch = "\\\\"
+                else:
+                    esc = True
             elif ch == '"':
                 in_str = False
             elif ch == "\n":

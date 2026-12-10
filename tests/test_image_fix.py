@@ -192,6 +192,84 @@ def test_repair_reports_what_it_cannot_fix():
         assert any("no licensed photo" in f for f in rep["findings"])
 
 
+LONG_Q = "flat white latte art ceramic cup top view creamy microfoam"
+
+
+def test_broaden_shortens_long_queries():
+    b = images.broaden(LONG_Q)
+    assert b[0] == LONG_Q and "flat white latte art" in b and "flat white" in b, b
+    assert images.broaden("") == [] and images.broaden("cold brew") == ["cold brew"]
+    q = images.search_queries({"query": LONG_Q, "alt_queries": ["coffee cup"], "item_title": "Flat White"})
+    assert q[:2] == [LONG_Q, "coffee cup"] and q[-1] == "Flat White" and len(q) == len(set(q)), q
+
+
+class ShortOnly(FakeProvider):
+    """Like Openverse / Commons: a query of more than 3 words finds nothing."""
+    def search(self, query, orientation="landscape", count=6):
+        self.queries.append(query)
+        return [] if len(query.split()) > 3 else FakeProvider.search(self, query, orientation, count)[1:2]
+
+
+def test_long_planner_queries_still_find_photos():
+    p = ShortOnly()
+    with tempfile.TemporaryDirectory() as ws:
+        needs = [{"id": "drink-1", "query": LONG_Q}, {"id": "hero", "query": "cozy neighborhood coffee shop interior "
+                                                                          "warm morning light wooden tables plants"}]
+        res = images.process(ws, needs, {}, [p])
+        assert not res["fallbacks"], (res["report"], p.queries)
+
+
+def test_fallback_art_is_marked_and_retried_after_the_build():
+    with tempfile.TemporaryDirectory() as ws:
+        res = images.process(ws, [{"id": "drink-1", "query": "nothing", "alt_hint": "Flat white coffee"}],
+                             {"bg": "#FDF8F3", "text": "#3D2B1F"}, [])
+        art = res["images"]["drink-1"]
+        assert art.fallback and images.is_fallback_art(Path(ws) / art.src)
+        assert art.overlay.startswith("rgba(61,43,31,"), art.overlay             # palette-tinted, not grey
+        assert "generated art" in images.markup_block(res)
+        assert not images.is_fallback_art(Path(ws) / "missing.svg")
+        (Path(ws) / "index.html").write_text(f'<img src="{art.src}" alt="Flat white coffee">', encoding="utf-8")
+        # an ordinary check (allowed = the spec's own paths) leaves it alone; the repair retries it
+        assert not image_fix.broken_refs(ws, allowed=(art.src,), status=lambda u: 200)
+        rep = image_fix.repair(ws, "coffee shop", {}, providers=[FakeProvider()], allowed=(art.src,),
+                               status=lambda u: 200)
+        html = (Path(ws) / "index.html").read_text(encoding="utf-8")
+        assert rep["replaced"] and art.src not in html and ".jpg" in html, (rep, html)
+        # no provider: the art stays and nothing is reported as the coder's fault
+        (Path(ws) / "index.html").write_text(f'<img src="{art.src}" alt="Flat white coffee">', encoding="utf-8")
+        rep = image_fix.repair(ws, "coffee shop", {}, providers=[], allowed=(art.src,), status=lambda u: 200)
+        assert not rep["findings"] and not rep["replaced"], rep
+
+
+def test_a_title_that_names_the_subject_beats_tags_alone():
+    def cand(i, title, tags):
+        return images.Candidate("fake", i, 1200, 1200, "p", "f", "a", "", "", title, "", int(i[-1]),
+                                {"title": title, "tags": tags})
+    beer = cand("beer0", "from @shop - grab a pint today", ["cold brew coffee", "beer"])
+    brew = cand("brew1", "Cold brew coffee for tomorrow", ["coffee"])
+    assert images.pick([beer, brew], {"query": "cold brew coffee", "orientation": "square"}, {}) is brew
+
+
+def test_promo_posts_wait_and_a_photo_is_never_used_twice():
+    class Two(FakeProvider):
+        def __init__(self, pid, promo):
+            super().__init__()
+            self.pid, self.promo = pid, promo
+
+        def search(self, query, orientation="landscape", count=6):
+            self.queries.append(query)
+            d = f"Iced matcha latte {'from @shop https://shop.me' if self.promo else 'in a glass'}"
+            return [images.Candidate(self.pid, "photo-" + self.pid, 1600, 1000, "p", "f", "a", "", "", d, "", 0,
+                                     {"title": d, "tags": []})]
+    promo, clean = Two("promo", True), Two("clean", False)
+    assert images.promotional(promo.search("x")[0]) and not images.promotional(clean.search("x")[0])
+    with tempfile.TemporaryDirectory() as ws:
+        res = images.process(ws, [{"id": "a", "query": "iced matcha latte"}, {"id": "b", "query": "iced matcha latte"}],
+                             {}, [promo, clean])
+        assert res["images"]["a"].provider == "clean", res["images"]["a"]          # the clean photo first
+        assert res["images"]["b"].provider == "promo", res["images"]["b"]          # not the same photo again
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

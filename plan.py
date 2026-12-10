@@ -104,7 +104,10 @@ class Plan:
             if not title:
                 raise PlanError(f'steps[{i - 1}] is missing "title"')
             if not instr:
-                raise PlanError(f'steps[{i - 1}] ("{title}") is missing "instruction"')
+                # a compact plan may leave it out: the title (and check) say what the step delivers. Rejecting it
+                # cost a full re-plan, and the retry came back with a different design.
+                acc = str(item.get("acceptance_check") or "").strip()
+                instr = title + (f". Done when: {acc}" if acc else "")
             sid = str(item.get("id") or f"s{i}").strip()
             if sid in seen:
                 raise PlanError(f'duplicate step id "{sid}"')

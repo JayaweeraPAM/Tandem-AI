@@ -514,7 +514,10 @@ def _worst_region(img, text_rgb, box=(0.0, 0.25, 0.6, 0.85)):
 # ── selection ─────────────────────────────────────────────────────────────────────────────────
 def score(c: Candidate, need: dict, palette: dict) -> float:
     s = 10.0 - c.rank                                                 # provider relevance
-    s += 6 * relevance(c, need.get("query", ""))[0]                   # its title names what was searched for
+    s += 6 * relevance(c, need.get("query", ""))[0]                   # its title or tags name what was searched for
+    s += 5 * title_relevance(c, need.get("query", ""))                # ...in its own title, not just a tag list
+    if promotional(c):
+        s -= 6                                                        # promo posts: watermarks, branded props
     s += min(4, 2 * scenic(c))                                        # tagged as a photo of a place / thing
     ar = c.width / max(1, c.height)
     want = need.get("orientation", "landscape")
@@ -558,6 +561,15 @@ def scenic(c: Candidate) -> int:
     return sum(1 for w in SCENIC if re.search(r"\b" + re.escape(w) + r"\b", text))
 
 
+def title_relevance(c: Candidate, query: str) -> float:
+    """Share of the query's words in the candidate's own title/description (tags left out: open archives tag
+    cross-posted photos with whatever the account sells, so a beer flight can be tagged 'cold brew coffee')."""
+    q = _terms(query)
+    if not q:
+        return 0.0
+    return len(q & _terms(f"{c.description} {(c.extra or {}).get('title', '')}")) / len(q)
+
+
 def relevance(c: Candidate, query: str) -> tuple:
     """(share of the query's words in the candidate's title/description/tags, has an off-topic word)."""
     text = _cand_text(c)
@@ -580,7 +592,13 @@ def suitable(cands: List[Candidate], query: str) -> List[Candidate]:
 
 
 def pick(cands: List[Candidate], need: dict, palette: dict, vision: Optional[Callable] = None) -> Optional[Candidate]:
-    cands = suitable(cands, need.get("query", ""))
+    q = need.get("query", "")
+    cands = suitable(cands, q)
+    # a partial match ("The Elm Hill area of Norwich" for "coffee shop interior exposed") is worse than the next,
+    # broader query: a candidate that has text must name at least half of the search (60% for 3+ words)
+    need_share = 0.6 if len(_terms(q)) >= 3 else 0.5
+    cands = [c for c in cands if not (c.description or (c.extra or {}).get("title") or "").strip()
+             or relevance(c, q)[0] >= need_share]
     if not cands:
         return None
     if vision:
@@ -621,13 +639,146 @@ def _fallback_svg(ws: Path, need: dict, palette: dict) -> ImageResult:
            f'<circle cx="{w * .8:.0f}" cy="{h * .6:.0f}" r="{min(w, h) * .14:.0f}" fill="{ac}" opacity=".28"/></svg>')
     (ws / "images").mkdir(exist_ok=True)
     (ws / "images" / f"{nid}.svg").write_text(svg, encoding="utf-8")
+    # a neutral black overlay turns pale art grey: tint with the palette's darkest colour instead
+    dark = min((hex_rgb(palette.get(k, "")) for k in ("text", "bg", "surface") if hex_rgb(palette.get(k, ""))),
+               key=luminance, default=(0, 0, 0))
     return ImageResult(nid, need.get("purpose", ""), f"images/{nid}.svg", "", w, h, need.get("alt_hint") or "",
-                       fallback=True, overlay="rgba(0,0,0,0.45)")
+                       fallback=True, overlay=f"rgba({dark[0]},{dark[1]},{dark[2]},0.62)")
+
+
+#: Words that describe how a photo is shot, not what it shows. Free libraries (Openverse, Commons) match every word
+#: of a query, so these make a precise query find nothing.
+_FILLER = {"top", "side", "view", "close", "closeup", "close-up", "shot", "overhead", "flat-lay", "flatlay", "angle",
+           "macro", "photo", "photograph", "image", "picture", "warm", "cool", "soft", "bright", "dark", "moody",
+           "light", "lighting", "morning", "evening", "sunlight", "natural", "cozy", "cosy", "creamy", "beautiful",
+           "aesthetic", "minimal", "minimalist", "high", "quality", "background", "detail", "detailed", "the", "a",
+           "an", "with", "and", "of", "in", "on", "for", "at"}
+
+
+def broaden(query: str) -> List[str]:
+    """Shorter versions of a search, most specific first: the query, then its first 4, 3 and 2 meaningful words.
+    'flat white latte art ceramic cup top view creamy microfoam' -> [..., 'flat white latte art', 'flat white latte',
+    'flat white']."""
+    query = re.sub(r"\s+", " ", str(query or "")).strip()
+    if not query:
+        return []
+    words = [w for w in re.split(r"[\s,;/]+", query) if w and w.lower() not in _FILLER]
+    out = [query]
+    for n in (4, 3, 2):
+        if len(words) > n:
+            out.append(" ".join(words[:n]))
+    if len(words) <= 2 and words:
+        out.append(" ".join(words))
+    return list(dict.fromkeys(q for q in out if q))
+
+
+def search_queries(need: dict) -> List[str]:
+    """Every query tried for one need, in order: the Planner's, its alt_queries, shorter forms of both, then the
+    content item's title. Duplicates dropped."""
+    main = str(need.get("query") or "").strip()
+    alts = [q.strip() for q in (need.get("alt_queries") or []) if isinstance(q, str) and q.strip()]
+    qs = [main] + alts + broaden(main) + [b for a in alts for b in broaden(a)]
+    title = str(need.get("item_title") or "").strip()
+    if title:
+        qs.append(title)
+    return list(dict.fromkeys(q for q in qs if q)) or [""]
+
+
+def is_fallback_art(path) -> bool:
+    """True for the palette art _fallback_svg writes when no photo was found (so it can be retried later)."""
+    try:
+        p = Path(path)
+        if p.suffix.lower() != ".svg" or p.stat().st_size > 2000:
+            return False
+        t = p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return (t.startswith('<svg xmlns="http://www.w3.org/2000/svg"') and '<linearGradient id="g"' in t
+            and t.count("<circle") == 2 and "<text" not in t and "<path" not in t)
+
+
+_PROMO_TAGS = {"instagramapp", "iphoneography", "hipstamatic", "instagram", "vsco", "vscocam", "squareformat"}
+_PROMO_RX = re.compile(r"https?://|www\.|@\w|\b[a-z0-9-]+\.(?:com|me|net|co|io|shop)\b|"
+                       r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", re.I)
+
+
+def promotional(c: Candidate) -> bool:
+    """A social-media or blog promo post (links, @handles, emoji, Instagram tags): often watermarked or staged
+    with branded packaging. Used only when nothing else matches."""
+    if _PROMO_RX.search(f"{c.description} {(c.extra or {}).get('title', '')}"):
+        return True
+    return bool({str(t).lower() for t in (c.extra or {}).get("tags") or []} & _PROMO_TAGS)
+
+
+def ahash(img) -> int:
+    """8x8 average hash: near-identical photos (the same bouquet shot twice, a crop of the same picture) differ in
+    only a few bits."""
+    g = img.convert("L").resize((8, 8))
+    px = list(g.getdata())
+    avg = sum(px) / len(px)
+    return sum(1 << i for i, v in enumerate(px) if v > avg)
+
+
+def near_duplicate(h: int, seen, max_bits: int = 6) -> bool:
+    """A flat image (one colour, almost no detail) has an almost empty hash and says nothing about duplicates."""
+    if not 4 <= bin(h).count("1") <= 60:
+        return False
+    return any(bin(h ^ o).count("1") <= max_bits for o in seen)
+
+
+def is_collage(img) -> bool:
+    """A grid of several photos (straight seams running the full width or height, away from the edges). Shown as
+    one item's photo it reads as broken."""
+    g = img.convert("L")
+    g.thumbnail((160, 160))
+    w, h = g.size
+    if w < 40 or h < 40:
+        return False
+    px = g.load()
+
+    def seams(n_lines, n_along, at):
+        diffs = []
+        for i in range(n_lines - 1):
+            strong = sum(1 for j in range(n_along) if abs(at(i, j) - at(i + 1, j)) > 28)
+            diffs.append(strong / n_along)
+        lo, hi = int(n_lines * 0.15), int(n_lines * 0.85)
+        return [i for i in range(lo, min(hi, len(diffs))) if diffs[i] > 0.7]
+
+    cols = seams(w, h, lambda x, y: px[x, y])
+    rows = seams(h, w, lambda y, x: px[x, y])
+    # one straight edge (a horizon, a table top, a shelf) is normal in a photo. A collage has a seam in both
+    # directions, or a gutter: two parallel seams a few pixels apart (the white line between two pictures).
+    def gutter(ix):
+        return any(0 < b - a <= 6 for a, b in zip(ix, ix[1:]))
+    return bool((cols and rows) or gutter(cols) or gutter(rows))
+
+
+def _attempts(need, queries, providers, palette, vision, used, log):
+    """(query, provider, candidate) to try in order: each query everywhere, most specific first. A promotional
+    pick waits until every query had its chance (the first one is kept as a last resort); photos already used are
+    skipped."""
+    backup = []
+    for query in queries:
+        for prov in providers:
+            try:
+                cands = prov.search(query, need.get("orientation", "landscape"), 10)
+            except Exception as e:
+                log(f"images: {prov.terms.name} search failed for {need['id']}: {prov.scrub(e)[:120]}")
+                continue
+            cands = [c for c in cands if (prov.pid, c.id) not in used]
+            c = pick(cands, {**need, "query": query}, palette, vision)
+            if not c:
+                continue
+            if promotional(c):
+                backup.append((query, prov, c))
+                continue
+            yield query, prov, c
+    yield from backup[:1]
 
 
 def process(ws, needs: List[dict], palette: dict, providers: Optional[List[ImageProvider]] = None,
             vision: Optional[Callable] = None, log: Callable[[str], None] = lambda s: None,
-            limit: int = 8) -> dict:
+            limit: int = 8, progress: Optional[Callable[[int, int, dict], None]] = None) -> dict:
     """Fetch, choose, size and record every image need. Returns {"images": {id: ImageResult}, "report": str,
     "fallbacks": [ids]}. Writes images/, ATTRIBUTION.md. Never raises for a provider failure.
     A need may carry "alt_queries": broader searches tried, in order, when the main query finds nothing."""
@@ -638,27 +789,35 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
     over_rgb = hex_rgb(palette.get("bg", "#1a1210")) or (26, 18, 16)
     out: Dict[str, ImageResult] = {}
     credits = []
-    for need in needs[:limit]:
+    used: set = set()                       # (provider, id): one photo is never shown for two different needs
+    hashes: list = []                       # and never the same picture under two ids (near-duplicate pixels)
+    todo = needs[:limit]
+    for i, need in enumerate(todo, 1):
+        if progress:
+            try:
+                progress(i, len(todo), need)
+            except Exception:
+                pass
         nid = re.sub(r"[^a-z0-9-]+", "-", str(need.get("id", "img")).lower()).strip("-") or "img"
         need = {**need, "id": nid}
         res = None
-        queries = list(dict.fromkeys(q.strip() for q in [need.get("query", "")] + list(need.get("alt_queries") or [])
-                                     if isinstance(q, str) and q.strip())) or [""]
-        for query, prov in ((q, p) for q in queries for p in providers):     # specific query first, everywhere
-            try:
-                cands = prov.search(query, need.get("orientation", "landscape"), 10)
-            except Exception as e:
-                log(f"images: {prov.terms.name} search failed for {nid}: {prov.scrub(e)[:120]}")
-                continue
-            c = pick(cands, {**need, "query": query}, palette, vision)
-            if not c:
-                continue
+        queries = search_queries(need)
+        for query, prov, c in _attempts(need, queries, providers, palette, vision, used, log):
             try:
                 raw = prov.download(c, 960) if prov.terms.hotlink else prov.download(c, 1600)
                 img = Image.open(io.BytesIO(raw)).convert("RGB")
             except Exception as e:
                 log(f"images: download failed for {nid} ({prov.terms.name}): {prov.scrub(e)[:120]}")
                 continue
+            used.add((prov.pid, c.id))                                 # never offered again, kept or not
+            h = ahash(img)
+            if near_duplicate(h, hashes):
+                log(f"images: {nid}: skipped a near-duplicate of a photo already on the page")
+                continue
+            if need.get("purpose") != "hero" and is_collage(img):
+                log(f"images: {nid}: skipped a collage (several photos in one)")
+                continue
+            hashes.append(h)
             ratio = img.height / max(1, img.width)
             lic = prov.license_info(c)
             vis_alt = getattr(vision, "last_alt", "") if vision else ""      # Vision model alt text when it chose
@@ -685,6 +844,7 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
                     parts.append(f"images/{nid}-{w}.jpg {w}w")
                 srcset, src, w0 = ", ".join(parts), f"images/{nid}-{widths[-1]}.jpg", widths[-1]
             prov.on_use(c)
+            used.add((prov.pid, c.id))
             res = ImageResult(nid, need.get("purpose", ""), src, srcset, w0, round(w0 * ratio), alt, prov.pid,
                               lic["credit_html"], overlay)
             credits.append((nid, lic))
@@ -723,6 +883,12 @@ def markup_block(result: dict, needs: Optional[List[dict]] = None) -> str:
         lazy = "" if r.purpose == "hero" else ' loading="lazy"'
         ss = f' srcset="{r.srcset}" sizes="(min-width: 1024px) 50vw, 100vw"' if r.srcset else ""
         where = f" for {owner[r.id]}" if r.id in owner else ""
+        if r.fallback:                     # palette art: a dark overlay on it only turns it grey
+            lines.append(f'- {r.id}{where} ({r.purpose}): <img src="{r.src}" width="{r.width}" height="{r.height}" '
+                         f'alt="{r.alt}"{lazy} decoding="async">  (generated art - no photo found yet; Tandem retries '
+                         f'after the build)' + (f"  text overlay token: --overlay-{r.id}: {r.overlay}" if r.overlay
+                                                 else ""))
+            continue
         lines.append(f'- {r.id}{where} ({r.purpose}): <img src="{r.src}"{ss} width="{r.width}" height="{r.height}" '
                      f'alt="{r.alt}"{lazy} decoding="async">'
                      + (f"  text overlay token: --overlay-{r.id}: {r.overlay}" if r.overlay else ""))

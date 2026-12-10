@@ -120,6 +120,13 @@ def test_ui_ux_pro_max_skill_is_installed_for_claude_code():
     assert "Skill" in cc_cli.TOOLS
     stamp = (dst / ".tandem-source-mtime").read_text()
     assert cc_cli.install_skills(d) == dst and (dst / ".tandem-source-mtime").read_text() == stamp   # no re-copy
+    # SKILL.md's script paths point at the real install, and the workspace guard lets that command run
+    md = (dst / "SKILL.md").read_text(encoding="utf-8")
+    real = str(dst.resolve()).replace("\\", "/")
+    assert "CLAUDE_PLUGIN_ROOT" not in md and f'python "{real}/scripts/search.py"' in md
+    from coding_engine import policy
+    cmd = f'python "{real}/scripts/search.py" "coffee shop" --design-system'
+    assert policy.outside_paths_in_command(str(d / "ws"), cmd, [str(dst)]) == []
 
 
 def test_isolated_settings_file_is_minimal_and_valid():
@@ -316,6 +323,35 @@ def test_settings_validation_persistence_and_restart():
                                      "scheme": "https", "path": "/v1", "model": "m"})["adapter"] == "anthropic"
     assert ce_config.credential_status("openai") == "missing" and ce_config.credential_status("llamacpp") == "not needed"
     S.set_coding_engine(backend="builtin")
+
+
+def test_uiux_skill_gate():
+    from coding_engine import claude_code_backend as B
+    skill = Path("C:/Users/x/AppData/Roaming/TandemAI/claude-code/skills/ui-ux-pro-max")
+    g = {"on": True, "loaded": False, "denials": 0}
+    w = {"file_path": "C:/ws/index.html", "content": "<html>"}
+    assert B.skill_gate(g, "Write", {"file_path": "C:/ws/build.py"}, skill) is None        # not a UI file
+    assert B.skill_gate(g, "Bash", {"command": "ls"}, skill) is None
+    why = B.skill_gate(g, "Write", w, skill)
+    assert why and "Skill tool" in why and "search.py" in why and g["denials"] == 1
+    assert B.skill_gate(g, "Skill", {"skill": "ui-ux-pro-max"}, skill) is None and g["loaded"]
+    assert B.skill_gate(g, "Write", w, skill) is None and B.skill_gate(g, "Edit", {"file_path": "a.css"}, skill) is None
+    # running the skill's script also counts (Windows path, any case)
+    g = {"on": True, "loaded": False, "denials": 0}
+    B.skill_gate(g, "Bash", {"command": f'python "{str(skill).upper()}\scripts\search.py" "cafe" --design-system'},
+                 skill)
+    assert g["loaded"]
+    # never stuck: after MAX_SKILL_DENIALS reminders the write goes through
+    g = {"on": True, "loaded": False, "denials": 0}
+    for _ in range(B.MAX_SKILL_DENIALS):
+        assert B.skill_gate(g, "Write", w, skill)
+    assert B.skill_gate(g, "Write", w, skill) is None and g["skipped"]
+    # non-visual tasks are never gated
+    assert B.skill_gate({"on": False}, "Write", w, skill) is None and B.skill_gate(None, "Write", w, skill) is None
+    rules = B.skill_rules(skill)
+    assert skill.as_posix() + "/scripts/search.py" in rules and "pro-rules.md" not in rules   # Tandem measures the checklist itself
+    assert "${CLAUDE_PLUGIN_ROOT}" not in rules
+    assert "pro-rules.md" in B.uiux_review_prompt(skill) and "375px" in B.uiux_review_prompt(skill)
 
 
 if __name__ == "__main__":

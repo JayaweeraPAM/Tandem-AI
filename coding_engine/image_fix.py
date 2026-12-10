@@ -230,19 +230,29 @@ def _http_status(url: str, timeout: float = 8.0) -> Optional[int]:
 
 
 def broken_refs(ws, refs: Optional[List[dict]] = None, allowed: tuple = (),
-                status: Optional[Callable[[str], Optional[int]]] = None) -> List[dict]:
-    """The references that will not show a picture, each with a 'why'."""
+                status: Optional[Callable[[str], Optional[int]]] = None,
+                fallback_art: bool = False) -> List[dict]:
+    """The references that will not show a picture, each with a 'why'. fallback_art: also list references to
+    Tandem's own palette art (images/<id>.svg written when no photo was found), marked 'fallback': True."""
+    import images
     status = status or _http_status
     ws = Path(ws)
     refs = find_refs(ws) if refs is None else refs
     out, remote = [], {}
     for r in refs:
         u = r["url"]
+        if not r["remote"]:
+            clean = u.split("?")[0].split("#")[0]
+            p = (r["file"].parent / clean.lstrip("/"))
+            if not p.is_file():
+                p = ws / clean.lstrip("./").lstrip("/")
+            if fallback_art and p.is_file() and images.is_fallback_art(p):
+                out.append(dict(r, why="generated stand-in art, not a photo", fallback=True))
+                continue
         if u in allowed:
             continue
         if not r["remote"]:
-            p = (r["file"].parent / u.split("?")[0].split("#")[0].lstrip("/"))
-            if not p.is_file() and not (ws / u.split("?")[0].lstrip("./").lstrip("/")).is_file():
+            if not p.is_file():
                 out.append(dict(r, why="the file does not exist"))
         elif any(h in u.lower() for h in PLACEHOLDER_HOSTS):
             out.append(dict(r, why="a placeholder service, not a real photo"))
@@ -266,7 +276,7 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
     import images
     ws = Path(ws)
     try:
-        bad = broken_refs(ws, allowed=allowed, status=status)
+        bad = broken_refs(ws, allowed=allowed, status=status, fallback_art=True)
     except Exception as e:
         return {"replaced": [], "findings": [], "changed": [], "error": f"{type(e).__name__}: {e}"}
     if not bad:
@@ -309,6 +319,9 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
     for r in bad:
         img = got.get(by_url.get(r["url"], ""))
         if img is None or img.fallback:
+            if r.get("fallback"):                     # still no photo: the stand-in art stays; not the coder's fault
+                log(f"images: still no photo for {r['url']} ({r['query'][:60] or 'no description'})")
+                continue
             findings.append(f"{r['file'].relative_to(ws).as_posix()}: image {r['url'][:100]} - {r['why']}; "
                             "no licensed photo was found to replace it")
             continue

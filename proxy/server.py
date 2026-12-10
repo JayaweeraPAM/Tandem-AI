@@ -27,7 +27,9 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from . import config
 from .health import RequestLog, health_payload, status_payload
-from .model_client import UpstreamError, make_adapter
+import asyncio
+
+from .model_client import UpstreamError, is_local, make_adapter
 
 log = logging.getLogger("tandem.proxy")
 
@@ -37,6 +39,7 @@ def _err(status: int, kind: str, message: str) -> JSONResponse:
 
 
 def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, http_client=None) -> FastAPI:
+    local_lock = asyncio.Lock()                      # one request at a time to a self-hosted model
     app = FastAPI(title="Tandem proxy", version=config.VERSION, docs_url=None, redoc_url=None, openapi_url=None)
     up = upstream or config.UpstreamConfig()
     token_of = token_fn or config.client_token
@@ -165,7 +168,22 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
                            provider=cfg.get("provider_name"), adapter=cfg.get("adapter"), stream=stream,
                            n_messages=len(body["messages"]), n_tools=len(body.get("tools") or []),
                            max_tokens=body.get("max_tokens"))
-        ad = make_adapter(cfg, up.api_key(cfg), http_client)
+        # One request at a time to a self-hosted server: a side call running in parallel would evict the main
+        # conversation's prompt cache (a full re-prefill of ~45k tokens costs minutes on a local GPU).
+        lock = local_lock if (cfg.get("serialize", True) and is_local(cfg)) else None
+        if lock is not None:
+            await lock.acquire()
+        released = [False]
+
+        def release():
+            if lock is not None and not released[0]:
+                released[0] = True
+                lock.release()
+        try:
+            ad = make_adapter(cfg, up.api_key(cfg), http_client)
+        except BaseException:
+            release()
+            raise
         if not stream:
             try:
                 msg, info = await ad.complete(body)
@@ -178,6 +196,7 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
                 rec.update(status="error", error=e.message, http_status=e.status)
                 return _err(e.status, e.kind, e.message)
             finally:
+                release()
                 reqlog.finish(rec)
                 if http_client is None:
                     await ad.aclose()
@@ -185,10 +204,14 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
             gen = await ad.open_stream(body, rec, is_disconnected=request.is_disconnected)
         except UpstreamError as e:
             rec.update(status="error", error=e.message, http_status=e.status)
+            release()
             reqlog.finish(rec)
             if http_client is None:
                 await ad.aclose()
             return _err(e.status, e.kind, e.message)
+        except BaseException:
+            release()
+            raise
 
         async def body_iter():
             try:
@@ -200,6 +223,7 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
                                error=str(e) or type(e).__name__)
                 raise
             finally:
+                release()
                 reqlog.finish(rec)
                 if http_client is None:
                     await ad.aclose()

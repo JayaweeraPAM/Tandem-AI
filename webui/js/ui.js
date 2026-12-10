@@ -10,6 +10,63 @@
   };
   UI.esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+  /* Model text as markdown: headings, lists, tables, code, bold/italic, links. Everything is escaped FIRST, so a
+     reply can never inject HTML; only the markup built here reaches innerHTML. Works on a half-streamed reply. */
+  UI.md = (src) => {
+    const inline = (t) => UI.esc(t)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, "$1<em>$2</em>")
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    const cells = (row) => row.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+    const lines = String(src ?? "").replace(/\r/g, "").split("\n");
+    const out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const ln = lines[i];
+      if (/^\s*```/.test(ln)) {                                         // code fence (may still be open)
+        const body = [];
+        i++;
+        while (i < lines.length && !/^\s*```/.test(lines[i])) body.push(lines[i++]);
+        i++;
+        out.push(`<pre class="md-code"><code>${UI.esc(body.join("\n"))}</code></pre>`);
+        continue;
+      }
+      const h = ln.match(/^(#{1,4})\s+(.*)$/);
+      if (h) { out.push(`<div class="md-h md-h${h[1].length}">${inline(h[2])}</div>`); i++; continue; }
+      if (/^\s*\|.*\|\s*$/.test(ln) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+        const head = cells(ln);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
+        out.push(`<div class="md-table-wrap"><table class="md-table"><thead><tr>${head.map((c) => `<th>${inline(c)}</th>`).join("")}</tr></thead>`
+          + `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`);
+        continue;
+      }
+      const li = ln.match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/);
+      if (li) {
+        const ordered = !!li[1];
+        const items = [];
+        while (i < lines.length) {
+          const m = lines[i].match(/^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/);
+          if (m && !!m[1] === ordered) { items.push(m[2]); i++; continue; }
+          if (lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && items.length) { items[items.length - 1] += " " + lines[i].trim(); i++; continue; }
+          break;
+        }
+        const tag = ordered ? "ol" : "ul";
+        out.push(`<${tag} class="md-list"${ordered && li[1] !== "1" ? ` start="${+li[1]}"` : ""}>${items.map((t) => `<li>${inline(t)}</li>`).join("")}</${tag}>`);
+        continue;
+      }
+      if (/^\s*(---|\*\*\*)\s*$/.test(ln)) { out.push("<hr class=\"md-hr\">"); i++; continue; }
+      if (!ln.trim()) { i++; continue; }
+      const para = [];
+      while (i < lines.length && lines[i].trim() && !/^\s*(```|#{1,4}\s|[-*+]\s|\d+[.)]\s|\|)/.test(lines[i])) para.push(lines[i++]);
+      if (!para.length) para.push(lines[i++]);
+      out.push(`<p class="md-p">${para.map(inline).join("<br>")}</p>`);
+    }
+    return out.join("");
+  };
+
   /* ── segmented control with a sliding thumb ──────────────────────────────────────── */
   UI.segmented = function (el, onChange) {
     let thumb = el.querySelector(".thumb");

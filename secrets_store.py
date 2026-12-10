@@ -18,10 +18,20 @@ def _kr():
 
 
 def get_key(provider_id: str) -> str:
+    if provider_id == "openrouter":
+        # Signed in with OpenRouter (OAuth PKCE, kept under its own service): that account wins over a key pasted
+        # in Settings. Signing in is the newer, deliberate choice, and the title bar shows that account's usage; a
+        # pasted key from another account kept spending that account's free-model quota instead. Signing out
+        # brings the pasted key back.
+        try:
+            from auth import openrouter_oauth
+            signed_in = openrouter_oauth.get_api_key()
+        except Exception:
+            signed_in = ""
+        if signed_in:
+            return signed_in
     try:
         return _kr().get_password(SERVICE, provider_id) or ""
-    except SecretsUnavailable:
-        return ""
     except Exception:
         return ""
 

@@ -43,6 +43,13 @@ SYSTEM_RULES = """You are running inside Tandem AI as its coding engine, on a lo
 - Prefer small, verifiable steps. After writing code, install dependencies, run the project's tests and start
   the application briefly to check its main features. Start servers in the background and stop them again
   before you finish; never leave a process running.
+- npm: run `npm install > npm-install.log 2>&1` ONCE as a background Bash command (run_in_background). It can be
+  very slow on a slow connection (10+ minutes is normal), so WAIT for it: loop with `sleep 60; tail -n 5
+  npm-install.log` (each call under 200 s), and repeat until the log ends with "added N packages" / "up to date"
+  (success) or an `npm ERR!` line (failure). Do not write more code, kill it, or start a second install while it
+  runs (`pkill` does nothing on Windows and two installs corrupt node_modules). When it is done, show the final
+  lines of npm-install.log in your reply, delete npm-install.log, then continue. If it failed, fix the cause
+  (e.g. a wrong package name) and run the install again the same way.
 - Images: use only the image files and URLs the build spec lists (photos already downloaded into images/).
   Never make up an image URL (an Unsplash/Pexels photo id you have not seen does not exist and shows as a broken
   image) and never use placeholder services or onerror fallbacks. When something needs a photo the spec does not
@@ -51,8 +58,127 @@ SYSTEM_RULES = """You are running inside Tandem AI as its coding engine, on a lo
 - Finish with a short summary: what you built or changed, how to run it, and what you verified (and what you
   could not verify)."""
 
+# A local model at ~20 tokens/s has no time to spare: every full-file read-back costs a re-prefill, and the last
+# build spent 25 minutes computing border contrast in Python. Tandem checks the rendered page itself afterwards.
+VISUAL_RULES = """
+- WEB BUILD RULES (these override the general ones above):
+  - Write each file ONCE, complete, in a single Write. Then stop writing; do not polish.
+  - Never Read a whole file you wrote back into the conversation; if you must check something use Grep or a
+    Read with offset/limit of a few lines.
+  - Do not compute colour contrast, do not run servers, tests, linters or python checks for a static site, and do
+    not install anything. The design tokens are already contrast-checked.
+  - After you finish, Tandem opens the page in a real browser at 375px and 1440px and sends you the exact problems
+    it measured (contrast over photos, broken images, clipped rows, empty gaps, console errors). Fix only those."""
+
+KIT_RULES = """
+  - This build uses Tandem's base kit (.tandem/kit/tandem-base.css + .tandem/kit/tandem-base.js; never edit
+    them). Build index.html from the kit's classes exactly as the spec's Base kit section shows; styles.css holds
+    brand touches only."""
+
 GOAL_FRAMES = {"Fix bug": "Fix this bug", "Refactor": "Refactor as follows", "Research": "Research and report",
                "Web Design": "Build this web interface", "Write code": "Implement this"}
+
+# -- UI/UX Pro Max: required, not suggested ------------------------------------------------------------------
+# A local coder reads "consult the skill" and skips it. For visual tasks Tandem refuses the first writes to UI files
+# until the skill was loaded (the Skill tool, or its search script / files read), at most MAX_SKILL_DENIALS times,
+# so a model that cannot call the skill is never stuck.
+SKILL_NAME = "ui-ux-pro-max"
+UI_EXT = (".html", ".htm", ".css", ".scss", ".sass", ".less", ".js", ".mjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte",
+          ".astro")
+WRITE_TOOLS = ("Write", "Edit", "MultiEdit")
+MAX_SKILL_DENIALS = 2
+
+
+def _norm(s: str) -> str:
+    import re
+    return re.sub(r"/+", "/", str(s).replace("\\", "/")).lower()
+
+
+def _text_of(v) -> str:
+    """Every string inside a tool input, joined (no JSON escaping, so Windows paths stay comparable)."""
+    if isinstance(v, dict):
+        return " ".join(_text_of(x) for x in v.values())
+    if isinstance(v, (list, tuple)):
+        return " ".join(_text_of(x) for x in v)
+    return str(v) if v is not None else ""
+
+
+def skill_rules(skill_dir: Path) -> str:
+    d = Path(skill_dir).as_posix()
+    return (
+        f"\n- DESIGN SKILL (required for any UI work): the {SKILL_NAME} skill is installed at {d}. Before you write "
+        "any HTML, CSS or JS file:\n"
+        f"  1. call the Skill tool with skill \"{SKILL_NAME}\";\n"
+        f"  2. run its search once for this page: python \"{d}/scripts/search.py\" \"<2-4 words: product + style>\" "
+        "--design-system --format markdown   (if python is not found try py -3).\n"
+        "  Then write the files. Values the build spec fixes (fonts, colour tokens, copy, images, the base kit's "
+        "classes) win over the skill's suggestions; use the skill for hierarchy, spacing, component states and "
+        "motion. Tandem refuses UI file writes until the skill is loaded.")
+
+
+def skill_gate(gate: Optional[dict], tool: str, tin: dict, skill_dir) -> Optional[str]:
+    """One PreToolUse call through the skill gate. gate = {'on', 'loaded', 'denials'} (updated in place).
+    Returns a deny reason, or None to let the tool through."""
+    if not gate or not gate.get("on"):
+        return None
+    blob = _norm(_text_of(tin or {}))
+    if tool == "Skill" and SKILL_NAME in blob:
+        gate["loaded"] = True
+        return None
+    if tool in ("Bash", "Read", "Glob", "Grep", "LS") and skill_dir and _norm(Path(skill_dir).as_posix()) in blob:
+        gate["loaded"] = True
+        return None
+    if gate.get("loaded") or tool not in WRITE_TOOLS:
+        return None
+    path = str((tin or {}).get("file_path") or (tin or {}).get("path") or "")
+    if not path.lower().endswith(UI_EXT):
+        return None
+    if gate.get("denials", 0) >= MAX_SKILL_DENIALS:
+        gate["skipped"] = True
+        return None
+    gate["denials"] = gate.get("denials", 0) + 1
+    d = Path(skill_dir).as_posix() if skill_dir else SKILL_NAME
+    return (f"Tandem: load the {SKILL_NAME} design skill before writing UI files. Call the Skill tool with skill "
+            f"\"{SKILL_NAME}\", then run python \"{d}/scripts/search.py\" \"<2-4 words: product + style>\" "
+            f"--design-system --format markdown. Then write {Path(path).name} "
+            "again, applying what the skill says (the build spec's fonts, colours, copy and images stay as given).")
+
+
+def uiux_review_prompt(skill_dir) -> str:
+    d = Path(skill_dir).as_posix() if skill_dir else SKILL_NAME
+    return (
+        f"Tandem UI/UX review ({SKILL_NAME}). Re-open the pages, stylesheets and scripts you built and audit them "
+        f"against {d}/references/pro-rules.md (the Pre-Delivery Checklist) and the priority table in {d}/SKILL.md, "
+        "in this order:\n"
+        "1. Accessibility: text contrast >= 4.5:1 (including text over photos), visible focus rings, alt text, "
+        "labels on every control.\n"
+        "2. Touch: targets >= 44x44px with 8px+ spacing; hover is never the only way to reach something.\n"
+        "3. Performance: width/height on every image, lazy loading below the fold, no layout shift.\n"
+        "4. Style: one radius, shadow and spacing scale used consistently; SVG icons, never emoji.\n"
+        "5. Layout: mobile-first, no horizontal scroll at 375px, readable line length (60-75ch).\n"
+        "6. Typography and colour: 16px base, 1.5 line height, a clear type scale, colour only through tokens.\n"
+        "7. Animation: 150-300ms, transform/opacity only, prefers-reduced-motion respected.\n"
+        "8. Forms: visible labels, errors next to the field, a clear success state.\n"
+        "9. Navigation: predictable, current section shown, mobile menu reachable by keyboard.\n"
+        "Then judge the visual design as a senior designer would: the hero has one clear focal point and call to "
+        "action, sections have a distinct rhythm and generous whitespace, cards are consistent, nothing looks like an "
+        "unstyled default. Search the skill for anything you need (python \"" + d + "/scripts/search.py\" \"<terms>\" "
+        "--domain ux|style|landing|typography).\n"
+        "Fix every violation in place. Keep the build spec's fonts, colour tokens, copy and image paths. Then reply "
+        "with the checklist, each item PASS or FIXED, and anything you could not fix.")
+
+
+def browser_fix_prompt(rows, findings) -> str:
+    """The one fix round after the browser check: exactly what was measured, where, and what it should be."""
+    lines = ["Tandem opened your page in a real browser and measured these problems. Fix each one with the smallest "
+             "edit (Edit, not a rewrite) in the file named. Do not Read whole files, do not run any checks yourself, "
+             "do not change anything else. Tandem measures again afterwards.", ""]
+    for r in rows[:20]:
+        lines.append(f"- [{r.viewport}px] {r.check}: {r.detail[:400]}" + (f"  (file: {r.file})" if r.file else ""))
+    for f in findings[:10]:
+        lines.append(f"- {f}")
+    lines.append("\nReply with one line per item: FIXED or why not.")
+    return "\n".join(lines)
 
 
 def _workspace_problem(ws: str) -> str:
@@ -239,12 +365,26 @@ class ClaudeCodeBackend(ExecutionBackend):
         rec.policy = {"auto": state_auto, "read_roots": [str(skill_dir)] if skill_dir else []}
         run_dir = cfg_dir / "tandem-runs" / spec.task_id
         run_dir.mkdir(parents=True, exist_ok=True)
+        rec.skill_dir = skill_dir
+        if not fix_round:
+            try:
+                import agent_core
+                visual = agent_core._is_visual(spec.goal_type, spec.goal)
+            except Exception:
+                visual = spec.goal_type == "Web Design"
+            try:
+                import design_intel
+                wanted = design_intel.is_enabled()         # Settings > Design > use the UI/UX Pro Max skill
+            except Exception:
+                wanted = True
+            rec.visual = visual
+            rec.skill_gate = {"on": bool(skill_dir) and visual and wanted and not resume_session, "loaded": False,
+                              "denials": 0}
         rules = SYSTEM_RULES
+        if getattr(rec, "visual", False):
+            rules += VISUAL_RULES + (KIT_RULES if getattr(rec, "kit", False) else "")
         if skill_dir:
-            rules += ("\n- The ui-ux-pro-max skill is installed (Skill tool). For anything visual - layout, colour, type, "
-                      "spacing, interaction, accessibility, responsive behaviour - consult it before you write the "
-                      "markup and CSS, and check the finished UI against its priority rules. Values the build spec "
-                      "fixes (fonts, colour tokens, copy, images) come from that same skill and must not be changed.")
+            rules += skill_rules(skill_dir)
         try:
             import agent_tools
             rules += "\n\n" + agent_tools.project_instructions(ws)
@@ -253,7 +393,8 @@ class ClaudeCodeBackend(ExecutionBackend):
         prompt_file = run_dir / "append-system-prompt.md"
         prompt_file.write_text(rules, encoding="utf-8")
         argv = cc_cli.build_argv(pre["cli"]["path"], model, session_id, resume=bool(resume_session),
-                                 flags=pre["cli"].get("flags") or (), append_prompt_file=prompt_file)
+                                 flags=pre["cli"].get("flags") or (), append_prompt_file=prompt_file,
+                                 tools=cc_cli.VISUAL_TOOLS if getattr(rec, "visual", False) else cc_cli.TOOLS)
         env = cc_cli.build_env(model, proxy_manager.token(), cfg_dir)
 
         bridge = MonitorBridge(spec.task_id, spec.ui, on_activity=lambda k, d="": self._activity(rec, k, d))
@@ -284,6 +425,7 @@ class ClaudeCodeBackend(ExecutionBackend):
             state["exit"] = code
             controls.put(None)
 
+        rec._terminating = False
         try:
             proc = ClaudeProcess(spec.task_id, argv, ws, env, session_id, on_event, bridge.stderr, on_exit)
             self.procs[spec.task_id] = proc
@@ -303,13 +445,19 @@ class ClaudeCodeBackend(ExecutionBackend):
                    "request": {"subtype": "initialize", "hooks": hooks}})
         frame = GOAL_FRAMES.get(spec.goal_type, "Implement this")
         text = fix_text or (spec.goal if resume_session else f"{frame}:\n\n{spec.goal}")
+        if not fix_text and (getattr(rec, "skill_gate", None) or {}).get("on"):
+            text = (f"Step 0 (required, before you create any file): load the {SKILL_NAME} design skill exactly as "
+                    "your rules describe - the Skill tool, then one search. Then build.\n\n" + text)
         if fix_text:
             pass
         elif isinstance(build_spec, dict) and build_spec.get("ok"):
             text += ("\n\nTandem's Planner has already analysed this and written the build spec below (also saved "
                      "as .tandem/spec.md). Follow it exactly: the layout in the wireframe, the files, the fonts, "
-                     "colour tokens, images and copy it gives. Do not substitute your own design choices. Verify "
-                     "every acceptance check before you finish.\n\n" + build_spec["markdown"])
+                     "colour tokens, images and copy it gives. Do not substitute your own design choices. "
+                     + ("Tandem checks the acceptance items itself in a real browser after you finish and sends you "
+                        "exactly what fails: do not re-read whole files or audit them yourself."
+                        if getattr(rec, "kit", False) else "Verify every acceptance check before you finish.")
+                     + "\n\n" + build_spec["markdown"])
         elif spec.hints and not resume_session and not fix_text:
             text += f"\n\nContext from the user:\n{spec.hints}"
         proc.send({"type": "user", "message": {"role": "user", "content": text},
@@ -342,6 +490,54 @@ class ClaudeCodeBackend(ExecutionBackend):
             bridge.finish(True, "cancelled" if cancelled else "")
         self.procs.pop(spec.task_id, None)
         self._finish(rec, ws, spec, bridge, before, file_before, result, state["exit"], cancelled, cfg, fix_round)
+
+    CHECK_VIEWPORTS = ((375, 812), (1440, 900))
+
+    def _browser_check(self, rec, ws, spec):
+        """Open the page in headless Chromium at phone and desktop width and measure it (verifier.verify with the
+        rendered checks of verifier_extra). Screenshots go to the Visual QA view. Returns the Report, or None
+        when the browser could not run (Playwright missing): the build is then reported as before."""
+        from monitor import bus
+        import verifier
+        self._ui(rec, "engine_activity", "validating", "opening the page in a browser at 375px and 1440px")
+        rep = verifier.verify(ws, spec.goal, viewports=self.CHECK_VIEWPORTS, extra=True,
+                              image_needs=getattr(spec.ui, "image_needs", None))
+        if rep.error:
+            self._ui(rec, "log_terminal", f"Browser check skipped: {rep.error}", tag="info")
+            return None
+        rec.verify_report = rep
+        bad = rep.failures()
+        bus.emit("validation", "coder", source="tandem", check="browser", ok=not bad, output=rep.table()[-3000:])
+        self._ui(rec, "log_terminal", "Browser check (375px, 1440px):\n" + rep.table(),
+                 tag="info" if not bad else "error")
+        rec.metrics.setdefault("browser_checks", []).append({"failures": len(bad), "rows": len(rep.rows)})
+        try:
+            import time as _t
+            shots_dir = Path(ws) / ".tandem" / "shots"
+            shots_dir.mkdir(parents=True, exist_ok=True)
+            rounds = []
+            for label, png in verifier.capture(ws, self.CHECK_VIEWPORTS):
+                f = shots_dir / f"{label}.png"
+                prev = shots_dir / f"{label}.prev.png"
+                if f.is_file():
+                    prev.write_bytes(f.read_bytes())
+                f.write_bytes(png)
+                rounds.append({"viewport": label, "changed": True, "diff": None, "regression": False,
+                               "bytes": len(png), "sent_bytes": 0, "shot": str(f),
+                               "previous": str(prev) if prev.is_file() else ""})
+            ui = spec.ui
+            if ui is not None:
+                ui.visual_round = {"at": _t.time(), "cached": False, "scores": {},
+                                   "fixes": [f"[{r.viewport}px] {r.check}: {r.detail}" for r in bad][:20],
+                                   "viewports": rounds}
+                hist = getattr(ui, "visual_history", None)
+                if hist is None:
+                    hist = ui.visual_history = []
+                hist.append(ui.visual_round)
+                del hist[:-20]
+        except Exception as e:
+            log.debug("screenshots failed: %s", e)
+        return rep
 
     def _repair_images(self, rec, ws, spec) -> list:
         """Broken image links (made-up photo ids, placeholder services, missing files) replaced by licensed
@@ -392,7 +588,8 @@ class ClaudeCodeBackend(ExecutionBackend):
         self._ui(rec, "engine_activity", "planning", "the Planner is analysing the goal and writing the build spec")
         self._ui(rec, "log_ai_status", "Planning", "the Planner is writing the build spec for Claude Code")
         sp = build_spec.build(ui, rec.spec.goal, rec.spec.goal_type, rec.spec.hints,
-                              log=lambda s: self._ui(rec, "log_terminal", s, tag="info"))
+                              log=lambda s: self._ui(rec, "log_terminal", s, tag="info"), engine="claude_code")
+        rec.kit = bool(sp.get("kit"))
         if not sp.get("ok"):
             self._ui(rec, "log_terminal", f"⚠ No build spec: {sp.get('error')}. Claude Code works from the goal alone.",
                      tag="error")
@@ -439,6 +636,21 @@ class ClaudeCodeBackend(ExecutionBackend):
             tool, tin = inp.get("tool_name") or "", inp.get("tool_input") or {}
             pol = getattr(rec, "policy", {}) or {}
             decision, reason = policy.pre_tool(ws, tool, tin, pol.get("auto", False), pol.get("read_roots", ()))
+            if decision != "deny":
+                gate = getattr(rec, "skill_gate", None)
+                was_loaded = bool(gate and gate.get("loaded"))
+                why = skill_gate(gate, tool, tin, getattr(rec, "skill_dir", None))
+                if why:
+                    decision, reason = "deny", why
+                    self._ui(rec, "engine_note", f"Tandem asked Claude Code to load the {SKILL_NAME} skill before "
+                                                 f"writing UI files ({gate['denials']}/{MAX_SKILL_DENIALS}).")
+                elif gate and gate.get("loaded") and not was_loaded:
+                    self._ui(rec, "log_terminal", f"Claude Code loaded the {SKILL_NAME} design skill", tag="tool")
+                elif gate and gate.get("skipped") and not gate.get("skip_noted"):
+                    gate["skip_noted"] = True
+                    self._ui(rec, "log_terminal", f"⚠ Claude Code did not load the {SKILL_NAME} skill after "
+                                                  f"{MAX_SKILL_DENIALS} reminders; letting it write anyway",
+                             tag="error")
             if decision != "deny" and policy.category(tool) in ("file_write", "file_edit"):
                 p = policy.resolve_in(ws, (policy.tool_paths(tool, tin) or [""])[0])
                 if p is not None and str(p) not in file_before:
@@ -468,7 +680,7 @@ class ClaudeCodeBackend(ExecutionBackend):
                 "subtype": "error", "request_id": rid, "error": f"Tandem does not handle '{sub}' requests"}})
 
     def _watchdog(self, rec, proc, cfg, state, stop) -> None:
-        wall = max(1, int(cfg.get("timeout_min") or 60)) * 60
+        wall = max(1, int(getattr(rec, "round_timeout_min", 0) or cfg.get("timeout_min") or 60)) * 60
         idle = max(1, int(cfg.get("idle_timeout_min") or 15)) * 60
         while not stop.wait(1.0):
             if not proc.alive():
@@ -539,25 +751,76 @@ class ClaudeCodeBackend(ExecutionBackend):
             for t in tests:
                 bus.emit("validation", "coder", source="tandem", check=t["label"], ok=bool(t.get("ok")),
                          output=t.get("output", "")[-1500:])
-        image_findings = self._repair_images(rec, ws, spec) if cli_ok and not cancelled else []
+        # A timed-out web build still has a page worth finishing: wire the kit, repair images, measure it.
+        # (a package.json project - React, Vite... - has an index.html that only loads src/ through the bundler:
+        # opened as a file it is a blank page, so its own build is the check, not the browser)
+        page_ok = (not cancelled and getattr(rec, "visual", False) and (Path(ws) / "index.html").is_file()
+                   and not (Path(ws) / "package.json").is_file())
+        if page_ok and getattr(rec, "kit", False):
+            try:
+                import webkit
+                for n in webkit.wire(ws):
+                    self._ui(rec, "log_terminal", f"Base kit: {n}", tag="info")
+            except Exception as e:
+                log.debug("kit wiring failed: %s", e)
+        image_findings = self._repair_images(rec, ws, spec) if (cli_ok or page_ok) and not cancelled else []
         findings = (validation.static_findings(ws) + image_findings) if not cancelled else []
         verdict = validation.validate(ws, spec.goal_type, result, exit_code, changes, tests, findings, cancelled)
-        if getattr(rec, "timeout_reason", "") and verdict["verdict"] != "completed":
+        if getattr(rec, "timeout_reason", "") and fix_round > 0 and not cancelled:
+            # a fix / browser round ran out of its own clock: the build from the earlier round is still there and
+            # still gets measured below, so this is an unfinished fix, not a failed task
+            verdict = validation.validate(ws, spec.goal_type, {"subtype": "success"}, 0, changes, tests, findings)
+            if verdict["verdict"] == "completed":
+                verdict["verdict"] = "completed_with_issues"
+            verdict["reasons"] = []
+            verdict["issues"].insert(0, f"the fix round stopped early ({rec.timeout_reason.split(' (')[0]}); "
+                                        "the build from the round before is kept")
+        elif getattr(rec, "timeout_reason", "") and verdict["verdict"] != "completed":
             verdict["verdict"] = "failed"
             verdict["reasons"].insert(0, rec.timeout_reason)
+            # 'error_during_execution' here is only Tandem ending the process; the timeout already says why
+            verdict["reasons"] = [r for r in verdict["reasons"] if "error_during_execution" not in r]
         max_rounds = int(cfg.get("fix_rounds", 2) or 0)
+        used = fix_round - int(getattr(rec, "review_rounds", 0))      # the UI/UX review round is not an issue round
         if (verdict["verdict"] == "completed_with_issues" and verdict.get("cli_ok") and not cancelled
-                and fix_round < max_rounds and (verdict.get("findings") or [t for t in tests if not t.get("ok")])
+                and used < max_rounds and (verdict.get("findings") or [t for t in tests if not t.get("ok")])
                 and not getattr(rec, "timeout_reason", "")):
             n = len(verdict.get("findings") or []) + len([t for t in tests if not t.get("ok")])
             note = (f"Tandem's checks found {n} issue(s); sending them back to Claude Code to fix "
-                    f"(round {fix_round + 1} of {max_rounds}).")
+                    f"(round {used + 1} of {max_rounds}).")
             self._ui(rec, "log_terminal", note, tag="info")
             self._ui(rec, "engine_note", note)
-            self._ui(rec, "engine_activity", "fixing", f"round {fix_round + 1}: {n} issue(s) from Tandem's checks")
-            rec.metrics.setdefault("fix_rounds", []).append({"round": fix_round + 1, "issues": n})
+            self._ui(rec, "engine_activity", "fixing", f"round {used + 1}: {n} issue(s) from Tandem's checks")
+            rec.metrics.setdefault("fix_rounds", []).append({"round": used + 1, "issues": n})
             return self._run(rec, rec.session_id, fix_round + 1, validation.fix_prompt(verdict, tests))
-        validation.quality_report(spec.ui, ws, tests)
+        gate = getattr(rec, "skill_gate", None) or {}
+        if gate.get("on"):
+            rec.metrics["uiux_skill"] = "loaded" if gate.get("loaded") else "skipped"
+        # The browser check: measure the rendered page; failures go back in ONE evidence-based round (also after a
+        # timeout - the round is a fresh CLI process with its own, shorter clock), then measure once more.
+        vrep = self._browser_check(rec, ws, spec) if page_ok and cfg.get("browser_check", True) else None
+        if (vrep is not None and vrep.failures() and cfg.get("uiux_review", True)
+                and not getattr(rec, "review_rounds", 0) and rec.session_id):
+            rec.review_rounds = 1
+            rec.timeout_reason = ""
+            rec.round_timeout_min = int(cfg.get("review_timeout_min") or 15)
+            bad = vrep.failures()
+            note = f"Browser check: {len(bad)} problem(s) measured on the page; Claude Code fixes them in one round."
+            self._ui(rec, "log_terminal", note, tag="info")
+            self._ui(rec, "engine_note", note)
+            self._ui(rec, "engine_activity", "fixing", f"browser check: {len(bad)} problem(s)")
+            rec.metrics["uiux_review"] = True
+            return self._run(rec, rec.session_id, fix_round + 1, browser_fix_prompt(bad, verdict.get("findings") or []))
+        if getattr(rec, "kit", False) and not cancelled:
+            # the finished project is plain index.html + styles.css + script.js: fold the base kit in
+            try:
+                import webkit
+                for n in webkit.merge(ws):
+                    self._ui(rec, "log_terminal", f"Base kit: {n}", tag="info")
+                self._ui(rec, "refresh_file_tree")
+            except Exception as e:
+                log.debug("kit merge failed: %s", e)
+        validation.quality_report(spec.ui, ws, tests, verify=getattr(rec, "verify_report", None))
         rec.result = verdict
         rec.metrics.update(turns=bridge.turns, tool_calls=dict(bridge.tool_counts), malformed_events=bridge.malformed,
                            upstream_tokens=dict(bridge.upstream_tokens),

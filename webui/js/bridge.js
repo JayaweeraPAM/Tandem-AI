@@ -13,8 +13,25 @@
         tiers: { simple: "Simple", normal: "Normal", premium: "Premium", custom: "Custom" }, tier: "premium",
         run_modes: { review: "Review plan then run", auto: "Auto-run" }, run_mode: "auto",
         engines: { solo: "Solo", trio: "Trio", team: "Team" }, engine: "trio", running: false,
+        account: MOCK._acct(),
       };
     },
+    // OpenRouter account in the title bar: ?account=in starts signed in
+    _signedIn: new URLSearchParams(location.search).get("account") === "in",
+    _acct() { return this._signedIn ? { signed_in: true, masked: "sk-or-v1-…9f2c" } : { signed_in: false, masked: "" }; },
+    async account_status() {
+      if (this._signedIn) setTimeout(() => this._events.push({ type: "account", signed_in: true, masked: "sk-or-v1-…9f2c", label: "Tandem AI",
+        usage: 1.37, limit: 10, limit_remaining: 8.63, is_free_tier: false, ok: true, error: "" }), 400);
+      return this._acct();
+    },
+    async openrouter_sign_in() {
+      this._events.push({ type: "account", signed_in: false, state: "waiting", error: "" });
+      this._signTimer = setTimeout(() => { this._signedIn = true; this._events.push({ type: "account", signed_in: true, state: "signed_in", error: "" }); }, 2500);
+      return { ok: true, state: "waiting" };
+    },
+    async openrouter_cancel_sign_in() { clearTimeout(this._signTimer); this._events.push({ type: "account", signed_in: false, state: "cancelled", error: "" }); return { ok: true }; },
+    async openrouter_sign_out() { this._signedIn = false; this._events.push({ type: "account", signed_in: false, state: "signed_out" }); return { ok: true }; },
+    async open_openrouter_keys() { return { ok: true }; },
     async events() { const e = this._events; this._events = []; return { events: e, running: false, tokens: 0, elapsed: 0 }; },
     async run() { return { ok: true }; }, async stop() { return { ok: true }; },
     async approve_plan() { return { ok: true }; }, async reject_plan() { return { ok: true }; },

@@ -156,7 +156,12 @@ def capture(ws, viewports=((375, 812), (1366, 768)), max_height: int = 6000) -> 
                 for w, vh in sizes(viewports):
                     page = b.new_page(viewport={"width": w, "height": vh})
                     page.goto(f"http://127.0.0.1:{port}/index.html", wait_until="load", timeout=20000)
-                    page.wait_for_timeout(400)
+                    try:                                   # lazy images and scroll-reveal content, as a visitor sees it
+                        import verifier_extra
+                        page.evaluate(verifier_extra.JS_LOAD_ALL)
+                    except Exception:
+                        pass
+                    page.wait_for_timeout(700)
                     h = min(max_height, page.evaluate("document.documentElement.scrollHeight"))
                     out.append((label_of(w, vh),
                                 page.screenshot(clip={"x": 0, "y": 0, "width": w, "height": h}, full_page=True)))
@@ -185,7 +190,9 @@ JS_CONTRAST = """() => {
     return {r:p[0],g:p[1],b:p[2],a:p.length>3?p[3]:1}; };
   const lum = c => { const f = v => { v/=255; return v<=0.03928? v/12.92 : Math.pow((v+0.055)/1.055,2.4); };
     return 0.2126*f(c.r)+0.7152*f(c.g)+0.0722*f(c.b); };
-  const bgOf = el => { while (el) { const cs = getComputedStyle(el); if (cs.backgroundImage !== 'none') return 'image';
+  const photoUnder = el => { const m = el.querySelector(':scope > img, :scope > picture, :scope > video');
+    return !!m && ['absolute', 'fixed'].includes(getComputedStyle(m).position); };
+  const bgOf = el => { while (el) { const cs = getComputedStyle(el); if (cs.backgroundImage !== 'none' || photoUnder(el)) return 'image';
       const c = parse(cs.backgroundColor); if (c && c.a > 0.5) return c; el = el.parentElement; } return {r:255,g:255,b:255,a:1}; };
   const bad = [];
   const els = [...document.querySelectorAll('h1,h2,h3,h4,p,a,button,li,span,address,small,label,figcaption')].slice(0,160);
@@ -204,8 +211,9 @@ JS_CONTRAST = """() => {
 
 JS_MOTION = """() => { const bad = [];
   for (const el of document.querySelectorAll('*')) { const cs = getComputedStyle(el);
-    const t = cs.transitionDuration.split(',').some(d => parseFloat(d) > 0);
-    const a = cs.animationName !== 'none' && cs.animationDuration.split(',').some(d => parseFloat(d) > 0);
+    // 0.01ms is the standard "reduce" override (a 0s transition can skip transitionend handlers)
+    const t = cs.transitionDuration.split(',').some(d => parseFloat(d) > 0.02);
+    const a = cs.animationName !== 'none' && cs.animationDuration.split(',').some(d => parseFloat(d) > 0.02);
     if (t || a) bad.push((el.className ? '.'+String(el.className).split(' ')[0] : el.tagName.toLowerCase())); }
   return [...new Set(bad)].slice(0,5); }"""
 
@@ -219,7 +227,7 @@ def _parse_stack(stack: str, port: int):
 
 
 def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] = lambda s: None,
-           design: bool = False, image_needs=None, tier: str = "") -> Report:
+           design: bool = False, image_needs=None, tier: str = "", extra: bool = False) -> Report:
     """design=True adds the design lint (design_lint.py) at every viewport; blocking unless tier == 'simple'."""
     ws = Path(ws)
     rep = Report()
@@ -315,6 +323,13 @@ def verify(ws, goal: str = "", viewports=VIEWPORTS, log: Callable[[str], None] =
                         moving = page.evaluate(JS_MOTION)
                         rep.rows.append(Row(w, "prefers-reduced-motion honoured", not moving,
                                             "still animating: " + ", ".join(moving) if moving else "", "style.css"))
+                    if extra:
+                        try:
+                            import verifier_extra
+                            rep.rows += verifier_extra.check(page, w)
+                        except Exception as e:
+                            rep.rows.append(Row(w, "rendered checks ran", False, f"{type(e).__name__}: {str(e)[:120]}",
+                                                "styles.css", advisory=True))
                     page.close()
             finally:
                 browser.close()

@@ -303,7 +303,69 @@ class Api:
                 "engines": ENGINES, "engine": orch.get("engine", "solo"),
                 "coding_backend": S.coding_engine().get("backend", "builtin"),
                 "wallpaper": S.wallpaper(), "running": self.ui.running,
-                "reduce_motion": bool(S.data.get("ui", {}).get("reduce_motion"))}
+                "reduce_motion": bool(S.data.get("ui", {}).get("reduce_motion")),
+                "account": self._account_brief()}
+
+    # ── OpenRouter account (title bar) ───────────────────────────────────────────────
+    @staticmethod
+    def _account_brief() -> dict:
+        """Cheap: a keyring read, no network. The key itself never reaches the page."""
+        from auth import openrouter_oauth as oro
+        key = oro.get_api_key()
+        return {"signed_in": bool(key), "masked": oro.mask(key)}
+
+    def account_status(self) -> dict:
+        """Returns the cheap state now; the credit details follow as an 'account' event."""
+        brief = self._account_brief()
+        if brief["signed_in"]:
+            def run():
+                from auth import openrouter_oauth as oro
+                self.events_q.push("account", **oro.get_account_info())
+            threading.Thread(target=run, daemon=True).start()
+        return brief
+
+    def openrouter_sign_in(self) -> dict:
+        """Starts the browser sign-in (PKCE) in the background; progress arrives as 'account' events."""
+        from auth import openrouter_oauth as oro
+        flow = getattr(self, "_signin", None)
+        if flow is not None and not flow.done:
+            return {"ok": True, "state": flow.state}
+
+        def on_state(state: str, info: dict):
+            self.events_q.push("account", signed_in=state == "signed_in", state=state,
+                               error=redact.redact(info.get("error", "")))
+            if state == "signed_in":
+                try:
+                    _settings.get().set_provider("openrouter", enabled=True)
+                except Exception:
+                    pass
+                llm.status.pop("openrouter", None)
+                self.probe_agents()
+                self.account_status()
+        try:
+            self._signin = oro.SignIn(on_state).start()
+        except Exception as e:
+            return {"ok": False, "error": redact.redact(f"Could not start sign-in: {e}")}
+        return {"ok": True, "state": "waiting"}
+
+    def openrouter_cancel_sign_in(self) -> dict:
+        flow = getattr(self, "_signin", None)
+        if flow is not None and not flow.done:
+            flow.cancel()
+        return {"ok": True}
+
+    def openrouter_sign_out(self) -> dict:
+        from auth import openrouter_oauth as oro
+        oro.logout()
+        llm.status.pop("openrouter", None)
+        self.events_q.push("account", signed_in=False, state="signed_out")
+        self.events_q.push("agents", agents=self.agents())
+        return {"ok": True}
+
+    def open_openrouter_keys(self) -> dict:
+        import webbrowser
+        webbrowser.open("https://openrouter.ai/settings/keys")
+        return {"ok": True}
 
     def probe_agents(self) -> dict:
         """Test each provider in use in the background, then push an 'agents' event (status dots)."""

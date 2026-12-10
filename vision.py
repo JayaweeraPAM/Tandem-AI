@@ -26,8 +26,66 @@ _NO_IMAGE_RX = re.compile(r"image|vision|multi-?modal|not support|unsupported|in
 _capable: dict = {}      # "provider/model" -> (True | False | None reason) for this app run
 
 
+_auto: dict = {}          # the free OpenRouter vision model picked for this app run ({} = none found / not tried)
+_auto_tried = [False]
+# a sensible order among free image-capable models; anything else image-capable comes after
+_AUTO_PREFER = ("gemma-4-31b", "gemma-4-26b", "nemotron-3.5-super-vl", "-vl", "vision", "gemma")
+
+
+_auto_list: list = []     # the other free vision models, tried in turn when one is rate limited
+
+
+def auto_models(models=None) -> list:
+    """Free, image-capable models from an OpenRouter model list ([{id, free, images}]), best first."""
+    # ":free" chat models that read images and answer in TEXT only (a $0 music or image generator that accepts
+    # images is not a judge: one replied to "which photo is green?" with song lyrics)
+    ok = [m["id"] for m in (models or []) if str(m.get("id", "")).endswith(":free") and m.get("images")
+          and m.get("text_out") is not False]
+    ranked = []
+    for pref in _AUTO_PREFER:
+        ranked += [mid for mid in ok if pref in mid and mid not in ranked]
+    return ranked + [mid for mid in ok if mid not in ranked]
+
+
+def auto_model(models=None) -> str:
+    got = auto_models(models)
+    return got[0] if got else ""
+
+
+def _next_auto() -> bool:
+    """The current free model is rate limited: switch to the next one. False when none is left."""
+    if not _auto or not _auto_list:
+        return False
+    _auto["model"] = _auto_list.pop(0)
+    return True
+
+
+def _auto_config() -> dict:
+    """No Vision model set, but the user is signed in to OpenRouter: use a free vision model for photo choice
+    (Settings: images.vision_auto, on by default). Looked up once per run; any failure means no vision."""
+    if _auto_tried[0]:
+        return dict(_auto)
+    _auto_tried[0] = True
+    try:
+        if not (settings.get().data.get("images") or {}).get("vision_auto", True):
+            return {}
+        import secrets_store
+        if not secrets_store.get_key("openrouter"):
+            return {}
+        ranked = auto_models(llm.get_provider("openrouter").list_models_info(timeout=15))
+        if ranked:
+            _auto.update(provider="openrouter", model=ranked[0], auto=True)
+            _auto_list[:] = ranked[1:]
+    except Exception:
+        pass
+    return dict(_auto)
+
+
 def config() -> dict:
-    return dict((settings.get().data.get("images") or {}).get("vision") or {})
+    c = dict((settings.get().data.get("images") or {}).get("vision") or {})
+    if c.get("provider") and c.get("model"):
+        return c
+    return _auto_config()
 
 
 def configured() -> bool:
@@ -91,6 +149,8 @@ def ask(prompt: str, imgs: List[bytes], max_tokens: int = 1500, mime: str = "ima
             return "", f"{NO_IMAGES}: {msg}"
         bus.end_call(cid, ROLE, False, total_ms=(time.time() - t0) * 1000, error=msg)
         bus.error(ROLE, getattr(e, "kind", "call"), getattr(e, "status", 0), msg)
+        if c.get("auto") and getattr(e, "kind", "") in ("rate_limit", "server", "unavailable") and _next_auto():
+            return ask(prompt, imgs, max_tokens, mime, label)          # the next free vision model
         return "", f"vision call failed: {msg}"
     _capable[key] = True
     u = res.usage
@@ -98,9 +158,13 @@ def ask(prompt: str, imgs: List[bytes], max_tokens: int = 1500, mime: str = "ima
     est = not (tin or tout)
     if est:
         tin, tout = estimate_tokens(prompt), estimate_tokens(res.text or "")
+    ask.last_thinking = getattr(res, "thinking", "") or ""
     bus.end_call(cid, ROLE, True, res.text or "", getattr(res, "thinking", "") or "", tin, tout,
                  total_ms=res.latency_ms or (time.time() - t0) * 1000, estimated=est)
     return res.text or "", ""
+
+
+ask.last_thinking = ""
 
 
 def test() -> str:
@@ -133,15 +197,38 @@ def choose(previews: List[bytes], need: dict, palette: dict) -> Optional[int]:
               f"palette: {palette}; text will be placed over it: {bool(need.get('text_overlay'))}. Judge relevance, "
               'composition, empty space for text and colour fit. Reply ONLY JSON {"best": <index>, "alt": "<alt text, '
               'under 120 characters>"}')
-    text, err = ask(prompt, previews, 200)
+    if choose.misses >= MAX_MISSES:            # this model keeps failing to answer: stop paying for it this run
+        return None
+    text, err = ask(prompt, previews, 1500)   # reasoning models think first: 200 tokens left no room to answer
     d = _json(text) if not err else None
-    if d and isinstance(d.get("best"), int):
+    if not d and not err:
+        d = _json_last(ask.last_thinking)      # the answer written at the end of the reasoning
+    if d and isinstance(d.get("best"), int) and 0 <= d["best"] < len(previews):
+        choose.misses = 0
         choose.last_alt = str(d.get("alt") or "")[:140]
         return d["best"]
+    choose.misses += 1
+    if choose.misses == MAX_MISSES:
+        bus.error(ROLE, "no_answer", 0, f"{target()} gave no usable photo choice {MAX_MISSES} times in a row; "
+                                        "photos are ranked by their titles for the rest of this run")
     return None
 
 
+MAX_MISSES = 3
 choose.last_alt = ""
+choose.misses = 0
+
+
+def _json_last(text: str):
+    """The last {...} object in a text that holds a "best" key (reasoning ends with the decision)."""
+    for m in reversed(list(re.finditer(r"\{[^{}]*\}", text or ""))):
+        try:
+            d = json.loads(m.group(0))
+        except ValueError:
+            continue
+        if isinstance(d, dict) and "best" in d:
+            return d
+    return None
 
 
 RUBRIC = ("hierarchy", "spacing rhythm", "typography", "color and contrast", "imagery quality", "component polish",

@@ -119,7 +119,7 @@ class MonitorBridge:
             self._call = {"cid": cid, "t0": time.time(), "ttft": None, "text": "", "thinking": "",
                           "usage": {}, "stop": ""}
             self.on_activity("turn", str(self.turns))
-            self._ui("engine_activity", "thinking", f"turn {self.turns} · waiting for the model's first token")
+            self._ui("engine_activity", "thinking", f"turn {self.turns} · loading model to GPU memory")
         elif et == "content_block_delta" and self._call:
             d = e.get("delta") or {}
             if self._call["ttft"] is None and d.get("type") in ("text_delta", "thinking_delta", "input_json_delta"):

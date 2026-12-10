@@ -1,0 +1,171 @@
+"""Tandem's base kit for plain HTML/CSS/JS web builds.
+
+The local coder used to write every layout rule from prose, so each build looked different and the CSS alone took
+~6k output tokens. Now Tandem copies a tested stylesheet + script into the workspace (with the design tokens on
+top) and the coder only writes index.html from the kit's classes, plus a small styles.css for brand touches.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import List, Optional
+
+HERE = Path(__file__).resolve().parent
+CSS_NAME = "tandem-base.css"
+JS_NAME = "tandem-base.js"
+# While the build runs the kit lives in Tandem's own hidden folder, never next to the project's files; when the
+# build is done merge() folds it into styles.css / script.js and removes it.
+KIT_DIR = ".tandem/kit"
+CSS_HREF = f"{KIT_DIR}/{CSS_NAME}"
+JS_HREF = f"{KIT_DIR}/{JS_NAME}"
+CSS_TAG = f'<link rel="stylesheet" href="{CSS_HREF}">'
+JS_TAG = f'<script src="{JS_HREF}" defer></script>'
+
+
+def contract() -> str:
+    return (HERE / "contract.md").read_text(encoding="utf-8")
+
+
+def applies(ws) -> bool:
+    """Plain static sites only: a project with package.json (React, Vite...) brings its own styling."""
+    return not (Path(ws) / "package.json").is_file()
+
+
+def install(ws, brief: Optional[dict] = None, image_result: Optional[dict] = None) -> List[str]:
+    """Write tandem-base.css (tokens + kit) and tandem-base.js into the workspace. Returns the files written."""
+    ws = Path(ws)
+    css = (HERE / CSS_NAME).read_text(encoding="utf-8")
+    if brief:
+        import design_brief
+        css = design_brief.apply_tokens(css, brief, image_result)
+    kit = ws / KIT_DIR
+    kit.mkdir(parents=True, exist_ok=True)
+    (kit / CSS_NAME).write_text(css, encoding="utf-8")
+    (kit / JS_NAME).write_text((HERE / JS_NAME).read_text(encoding="utf-8"), encoding="utf-8")
+    return [CSS_HREF, JS_HREF]
+
+
+def _insert_before(html: str, rx: str, tag: str) -> str:
+    m = re.search(rx, html, re.I)
+    return html[:m.start()] + tag + "\n" + html[m.start():] if m else html
+
+
+def _kit_tokens(ws) -> set:
+    try:
+        head = (Path(ws) / KIT_DIR / CSS_NAME).read_text(encoding="utf-8").split("/* end design tokens */")[0]
+    except OSError:
+        return set()
+    return set(re.findall(r"(--[\w-]+)\s*:", head))
+
+
+def strip_tokens(css: str, tokens: set) -> str:
+    """Drop declarations of the kit's own tokens from :root / theme blocks in a page stylesheet (the coder's own
+    extra custom properties stay); a block left empty goes."""
+    if not tokens:
+        return css
+
+    def clean(m):
+        kept = [d.strip() for d in m.group("body").split(";")
+                if d.strip() and d.split(":")[0].strip() not in tokens]
+        return "" if not kept else m.group("sel") + "{ " + "; ".join(kept) + "; }"
+    return _TOKEN_BLOCK_RX.sub(clean, css)
+
+
+_TOKEN_BLOCK_RX = re.compile(r"(?:(?<=[{}])|^)(?P<sel>[^{}]*(?::root|\[data-theme)[^{}]*)\{(?P<body>[^{}]*)\}", re.M)
+
+
+def wire(ws, html_name: str = "index.html") -> List[str]:
+    """After the coder: make sure the page loads the kit (CSS before the page's own stylesheets, the script
+    deferred) and that styles.css did not redefine the tokens. Returns notes of what was changed."""
+    ws = Path(ws)
+    page = ws / html_name
+    if not page.is_file() or not (ws / KIT_DIR / CSS_NAME).is_file():
+        return []
+    notes = []
+    html = page.read_text(encoding="utf-8", errors="replace")
+    # a link to the kit by its bare name (not where it lives) would load nothing
+    new = re.sub(r'(href|src)=(["\'])(?:\./)?(' + re.escape(CSS_NAME) + "|" + re.escape(JS_NAME) + r')\2',
+                 lambda m: f"{m.group(1)}={m.group(2)}{KIT_DIR}/{m.group(3)}{m.group(2)}", html)
+    if CSS_NAME not in new:
+        first_css = r'<link[^>]+rel=["\']?stylesheet["\']?[^>]*href=["\'](?!https?:)[^"\']+\.css'
+        new = _insert_before(new, first_css, CSS_TAG) if re.search(first_css, new, re.I) else \
+            _insert_before(new, r"</head\s*>", "  " + CSS_TAG)
+        notes.append(f"linked {CSS_NAME}")
+    if JS_NAME not in new:
+        new = _insert_before(new, r"</head\s*>", "  " + JS_TAG)
+        notes.append(f"loaded {JS_NAME}")
+    if new != html:
+        page.write_text(new, encoding="utf-8")
+    for css in sorted(ws.glob("*.css")):
+        if css.name == CSS_NAME:
+            continue
+        text = css.read_text(encoding="utf-8", errors="replace")
+        stripped = strip_tokens(text, _kit_tokens(ws))
+        if stripped != text:
+            css.write_text(stripped, encoding="utf-8")
+            notes.append(f"removed token blocks from {css.name} (the kit owns them)")
+    return notes
+
+
+def _local_tag(html: str, rx: str):
+    for m in re.finditer(rx, html, re.I):
+        src = m.group("src")
+        if not re.match(r"(?i)(https?:)?//", src) and Path(src).name not in (CSS_NAME, JS_NAME):
+            return m, src
+    return None, ""
+
+
+_CSS_LINK = r'<link\b[^>]*\brel=["\']?stylesheet["\']?[^>]*\bhref=["\'](?P<src>[^"\']+\.css)["\'][^>]*>'
+_JS_TAG = r'<script\b[^>]*\bsrc=["\'](?P<src>[^"\']+\.js)["\'][^>]*>\s*</script>'
+_KIT_CSS_TAG = r'\s*<link\b[^>]*href=["\'][^"\']*' + re.escape(CSS_NAME) + r'["\'][^>]*>'
+_KIT_JS_TAG = r'\s*<script\b[^>]*src=["\'][^"\']*' + re.escape(JS_NAME) + r'["\'][^>]*>\s*</script>'
+
+
+def merge(ws, html_name: str = "index.html") -> List[str]:
+    """The finished project should look like any hand-made site: index.html, styles.css, script.js. Fold the kit
+    into the page's own files in the order the browser applied them (kit CSS first, then the page's CSS; kit JS
+    first, then the page's script) and delete tandem-base.*. Run once, after the last browser check."""
+    ws = Path(ws)
+    page = ws / html_name
+    kit_css, kit_js = ws / KIT_DIR / CSS_NAME, ws / KIT_DIR / JS_NAME
+    if not page.is_file() or not (kit_css.is_file() or kit_js.is_file()):
+        return []
+    import design_brief
+    html = page.read_text(encoding="utf-8", errors="replace")
+    notes = []
+    if kit_css.is_file():
+        base = kit_css.read_text(encoding="utf-8")
+        m, src = _local_tag(html, _CSS_LINK)
+        target = ws / src if src else ws / "styles.css"
+        own = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+        head = [h.group(0).strip() for h in design_brief.HEAD_RX.finditer(own)]   # @import/@charset stay first
+        own = design_brief.HEAD_RX.sub("", own)
+        target.write_text(("\n".join(head) + "\n" if head else "") + base.rstrip() + "\n\n/* ---- page styles ---- */\n"
+                          + own.lstrip(), encoding="utf-8")
+        if m:
+            html = re.sub(_KIT_CSS_TAG, "", html, count=1, flags=re.I)
+        else:
+            html = re.sub(_KIT_CSS_TAG, "\n  " + CSS_TAG.replace(CSS_HREF, target.name), html, count=1, flags=re.I)
+        kit_css.unlink()
+        notes.append(f"folded {CSS_NAME} into {target.name}")
+    if kit_js.is_file():
+        base = kit_js.read_text(encoding="utf-8")
+        # wait for the DOM whatever tag ends up loading it (the page's own script may be in <head> without defer)
+        base = ("(function (run) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', "
+                "run); else run(); })(function () {\n" + base.rstrip() + "\n});\n")
+        m, src = _local_tag(html, _JS_TAG)
+        target = ws / src if src else ws / "script.js"
+        own = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
+        target.write_text(base + ("\n/* ---- page script ---- */\n" + own if own.strip() else ""), encoding="utf-8")
+        if m:
+            html = re.sub(_KIT_JS_TAG, "", html, count=1, flags=re.I)
+        else:
+            html = re.sub(_KIT_JS_TAG, "\n  " + JS_TAG.replace(JS_HREF, target.name), html, count=1, flags=re.I)
+        kit_js.unlink()
+        notes.append(f"folded {JS_NAME} into {target.name}")
+    page.write_text(html, encoding="utf-8")
+    try:
+        (ws / KIT_DIR).rmdir()                        # empty now
+    except OSError:
+        pass
+    return notes

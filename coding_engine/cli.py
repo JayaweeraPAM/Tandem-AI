@@ -30,6 +30,8 @@ OPTIONAL_FLAGS = ("--include-partial-messages", "--append-system-prompt-file", "
 # workspace, remote triggers, messaging other sessions) is left out; unknown names are ignored by the CLI.
 TOOLS = ("Bash", "Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "LS", "NotebookEdit", "TodoWrite",
          "Task", "TaskStop", "Skill")
+# Web Design builds: no subagents (each would hit the same local model and evict its prompt cache).
+VISUAL_TOOLS = tuple(t for t in TOOLS if t not in ("Task", "TaskStop", "NotebookEdit"))
 DISALLOWED = ("WebFetch", "WebSearch", "CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger",
               "EnterWorktree", "ExitWorktree", "SendMessage", "Workflow")
 
@@ -151,6 +153,56 @@ SKILLS_SRC = Path(__file__).resolve().parent.parent / "skills"
 SKILLS = ("ui-ux-pro-max",)
 
 
+def _localise_skill_paths(dst: Path, name: str) -> None:
+    """The bundled SKILL.md runs its scripts from "${CLAUDE_PLUGIN_ROOT}/.claude/skills/<name>", which does not
+    exist in Tandem's isolated install; the coder then hunts for search.py outside the workspace and is refused.
+    Point every such reference at the installed folder (forward slashes, works in git-bash and cmd)."""
+    real = str(dst.resolve()).replace("\\", "/")
+    for md in dst.rglob("*.md"):
+        try:
+            text = md.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        new = text.replace("${CLAUDE_PLUGIN_ROOT}/.claude/skills/" + name, real)
+        if new != text:
+            md.write_text(new, encoding="utf-8")
+
+
+CONDENSED_TAIL = """## Running the search tool (Tandem)
+
+Run it by its full path, once per page, before writing UI files:
+
+```bash
+python "${CLAUDE_PLUGIN_ROOT}/.claude/skills/{name}/scripts/search.py" "<2-4 words: product + style>" --design-system --format markdown
+```
+
+It prints a recommended pattern, style, colours, typography, effects and anti-patterns for the product. Tandem's
+build spec already fixes the colours, fonts and base layout: take the skill's hierarchy, spacing, component states
+and motion advice, and keep the spec's values. Targeted lookups when needed:
+`--domain ux "<topic>"`, `--domain landing "<topic>"`, `--domain typography "<topic>"`.
+
+Everything else (all steps, stacks, design dials, output formats): `references/full-skill.md`. Full rule text:
+`references/quick-reference.md`. Pre-delivery checklist: `references/pro-rules.md` (Tandem measures the rendered
+page against it after the build, so there is no need to load it up front).
+"""
+
+
+def _condense_skill(dst: Path, name: str) -> None:
+    """The bundled SKILL.md is ~19k chars: loading it costs a local model minutes of prompt processing on every
+    turn after. Keep its header and priority table, add the exact search command, and move the full text to
+    references/full-skill.md (still readable on demand)."""
+    md, full = dst / "SKILL.md", dst / "references" / "full-skill.md"
+    if full.is_file():
+        return
+    text = md.read_text(encoding="utf-8")
+    cut = text.find("## Running the search tool")
+    if cut < 0:
+        return
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_text(text, encoding="utf-8")
+    md.write_text(text[:cut].rstrip() + "\n\n" + CONDENSED_TAIL.replace("{name}", name), encoding="utf-8")
+
+
 def install_skills(cfg_dir: Path) -> Optional[Path]:
     """Copy Tandem's bundled UI/UX Pro Max skill into Claude Code's (isolated) user skills folder, so the
     Skill tool can load it. Re-copied only when the bundle is newer. Returns the installed folder or None."""
@@ -168,6 +220,8 @@ def install_skills(cfg_dir: Path) -> Optional[Path]:
                 shutil.rmtree(dst, ignore_errors=True)
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             stamp.write_text(cur)
+        _condense_skill(dst, name)
+        _localise_skill_paths(dst, name)
         installed = dst
     return installed
 
@@ -180,13 +234,13 @@ def validate_model(model: str) -> str:
 
 
 def build_argv(exe: str, model: str, session_id: str, resume: bool = False, flags=(),
-               append_prompt_file: Optional[Path] = None) -> List[str]:
+               append_prompt_file: Optional[Path] = None, tools=TOOLS) -> List[str]:
     model = validate_model(model)
     uuid.UUID(session_id)                                   # raises on anything that is not a UUID
     argv = [exe, "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             "--permission-prompt-tool", "stdio", "--permission-mode", "default",
             "--setting-sources", "user", "--strict-mcp-config", "--model", model,
-            "--tools", ",".join(TOOLS), "--disallowedTools", ",".join(DISALLOWED)]
+            "--tools", ",".join(tools), "--disallowedTools", ",".join(DISALLOWED)]
     if "--include-partial-messages" in flags:
         argv.append("--include-partial-messages")
     if "--no-chrome" in flags:
@@ -215,5 +269,14 @@ def build_env(model: str, token: str, cfg_dir: Path, api_timeout_s: int = 900,
         "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1", "DISABLE_AUTOUPDATER": "1",
         "DISABLE_BUG_COMMAND": "1",
         "API_TIMEOUT_MS": str(int(api_timeout_s) * 1000),  # local models can take minutes per reply
+        # A stable prompt prefix lets llama.cpp reuse its cache between turns: the attribution block at the
+        # start of the system prompt changes per request, and side calls (titles, command checks) evict it.
+        "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+        "DISABLE_NON_ESSENTIAL_MODEL_CALLS": "1",
+        "CLAUDE_CODE_MAX_RETRIES": "2",                   # each retry re-sends the whole prompt
+        # npm: no audit/fund/update-check network calls and no progress bar, retry a flaky registry sooner
+        "npm_config_audit": "false", "npm_config_fund": "false", "npm_config_update_notifier": "false",
+        "npm_config_progress": "false", "npm_config_fetch_retries": "2", "npm_config_fetch_timeout": "60000",
+        "npm_config_prefer_offline": "true",
     })
     return env

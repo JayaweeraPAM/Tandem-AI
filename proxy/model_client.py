@@ -35,6 +35,20 @@ _TOOLS = re.compile(r"(?i)tool|function call|jinja")
 _MODEL = re.compile(r"(?i)model")
 
 
+def is_llamacpp(cfg: dict) -> bool:
+    return "llama" in f"{cfg.get('provider_id', '')} {cfg.get('provider_name', '')}".lower()
+
+
+_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com", "groq.com", "googleapis.com", "together.xyz",
+                "deepseek.com", "mistral.ai", "fireworks.ai", "x.ai", "cerebras.ai")
+
+
+def is_local(cfg: dict) -> bool:
+    """A self-hosted model server (one GPU, one prompt cache): requests to it are best served one at a time."""
+    base = (cfg.get("base_url") or "").lower()
+    return bool(base) and not any(h in base for h in _CLOUD_HOSTS)
+
+
 def classify(status: int, text: str, provider: str, model: str) -> UpstreamError:
     """HTTP status + upstream body -> the error Claude Code should see."""
     detail = text.strip()
@@ -125,6 +139,8 @@ class OpenAICompatAdapter:
     async def complete(self, body: dict) -> Tuple[dict, dict]:
         self._check()
         req = aa.to_openai_request(body, self.model, self.cfg.get("max_tokens_cap") or 32768, stream=False)
+        if is_llamacpp(self.cfg):
+            req["cache_prompt"] = True                    # reuse the KV cache for the shared prompt prefix
         url = self.base + "/chat/completions"
         try:
             r = await self.client().post(url, json=req, headers=self._headers())
@@ -143,6 +159,8 @@ class OpenAICompatAdapter:
         host, a wrong model or missing tool support reach Claude Code as a real HTTP error."""
         self._check()
         req = aa.to_openai_request(body, self.model, self.cfg.get("max_tokens_cap") or 32768, stream=True)
+        if is_llamacpp(self.cfg):
+            req["cache_prompt"] = True                    # reuse the KV cache for the shared prompt prefix
         url = self.base + "/chat/completions"
         client = self.client()
         try:

@@ -104,6 +104,10 @@ def parse_html(text: str) -> HtmlInfo:
 
 # ── CSS (a small real parser: comments, strings, nested at-rules, declarations) ─────────────────
 KNOWN_PROPS = set("""
+text-wrap text-wrap-mode text-wrap-style overscroll-behavior-x overscroll-behavior-y overscroll-behavior-inline overscroll-behavior-block
+scroll-padding-inline scroll-padding-block scroll-padding-left scroll-padding-right scroll-padding-bottom scroll-margin
+scroll-margin-inline scroll-margin-block scroll-snap-stop accent-color caret-color container container-type container-name
+content-visibility contain-intrinsic-size field-sizing interpolate-size
 align-content align-items align-self all animation animation-delay animation-direction animation-duration animation-fill-mode
 animation-iteration-count animation-name animation-play-state animation-timing-function aspect-ratio backdrop-filter
 backface-visibility background background-attachment background-blend-mode background-clip background-color background-image
@@ -810,6 +814,16 @@ def lint_project(ws, only_files: Optional[List[str]] = None, final: bool = False
     # CSS
     all_rules: List[Rule] = []
     var_defs: Dict[str, str] = {}
+    # while a build runs the base kit (tokens + layout) lives in .tandem/kit and the page links it from there:
+    # its custom properties are defined for the page even though the file is not at the root
+    for kit_css in sorted((ws / ".tandem" / "kit").glob("*.css")) if (ws / ".tandem" / "kit").is_dir() else []:
+        try:
+            for r in parse_css(kit_css.read_text(encoding="utf-8", errors="replace"))[0]:
+                for prop, val, _ln in r.decls:
+                    if prop.startswith("--"):
+                        var_defs.setdefault(prop, val)
+        except OSError:
+            pass
     loaded_fonts: Set[str] = set(h.fonts) if h else set()
     for name, css in css_text.items():
         rules, problems = parse_css(css)

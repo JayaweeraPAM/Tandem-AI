@@ -101,12 +101,14 @@
   }
 
   /* ── AgentRow ──────────────────────────────────────────────────────────────────────────────────────────── */
+  /* two calm lines under the role: the model (whole words, end ellipsis, full id on hover) and where it runs */
   function subHtml(a) {
-    if (!a.model) return `<span class="msub">No model selected</span>`;
+    if (!a.model) return `<span class="agent-model"><span class="msub">No model selected</span></span>`;
     const p = MU.parseModelId(a.model);
     const name = p.name + (p.detail ? ":" + p.detail : "");
     const tail = a.same_as_planner ? "Same as Planner" : a.provider_name;
-    return `<b class="mname" data-full="${esc(name)}">${esc(name)}</b>${p.variant ? `<span class="vbadge ${p.variant === "free" ? "free" : ""}">${esc(p.variant)}</span>` : ""}<span class="msub"> · ${esc(tail)}</span>`;
+    return `<span class="agent-model" title="${esc(a.model)}"><b class="mname-full">${esc(name)}</b>${p.variant ? `<span class="vbadge ${p.variant === "free" ? "free" : ""}">${esc(p.variant)}</span>` : ""}</span>
+      <span class="agent-prov">${esc(tail)}${p.vendor && !a.same_as_planner ? ` · ${esc(p.vendor)}` : ""}</span>`;
   }
   function AgentRow(a) {
     const open = S.open === a.role, st = statusOf(a), p = MU.parseModelId(a.model);

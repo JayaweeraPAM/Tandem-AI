@@ -75,11 +75,13 @@ def _wireframe(ui, goal: str, goal_type: str, hints: str, plan) -> dict:
     return {"wireframe": wire[:8000], "acceptance": acc}
 
 
-def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) -> dict:
+def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, engine: str = "") -> dict:
     """{'ok', 'markdown', 'path', 'plan_steps', 'visual', 'error'}. Never raises."""
     import agent_core
     import design_brief
     import handoff
+    # a Claude Code web build on the base kit needs a short plan, not CSS in prose (see agent_core.COMPACT_RULES)
+    ui.plan_compact = engine == "claude_code" and agent_core._is_visual(goal_type, goal) and         agent_core.detect_stack(goal, hints) == "static"
     try:
         plan, brief = agent_core.generate_plan(ui, goal, goal_type, hints,
                                                getattr(ui, "get_brainstorming_model", lambda: "")())
@@ -87,6 +89,8 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
         return {"ok": False, "error": f"the Planner failed: {e.reason}"}
     except Exception as e:
         return {"ok": False, "error": f"the Planner failed: {type(e).__name__}: {e}"}
+    finally:
+        ui.plan_compact = False
     visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual"))
     log("Planner: drawing the structure (ASCII wireframe) and the acceptance checks")
     wf = _wireframe(ui, goal, goal_type, hints, plan)
@@ -110,7 +114,43 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
         except Exception as e:
             log(f"Images: skipped ({type(e).__name__})")
     img = getattr(ui, "image_result", None) or {}
+    kit = False
+    # the kit is plain HTML/CSS/JS: a React/Vite/Vue... build brings its own styling (package.json does not exist
+    # yet at this point, so the user's words decide)
+    if visual and b and engine == "claude_code" and agent_core.detect_stack(goal, hints) != "framework":
+        try:
+            import webkit
+            if webkit.applies(ui.current_workspace_path):
+                webkit.install(ui.current_workspace_path, b, img)
+                kit = True
+                log("Base kit: ready in .tandem/kit (design tokens + layout + components); merged into styles.css and script.js when the build is done")
+        except Exception as e:
+            log(f"Base kit: skipped ({type(e).__name__}: {e})")
+    if kit:
+        text = _kit_markdown(ui, goal_type, hints, plan, wf, b, img)
+    else:
+        text = _full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual)
+    files = list(dict.fromkeys(f for s in plan.steps for f in (s.files or [])))
+    path: Optional[Path] = None
+    try:
+        path = Path(ui.current_workspace_path) / ".tandem" / "spec.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    except OSError:
+        path = None
+    return {"ok": True, "markdown": text, "path": str(path) if path else "", "visual": visual, "kit": kit,
+            "plan_steps": len(plan.steps), "files": files,
+            "file_map": len(getattr(ui, "file_map", None) or []), "ui_brief": bool(getattr(ui, "ui_brief", None)), "wireframe": wf.get("wireframe", ""),
+            "fonts": (b or {}).get("fonts") if visual and b else None,
+            "palette": (b or {}).get("palette") if visual and b else None,
+            "images": len((img.get("images") or {})) if img else 0,
+            "image_srcs": sorted({u for r in (img.get("images") or {}).values()
+                                  for u in [r.src] + [p.rsplit(" ", 1)[0] for p in (r.srcset or "").split(", ") if p]})}
 
+
+def _full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual) -> str:
+    import design_brief
+    import handoff
     md = [f"# Build spec (from Tandem's Planner)\n\n**Goal ({goal_type}):** {goal}\n"]
     if hints:
         md.append(f"**Context from the user:** {hints}\n")
@@ -155,19 +195,63 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None) ->
         md.append("## Acceptance checks (verify each before finishing)\n" + wf["acceptance"] + "\n")
     if wf.get("error"):
         md.append(f"_(The wireframe call failed: {wf['error']})_\n")
-    text = "\n".join(md)
-    path: Optional[Path] = None
-    try:
-        path = Path(ui.current_workspace_path) / ".tandem" / "spec.md"
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    except OSError:
-        path = None
-    return {"ok": True, "markdown": text, "path": str(path) if path else "", "visual": visual,
-            "plan_steps": len(plan.steps), "files": files,
-            "file_map": len(getattr(ui, "file_map", None) or []), "ui_brief": bool(getattr(ui, "ui_brief", None)), "wireframe": wf.get("wireframe", ""),
-            "fonts": (b or {}).get("fonts") if visual and b else None,
-            "palette": (b or {}).get("palette") if visual and b else None,
-            "images": len((img.get("images") or {})) if img else 0,
-            "image_srcs": sorted({u for r in (img.get("images") or {}).values()
-                                  for u in [r.src] + [p.rsplit(" ", 1)[0] for p in (r.srcset or "").split(", ") if p]})}
+    return "\n".join(md)
+
+
+def _image_lines(img: dict, needs) -> str:
+    """One line per photo: where it goes, its path, size and alt (the <img> pattern is in the kit contract)."""
+    imgs = (img or {}).get("images") or {}
+    if not imgs:
+        return ""
+    owner = {n["id"]: (n.get("item_title") or n.get("for") or "") for n in (needs or []) if n.get("id")}
+    out = ["Use exactly these files (already in images/); never invent other image paths or URLs. Each photo goes "
+           "only where it says."]
+    for r in imgs.values():
+        best = r.src
+        if r.purpose == "hero":                                # the largest local size for the hero
+            for part in (r.srcset or "").split(", "):
+                if part:
+                    best = part.rsplit(" ", 1)[0]
+        where = owner.get(r.id) or r.purpose
+        out.append(f'- {r.id} -> {where}: {best} ({r.width}x{r.height}) alt="{r.alt}"'
+                   + ("  [generated art, no photo found]" if r.fallback else ""))
+    if img.get("credits"):
+        out.append("Footer credit line (licence): " + " · ".join(img["credits"]))
+    return "\n".join(out)
+
+
+def _kit_markdown(ui, goal_type, hints, plan, wf, b, img) -> str:
+    """The compact spec for a plain web build on the base kit (~10k chars instead of ~43k): the coder writes
+    index.html from the kit's classes, so it needs the structure, the copy and the photos - not CSS in prose."""
+    import design_brief
+    import json
+    import webkit
+    md = [f"# Build spec (from Tandem's Planner) - {goal_type}\n"]
+    if hints:
+        md.append(f"**Context from the user:** {hints}\n")
+    titles = [f"{i}. {s.title}" for i, s in enumerate(getattr(plan, "steps", []) or [], 1)]
+    if titles:
+        md.append("## Plan (section titles)\n" + "\n".join(titles) + "\n")
+    if wf.get("wireframe"):
+        md.append("## Structure (wireframe)\n```\n" + wf["wireframe"][:3500] + "\n```\n")
+    md.append("## Files\n- `index.html` - the page, built from the base kit's classes\n"
+              "- `styles.css` - brand touches only (short)\n"
+              "- `script.js` - only if the page needs behaviour the kit does not have\n")
+    md.append("## Base kit\n" + webkit.contract() + "\n")
+    md.append("## Design\n- Fonts: **" + b["fonts"]["display"] + "** (headings) + **" + b["fonts"]["body"]
+              + "** (body). Put this in `<head>`:\n```html\n" + design_brief.font_link(b) + "\n```\n"
+              "- Colours, fonts, spacing and radius are already tokens in tandem-base.css (contrast checked): "
+              + design_brief.token_names(b, img) + ". Use var(--...) in styles.css.\n")
+    il = _image_lines(img, getattr(ui, "image_needs", None))
+    if il:
+        md.append("## Images\n" + il + "\n")
+    content = getattr(ui, "site_content", None)
+    if content:
+        from . import image_fix
+        content = image_fix.attach(content, getattr(ui, "image_needs", None) or [], img)
+        md.append("## Content (use this exact copy; never placeholder text)\n```json\n"
+                  + json.dumps(content, ensure_ascii=False, separators=(",", ":"))[:7000] + "\n```\n")
+    if wf.get("acceptance"):
+        md.append("## Acceptance checks (Tandem verifies these in a browser after the build)\n"
+                  + wf["acceptance"][:1500] + "\n")
+    return "\n".join(md)

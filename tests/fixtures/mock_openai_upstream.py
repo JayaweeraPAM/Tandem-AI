@@ -33,13 +33,21 @@ SCRIPTS = {
     # try to leave the workspace: must be refused by Tandem, the file must not appear
     "escape": [("Write", {"file_path": "{OUTSIDE}", "content": "escaped\n"})],
     # a page whose images are made up (a 404 photo id, a placeholder service, a missing local file)
-    "badimg": [("Write", {"file_path": "index.html", "content":
+    "badimg": [("Skill", {"skill": "ui-ux-pro-max"}),
+               ("Write", {"file_path": "index.html", "content":
                           '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Trips</title></head>'
                           '<body><main><img src="https://images.unsplash.com/photo-0000000000000-deadbeef0000'
                           '?w=800" alt="Santorini, Greece" width="800" height="600">'
                           '<img src="https://via.placeholder.com/400" alt="Kyoto temple" width="400" height="300">'
                           '<img src="images/banff.jpg" alt="Banff, Canada" width="800" height="600">'
                           '</main></body></html>'})],
+    # writes a page before loading the design skill (refused by Tandem), loads it, then writes again
+    "skillgate": [("Write", {"file_path": "index.html", "content": "<!doctype html><title>early</title>"}),
+                  ("Skill", {"skill": "ui-ux-pro-max"}),
+                  ("Write", {"file_path": "index.html", "content":
+                             '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Cafe</title></head>'
+                             '<body><main><h1>Cafe</h1><div style="display:flex;overflow-x:auto;height:80px">'
+                             '<div style="flex:0 0 3000px;height:60px">wide</div></div></main></body></html>'})],
     # a destructive command: needs the user's approval
     "rmrf": [("Bash", {"command": "rm -rf build", "description": "Delete the build folder"})],
 }

@@ -14,6 +14,7 @@ called off the UI thread.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional, Tuple
@@ -73,6 +74,10 @@ class StreamChunk:
     done: bool = False
     usage: Optional[Usage] = None
     done_reason: str = ""
+
+
+# A stream with no text or reasoning for this long is treated as stalled (see OpenAICompat.stream).
+STALL_S = 120
 
 
 @dataclass
@@ -322,7 +327,8 @@ class OllamaProvider(LLMProvider):
                 for m in d.get("models", []) if m.get("name")]
 
 
-def _model_info(mid: str, context=None, price_in=None, price_out=None, size_gb=None) -> dict:
+def _model_info(mid: str, context=None, price_in=None, price_out=None, size_gb=None, images=None,
+                text_out=None) -> dict:
     def num(v):
         try:
             return float(v)
@@ -332,7 +338,7 @@ def _model_info(mid: str, context=None, price_in=None, price_out=None, size_gb=N
     free = bool(mid.endswith(":free") or (pi == 0 and po == 0))
     ctx = num(context)
     return {"id": mid, "context": int(ctx) if ctx else None, "free": free,
-            "price_in": pi, "price_out": po, "size_gb": size_gb}
+            "price_in": pi, "price_out": po, "size_gb": size_gb, "images": images, "text_out": text_out}
 
 
 # ── OpenAI-compatible ─────────────────────────────────────────────────────
@@ -415,25 +421,52 @@ class OpenAICompatProvider(LLMProvider):
             yield StreamChunk(done=True, usage=self._usage(d),
                               done_reason=_stop_reason(choices[0].get("finish_reason") if choices else ""))
             return
-        with r:
-            for _, data in self._sse(r):
-                if data == "[DONE]":
-                    break
-                try:
-                    d = json.loads(data)
-                except ValueError:
-                    continue
-                if d.get("usage"):
-                    usage = self._usage(d)
-                for ch in d.get("choices") or []:
-                    delta = ch.get("delta") or {}
-                    text = delta.get("content") or ""
-                    think = delta.get("reasoning_content") or delta.get("reasoning") or ""
-                    if text or think:
-                        yield StreamChunk(text=text, thinking=think)
-                    # the last chunk of a choice carries why it stopped: "length" = the output limit was hit,
-                    # which is what tells the engine to ask for a continuation instead of retrying the file
-                    reason = _stop_reason(ch.get("finish_reason")) or reason
+        # Stall guard. OpenRouter keeps a slow request alive with ": OPENROUTER PROCESSING" comment lines, so the
+        # socket read timeout never fires: a free model that never starts answering held the Planner for good. No
+        # text or reasoning for STALL_S -> close the response and report a timeout, which call_role retries.
+        stall_s = float(STALL_S)
+        watch = {"last": time.time(), "stalled": False}
+        done = threading.Event()
+
+        def watchdog():
+            while not done.wait(2.0):
+                if time.time() - watch["last"] > stall_s:
+                    watch["stalled"] = True
+                    try:
+                        r.close()
+                    except Exception:
+                        pass
+                    return
+        threading.Thread(target=watchdog, daemon=True, name="stream-stall-guard").start()
+        try:
+            with r:
+                for _, data in self._sse(r):
+                    if data == "[DONE]":
+                        break
+                    try:
+                        d = json.loads(data)
+                    except ValueError:
+                        continue
+                    if d.get("usage"):
+                        usage = self._usage(d)
+                    for ch in d.get("choices") or []:
+                        delta = ch.get("delta") or {}
+                        text = delta.get("content") or ""
+                        think = delta.get("reasoning_content") or delta.get("reasoning") or ""
+                        if text or think:
+                            watch["last"] = time.time()
+                            yield StreamChunk(text=text, thinking=think)
+                        # the last chunk of a choice carries why it stopped: "length" = the output limit was hit,
+                        # which is what tells the engine to ask for a continuation instead of retrying the file
+                        reason = _stop_reason(ch.get("finish_reason")) or reason
+        except Exception as e:
+            if watch["stalled"]:
+                raise self._err("timeout", f"no output for {int(stall_s)} s (the provider stalled); trying again") from e
+            raise
+        finally:
+            done.set()
+        if watch["stalled"]:
+            raise self._err("timeout", f"no output for {int(stall_s)} s (the provider stalled); trying again")
         yield StreamChunk(done=True, usage=usage or Usage(), done_reason=reason)
 
     def list_models(self, timeout=10):
@@ -464,8 +497,13 @@ class OpenAICompatProvider(LLMProvider):
             ctx = (m.get("context_length") or m.get("max_model_len") or m.get("inputTokenLimit")
                    or meta.get("n_ctx_train"))
             size = meta.get("size")
+            arch = m.get("architecture") if isinstance(m.get("architecture"), dict) else {}
+            mods = arch.get("input_modalities")
+            outs = arch.get("output_modalities")
             out[mid] = _model_info(mid, ctx, pricing.get("prompt"), pricing.get("completion"),
-                                   round(size / 1e9, 1) if isinstance(size, (int, float)) else None)
+                                   round(size / 1e9, 1) if isinstance(size, (int, float)) else None,
+                                   images=("image" in mods) if isinstance(mods, list) else None,
+                                   text_out=(outs == ["text"]) if isinstance(outs, list) else None)
         return sorted(out.values(), key=lambda x: x["id"])
 
 

@@ -139,7 +139,11 @@
   async function pollMonitor() {
     const r = await Bridge.call("monitor");
     if (r) {
-      (r.events || []).forEach((e) => { try { monEvent(e); } catch (err) { console.error(err); } });
+      (r.events || []).forEach((e) => {
+        try { monEvent(e); } catch (err) { console.error(err); }
+        // the Agent view shows live model calls (cloud Planner, vision checks) on its status card
+        if (/^(call_start|chunk|call_end|retry|error|fallback)$/.test(e.type)) App.emit({ ...e, type: "model_call", kind: e.type });
+      });
       Object.entries(r.state || {}).forEach(([k, v]) => { const el = $("#st-" + k); if (el) { el.textContent = v; el.className = "badge mon-state " + (v === "idle" ? "" : "ok"); } });
       Object.entries(r.tokens || {}).forEach(([k, v]) => { const el = $("#tk-" + k); if (el) el.textContent = `${v.toLocaleString()} tokens`; });
     }

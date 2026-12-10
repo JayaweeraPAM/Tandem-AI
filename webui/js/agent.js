@@ -64,7 +64,8 @@
   function autosize() { const t = $("#goal"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 180) + "px"; }
 
   function chip(el, label, options, value, onChange) {
-    const paint = (v) => { el.innerHTML = `<span class="text-3">${label}</span><span>${UI.esc((options.find((o) => o.value === v) || {}).label || v)}</span>${UI.icon("chevron-down", "sm")}`; };
+    const paint = (v) => { el.innerHTML = `<span class="pill-k">${label}</span><span class="pill-v">${UI.esc((options.find((o) => o.value === v) || {}).label || v)}</span>${UI.icon("chevron-down", "sm")}`;
+      el.setAttribute("aria-label", `${label}: ${(options.find((o) => o.value === v) || {}).label || v}`); el.classList.add("pill"); };
     paint(value);
     el.onclick = () => UI.menu(options.map((o) => ({ ...o, checked: o.value === value })), el, { checkable: true, onSelect: (v) => { value = v; paint(v); onChange(v); } });
   }
@@ -84,7 +85,7 @@
   const PHASES = {
     starting: ["Starting", "rocket"], thinking: ["Thinking", "brain"], writing: ["Writing", "message-square-text"],
     coding: ["Coding", "code-xml"], reading: ["Reading files", "file-search"], running: ["Running a command", "square-terminal"],
-    validating: ["Validating", "shield-check"], fixing: ["Fixing what Tandem found", "wrench"], planning: ["Planning", "list-checks"], working: ["Working", "sparkles"],
+    validating: ["Validating", "shield-check"], fixing: ["Fixing what Tandem found", "wrench"], planning: ["Planning", "list-checks"], images: ["Finding photos", "image"], working: ["Working", "sparkles"],
   };
   const A = { el: null, t0: 0, timer: 0 };
   function activity(phase, detail) {
@@ -109,14 +110,62 @@
     A.el.querySelector(".act-label").textContent = label;
     A.el.querySelector(".act-detail").textContent = detail || "";
   }
-  function activityEnd() { clearInterval(A.timer); if (A.el) A.el.remove(); A.el = null; }
+  function activityEnd() { clearInterval(A.timer); if (A.el) A.el.remove(); A.el = null; Object.keys(MC).forEach((k) => delete MC[k]); }
+
+  /* live model calls (the cloud Planner, vision checks) under the status card: who, which model, how far */
+  const CALL_ROLE = { planner: "Planner", reviewer: "Reviewer", coder: "Coder", vision: "Vision check" };
+  const PROV = { openrouter: "OpenRouter", openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini", groq: "Groq",
+                 nvidia: "NVIDIA", deepseek: "DeepSeek", mistral: "Mistral", together: "Together", ollama: "Ollama",
+                 llamacpp: "llama.cpp", lmstudio: "LM Studio" };
+  const MC = {};                                     // call_id -> {role, model, provider, t0, chars, note, done}
+  const fmtS = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+  function renderCalls() {
+    if (!A.el || !A.el.isConnected) return;
+    let box = A.el.querySelector(".act-calls");
+    const ids = Object.keys(MC);
+    if (!ids.length) { if (box) box.remove(); return; }
+    if (!box) { box = document.createElement("div"); box.className = "act-calls"; A.el.querySelector(".act-body").appendChild(box); }
+    box.innerHTML = ids.map((id) => {
+      const c = MC[id];
+      const tok = Math.round(c.chars / 4);
+      const state = c.done ? (c.ok ? `done · ${c.tokens_out.toLocaleString()} tokens` : "failed")
+        : c.note ? c.note : tok ? `streaming · ~${tok.toLocaleString()} tokens` : "waiting for the first token";
+      return `<div class="act-call ${c.done ? (c.ok ? "ok" : "fail") : ""}">
+        ${UI.icon(c.done ? (c.ok ? "check" : "x") : "cloud", "sm")}
+        <span class="t-caption"><b>${UI.esc(CALL_ROLE[c.role] || c.role || "Model")}</b> · ${UI.esc(c.model)}${c.provider ? ` <span class="text-3">(${UI.esc(c.provider)})</span>` : ""}</span>
+        <span class="t-caption text-3 act-call-state">${UI.esc(state)}</span>
+        <span class="t-caption text-3 mono act-call-time">${fmtS((c.end || Date.now()) - c.t0)}</span></div>`;
+    }).join("");
+  }
+  setInterval(() => { if (Object.keys(MC).length) renderCalls(); }, 1000);
+  App.on("model_call", (e) => {
+    if (e.agent === "claude_code" || !App.state.running) return;   // the CLI's own turns have their own status
+    const id = String(e.call_id ?? "");
+    if (e.kind === "call_start") {
+      const raw = String(e.model || ""), free = /:free$/.test(raw);
+      const model = raw.split("/").pop().replace(/:free$/, "");
+      const prov = PROV[e.provider] || e.provider || "";
+      MC[id] = { role: e.role, model, provider: prov + (free ? (prov ? " · free" : "free") : ""), t0: Date.now(), chars: 0 };
+    } else if (e.kind === "chunk" && MC[id]) {
+      MC[id].chars += (e.text || "").length + (e.thinking || "").length; MC[id].note = "";
+      return;                                                           // the 1 s ticker redraws; no reflow per token
+    } else if (e.kind === "call_end" && MC[id]) {
+      Object.assign(MC[id], { done: true, ok: !!e.ok, tokens_out: e.tokens_out || Math.round(MC[id].chars / 4), end: Date.now() });
+      setTimeout(() => { delete MC[id]; renderCalls(); }, e.ok ? 2500 : 6000);
+    } else if (e.kind === "retry" || e.kind === "error") {
+      const live = Object.values(MC).filter((c) => !c.done && c.role === e.role).pop();
+      if (live) live.note = e.kind === "retry" ? `retry ${e.attempt}/${e.of} in ${e.delay} s · ${String(e.message || "").slice(0, 60)}`
+        : (e.status == 429 ? "rate limited by the provider" : String(e.message || "error").slice(0, 80));
+    } else return;
+    renderCalls();
+  });
   App.on("activity", (e) => { if (App.state.running) activity(e.phase, e.detail); });
   // the built-in agent reports through its existing status line: Planning / Running <step> / Complete
   App.on("status", (e) => {
     if (!App.state.running) return;
     const s = (e.status || "").toLowerCase();
     if (/complete|failed|stopped|done/.test(s)) return;
-    activity(/plan/.test(s) ? "planning" : /run/.test(s) ? "coding" : /valid/.test(s) ? "validating" : /claude/.test(s) ? "starting" : "working", e.meta || "");
+    activity(/image/.test(s) ? "images" : /plan/.test(s) ? "planning" : /run/.test(s) ? "coding" : /valid/.test(s) ? "validating" : /claude/.test(s) ? "starting" : "working", e.meta || "");
   });
 
   /* the model's words as they stream in: one bubble per turn, a caret while it is still writing */
@@ -127,8 +176,13 @@
       const el = add(`<div class="tl-note t-callout text-2 tl-stream">${UI.icon("message-square", "sm")}<div class="stream-text"></div></div>`);
       b = ST[e.turn] = el.querySelector(".stream-text");
       b.parentElement.classList.add("live");
+      b._raw = "";
     }
-    b.textContent += e.text || "";
+    b._raw += e.text || "";
+    if (!b._pending) {                       // re-render at most once a frame while tokens pour in
+      b._pending = true;
+      requestAnimationFrame(() => { b._pending = false; b.innerHTML = UI.md(rel(b._raw)); });
+    }
     const sc = $("#agentScroll");
     if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 240) sc.scrollTop = sc.scrollHeight;
   });
@@ -164,25 +218,106 @@
     }));
   }
 
+  /* ── paths: the workspace root is shown once (in the goal header); every step shows the path inside it ── */
+  const wsRoot = () => String((App.state && App.state.workspace) || (S.init && S.init.workspace) || "").replace(/[\\/]+$/, "");
+  function rel(text) {
+    const root = wsRoot();
+    if (!root || !text) return String(text || "");
+    const fwd = root.replace(/\\/g, "/"), back = root.replace(/\//g, "\\");
+    const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // "C:/ws/index.html" -> "index.html"; "C:/ws" alone -> "./"; quoted or not, either slash style, any case
+    return String(text).replace(new RegExp(`(?:${esc(fwd)}|${esc(back)})(?:[\\\\/]+|(?=["'\\s)]|$))`, "gi"), (m) =>
+      /[\\/]$/.test(m) ? "" : "./");
+  }
+
+  /* reads, searches and listings are exploration: consecutive ones fold into one "Explored N files" group */
+  const EXPLORE = /^(read|read_file|grep|glob|ls|list_dir|list_files|search|search_files|view|find)$/i;
+  const isExplore = (e) => EXPLORE.test(String(e.tool || "").trim()) ||
+    /^(Read|Grep|Glob|LS|Search)\b/.test(String(e.preamble || "")) ||
+    (/^bash$/i.test(e.tool || "") && /^\s*(ls|cat|head|tail|find|grep|rg|wc|pwd|tree)\b/.test(e.detail || ""));
+  const TOOL_ICON_FEED = { write: "file-plus", edit: "file-pen", multiedit: "file-pen", write_file: "file-plus", bash: "square-terminal",
+                           run_command: "square-terminal", skill: "sparkles", todowrite: "list-checks" };
+  const stepTitle = (e) => rel(e.preamble || e.tool || "Working");
+
+  function liveRail() { return `<span class="tl-rail is-live" aria-label="Running"><span class="spinner"></span></span>`; }
+  function doneRail(ok) { return UI.icon(ok ? "check" : "x", "sm"); }
+
+  function exploreWhat(e) {
+    const p = rel(e.path || "");
+    // a search over the whole workspace says what it looked for, not "./"
+    if (!p || p === "./") return rel(e.detail || e.preamble || e.tool || "").replace(/^(Grep|Glob|Search|LS):\s*/i, "");
+    return p;
+  }
+  function exploreRow(e) {
+    const what = exploreWhat(e);
+    return `<div class="tl-step tl-xrow live"><span class="tl-rail is-live"><span class="spinner"></span></span>
+      <div class="tl-body"><span class="tl-x-tool">${UI.esc(e.tool || "Read")}</span><span class="tl-x-what mono" title="${UI.esc(what)}">${UI.esc(what)}</span>
+      <div class="tl-result"></div></div></div>`;
+  }
+  function groupSummary(g) {
+    const files = g.files.size, n = g.count;
+    const label = n === 1 ? g.first : files > 1 ? `Explored ${files} files` : `Explored ${n} times`;
+    g.el.querySelector(".tl-group-label").textContent = label;
+    g.el.querySelector(".tl-group-meta").textContent = `${n} step${n === 1 ? "" : "s"}`;
+  }
+
   function step(e) {
     if (S.curStep) S.curStep.classList.remove("live");
+    if (isExplore(e)) {
+      const last = $("#timeline").lastElementChild === A.el ? A.el && A.el.previousElementSibling : $("#timeline").lastElementChild;
+      if (!S.group || S.group.el !== last) {
+        const el = add(`<details class="tl-group"><summary>
+            <span class="tl-rail tl-rail-group">${UI.icon("file-search", "sm")}</span>
+            <span class="tl-group-label t-body-strong">Explored</span><span class="tl-group-meta t-caption"></span>
+            ${UI.icon("chevron-down", "sm")}</summary><div class="tl-group-body"></div></details>`, "tl-group-item");
+        S.group = { el, count: 0, files: new Set(), first: `${e.tool || "Read"} ${exploreWhat(e)}` };
+      }
+      const g = S.group;
+      g.count++;
+      g.files.add(exploreWhat(e) || String(g.count));
+      g.el.querySelector(".tl-group-body").insertAdjacentHTML("beforeend", exploreRow(e));
+      groupSummary(g);
+      S.curStep = g.el.querySelector(".tl-group-body").lastElementChild;
+      return;
+    }
+    S.group = null;
     const label = e.total ? `Step ${e.index} of ${e.total}` : `Step ${e.index}`;
+    const icon = TOOL_ICON_FEED[String(e.tool || "").toLowerCase()];
+    const detail = rel(e.detail);
     const el = add(`<div class="tl-step live">
-        <span class="tl-rail"><span class="spinner"></span></span>
-        <div class="tl-body"><div class="tl-head"><span class="t-body-strong" style="font:var(--t-body-strong)">${UI.esc(e.preamble || e.tool || "Working")}</span>
-          <span class="t-caption text-3">${label}${e.attempt > 1 ? ` · attempt ${e.attempt}` : ""}</span></div>
-          ${e.path ? `<div class="t-callout text-2 mono">${UI.esc(e.tool)} · ${UI.esc(e.path)}</div>` : ""}
-          ${e.detail ? `<details><summary class="t-caption text-3">Details</summary><pre>${UI.esc(e.detail)}</pre></details>` : ""}
+        ${liveRail()}
+        <div class="tl-body"><div class="tl-head">${icon ? UI.icon(icon, "sm") : ""}<span class="tl-title">${UI.esc(stepTitle(e))}</span>
+          <span class="tl-meta">${label}${e.attempt > 1 ? ` · attempt ${e.attempt}` : ""}</span></div>
+          ${e.path && !stepTitle(e).includes(rel(e.path)) ? `<div class="tl-path mono">${UI.esc(e.tool)} · ${UI.esc(rel(e.path))}</div>` : ""}
+          ${detail ? `<details class="tl-detail"><summary>Details</summary><pre>${UI.esc(detail)}</pre></details>` : ""}
           <div class="tl-result"></div></div></div>`);
     S.curStep = el.querySelector(".tl-step");
+  }
+
+  /* a result: one calm line; anything longer is clamped behind "Show more" (file excerpts, command output) */
+  function resultHtml(text, ok) {
+    const t = rel(text).trim();
+    if (!t) return "";
+    const long = t.length > 160 || t.split("\n").length > 2;
+    return `<div class="tl-out ${ok ? "" : "is-err"} ${long ? "is-clamped" : ""}"><pre>${UI.esc(t)}</pre>
+      ${long ? `<button class="tl-more" type="button" aria-expanded="false">Show more</button>` : ""}</div>`;
   }
   function stepResult(e) {
     const s = S.curStep; if (!s) return;
     s.classList.remove("live"); s.classList.add(e.ok ? "ok" : "fail");
-    s.querySelector(".tl-rail").innerHTML = UI.icon(e.ok ? "check" : "x", "sm");
-    if (!e.ok || e.text.length < 160) s.querySelector(".tl-result").innerHTML = `<div class="t-callout ${e.ok ? "text-2" : "err-text"}">${UI.esc(e.text)}</div>`;
+    const rail = s.querySelector(".tl-rail");
+    rail.classList.remove("is-live"); rail.removeAttribute("aria-label");
+    rail.innerHTML = doneRail(e.ok);
+    const inGroup = s.classList.contains("tl-xrow");
+    if (!inGroup || !e.ok) s.querySelector(".tl-result").innerHTML = resultHtml(e.text || "", e.ok);
+    if (inGroup && !e.ok && S.group) S.group.el.classList.add("has-fail");
     S.curStep = null;
   }
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest(".tl-more"); if (!b) return;
+    const box = b.closest(".tl-out"), open = box.classList.toggle("is-open");
+    b.textContent = open ? "Show less" : "Show more"; b.setAttribute("aria-expanded", String(open));
+  });
 
   function ask(e) {
     const el = add(`<div class="card tl-ask"><div class="tl-head">${UI.icon("message-circle-question", "sm")}<span class="t-body-strong" style="font:var(--t-body-strong)">${UI.esc(e.title)}</span></div>
@@ -208,7 +343,13 @@
     chip($("#cRun"), "Run", opts(e.state.run_modes), e.state.run_mode, (v) => Bridge.call("set_option", "run_mode", v));
     chip($("#cEngine"), "Engine", opts(e.state.engines), e.state.engine, (v) => Bridge.call("set_option", "engine", v));
   });
-  App.on("goal", (e) => { $("#timeline").innerHTML = ""; add(`<div class="tl-goal"><span class="t-caption text-3">${UI.esc(e.goal_type)}</span><div>${UI.esc(e.text)}</div></div>`); });
+  App.on("goal", (e) => {
+    $("#timeline").innerHTML = ""; S.group = null;
+    add(`<div class="tl-goal"><span class="t-caption text-3">${UI.esc(e.goal_type)}</span><div>${UI.esc(e.text)}</div></div>`);
+    const root = wsRoot();
+    if (root) add(`<div class="tl-ws" title="${UI.esc(root)}">${UI.icon("folder-open", "sm")}<span class="tl-ws-label">Workspace</span>
+      <span class="mono tl-ws-path">${UI.esc(root)}</span><span class="tl-ws-hint">paths below are relative to this folder</span></div>`, "tl-ws-item");
+  });
   App.on("plan", (e) => { if (e.plan && e.plan.steps) planCard(e); });
   App.on("step", step);
   App.on("step_result", stepResult);
@@ -217,7 +358,7 @@
     <div class="t-callout text-2">${UI.esc(e.reason)}</div><div class="t-caption text-3">No fallback plan was run. Check the Planner model and try again.</div></div></div>`));
   App.on("llm_error", (e) => add(`<div class="card tl-error">${UI.icon("circle-alert", "sm")}<div class="t-callout text-2">${UI.esc((e.card && e.card.role ? e.card.role + ": " : "") + e.error)}</div></div>`));
   /* Claude Code engine: its narration between steps, and the verdict Tandem's own validation reached */
-  App.on("engine_note", (e) => add(`<div class="tl-note t-callout text-2">${UI.icon("message-square", "sm")}<div style="white-space:pre-wrap">${UI.esc(e.text)}</div></div>`));
+  App.on("engine_note", (e) => add(`<div class="tl-note t-callout text-2">${UI.icon("info", "sm")}<div style="white-space:pre-wrap">${UI.esc(rel(e.text))}</div></div>`));
   App.on("engine_spec", (e) => {
     const pal = e.palette || {}, f = e.fonts;
     add(`<div class="card tl-plan tl-spec">

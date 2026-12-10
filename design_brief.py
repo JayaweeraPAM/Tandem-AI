@@ -38,16 +38,20 @@ DESIGN BRIEF + CONTENT + IMAGES (visual build): add three more keys to the JSON 
   "card": "4:3 photo, 24px padding, 12px radius, 1px border, hover lift",
   "motion": "subtle | none"
 },
-"image_needs": [ {"id": "hero", "purpose": "hero|card|about|gallery|background", "query": "<specific photo search,
-  e.g. 'espresso pour close-up dark moody'>", "orientation": "landscape|portrait|square", "min_width": 1600,
+"image_needs": [ {"id": "hero", "purpose": "hero|card|about|gallery|background", "query": "<2-4 words, subject first,
+  e.g. 'espresso pour'>", "orientation": "landscape|portrait|square", "min_width": 1600,
   "mood": "<warm, low-key>", "text_overlay": true, "alt_hint": "<what the photo shows>",
   "for": "<the content item id or ui_brief section id this photo belongs to>"} ]
 """ + "{CONTENT_SPEC}" + """
 IMAGES ARE PER CONTENT: give one image need for the hero, one for each section that shows a photo, and one for EACH
 content item that shows a picture (a card, product, dish, destination, team member), with "for" set to that item's
-"id". Build each query from THAT item's own name and details so the photo shows that exact thing (e.g. "flat white
-latte art ceramic cup top view", "Kyoto Fushimi Inari torii gates path"), never a generic topic word ("coffee",
-"travel"). Up to 16 needs. Never write image URLs or file names: the engine searches licensed photo libraries with
+"id". Build each query from THAT item's own name so the photo shows that exact thing: 2-4 words, the subject
+first (e.g. "flat white coffee", "iced matcha latte", "Fushimi Inari gates"), never a generic topic word alone
+("coffee", "travel"). No camera, lighting or mood words in the query ("top view", "close-up", "warm light",
+"cozy"): free photo libraries match every word, so long queries find nothing. Mood goes in "mood". Items of one
+kind (seasonal bouquets, menu variants, team members) each get a query that names what makes THAT one different
+("tulip bouquet", "sunflower bouquet", "dried flower bouquet", "winter berry wreath"), never the same words with a
+season or number added. Up to 16 needs. Never write image URLs or file names: the engine searches licensed photo libraries with
 your queries and gives the coder the exact path or link for each item. Markup steps must use real <img> elements
 for every image need, not gradient placeholders.
 """

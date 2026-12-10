@@ -22,7 +22,10 @@
 .agent-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .agent-line { display: flex; align-items: center; justify-content: space-between; gap: var(--s-2); min-width: 0; }
 .agent-name { font: var(--t-body-strong); }
-.agent-sub { display: flex; align-items: baseline; min-width: 0; font: var(--t-caption); color: var(--text-2); white-space: nowrap; }
+.agent-sub { display: flex; flex-direction: column; gap: 1px; min-width: 0; font: var(--t-caption); color: var(--text-2); }
+.agent-model { display: flex; align-items: center; min-width: 0; }
+.mname-full { font-weight: 600; color: var(--text-1); min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-prov { color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
 .mname { font-weight: 600; color: var(--text-1); min-width: 0; overflow: hidden; white-space: nowrap; flex: 0 1 auto; }
 .msub { color: var(--text-3); white-space: pre; flex: none; }
 .chev { color: var(--text-3); display: flex; transition: transform var(--d-state) var(--ease); flex: none; }

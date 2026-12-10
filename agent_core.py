@@ -726,6 +726,19 @@ STATIC_RULES = (
     "SVG, never a missing image file or a placeholder service. List the files of each step in \"files\".\n\n")
 
 
+# Claude Code web builds: Tandem's base kit already holds the layout, components and behaviour, and the coder gets
+# the wireframe, content and photos separately. A plan that spells CSS/JS out in its instructions cost 16k output
+# tokens (10 min on a free model) and, with one stray backslash, a full second attempt.
+COMPACT_RULES = (
+    "COMPACT PLAN: the coding engine builds from a ready base kit (layout, header/hamburger, hero, cards, chips, "
+    "strip, form validation, reveal animations are already written). Give 3-7 steps. Every step still has all its "
+    "fields, including \"instruction\": one or two plain sentences saying WHAT the step delivers (sections, copy, "
+    "which photos). Inside step instructions only: never CSS, JS, HTML, regexes or code of any kind, and no hex "
+    "colours or pixel values. That rule does NOT apply to design_brief: it is required and must carry the exact "
+    "fonts and palette hex values the user's request implies (e.g. espresso brown, cream and sage with a serif "
+    "display font). Keep content, design_brief, image_needs, file_map and ui_brief as specified.\n\n")
+
+
 def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str,
                       design_block: str = "", ctx: dict = None) -> str:
     ctx = ctx or {}
@@ -745,6 +758,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         "write_file, read_file, run_command and a real browser. You do not write code here.\n\n"
         f"{PLANNING_RULES}\n"
         f"{STATIC_RULES if detect_stack(goal, context_hints) == 'static' else ''}"
+        f"{COMPACT_RULES if getattr(ui_delegate, 'plan_compact', False) else ''}"
         f"{hint_line}"
         f"TASK ({goal_type}): {goal}{hints}\n\n"
         f"{agent_tools.project_instructions(ui_delegate.current_workspace_path)}"
@@ -2388,15 +2402,34 @@ def _fetch_images(ui, limit: int = design_brief.MAX_NEEDS) -> None:
     ui.log_terminal(f"Images: fetching {len(needs)} photo(s) from "
                     + (", ".join(p.terms.name for p in provs) if provs else "no provider (no key saved)")
                     + ("" if provs else "; generating palette art instead"), tag="tool")
+    import vision
+    vision.choose.misses = 0                     # a new build: give the vision model a fresh chance
+    using_vision = vision.configured()
+    if using_vision:
+        ui.log_terminal(f"Images: the vision model {vision.target()} checks each photo shows its subject", tag="info")
+
+    def progress(i, n, need):
+        what = need.get("item_title") or need.get("query") or need.get("id")
+        ui.log_ai_status("Images", f"choosing photo {i} of {n}: {what}"
+                         + (" (vision check)" if using_vision and vision.choose.misses < vision.MAX_MISSES else ""))
     try:
         ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], provs,
                                          vision=_vision_pick, log=lambda m: ui.log_terminal(m, tag="error"),
-                                         limit=limit)
+                                         limit=limit, progress=progress)
     except Exception as e:                       # never block a build on images
         ui.log_terminal(f"Images: pipeline error ({type(e).__name__}); continuing with palette art", tag="error")
         ui.image_result = images.process(ui.current_workspace_path, needs, brief["palette"], [], limit=limit)
     ui.log_terminal(ui.image_result["report"]
                     + (" (ATTRIBUTION.md written)" if ui.image_result.get("credits") else ""), tag="tool")
+    try:                                         # also in the session log, so a run with no photos can be diagnosed
+        from monitor import bus
+        fb = ui.image_result.get("fallbacks") or []
+        bus.emit("validation", "planner", source="tandem", check="images", ok=not fb,
+                 output=(ui.image_result["report"] + "; providers: " + (", ".join(p.terms.name for p in provs) or "none")
+                         + ("; no photo for: " + ", ".join(f"{n.get('id')} ({n.get('query')})" for n in needs
+                                                          if n.get("id") in fb) if fb else ""))[:1500])
+    except Exception:
+        pass
     _attach_item_images(ui)
 
 

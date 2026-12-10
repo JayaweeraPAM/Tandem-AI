@@ -13,7 +13,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 INVISIBLE = re.compile("[­‑​‌‍⁠﻿᠎‎‏‪-‮⁦-⁩]")
 SASS_FN = re.compile(r"\b(darken|lighten|saturate|desaturate|fade|fadein|fadeout|transparentize|opacify|"
-                     r"adjust-hue|tint|shade|mix)\s*\(", re.I)
+                     r"adjust-hue|tint|shade|(?<![\w-])mix)\s*\(", re.I)
 VAR_MATH = re.compile(r"var\([^()]*\)\s*[*/]\s*[\d.]+|[\d.]+\s*[*/]\s*var\(")
 CODE_EXT = (".css", ".js", ".mjs", ".html", ".htm", ".json", ".ts", ".tsx", ".jsx", ".py")
 

@@ -247,6 +247,24 @@ def test_made_up_images_are_replaced_after_the_build():
     assert v and v[0]["ok"]
 
 
+def test_web_design_must_load_the_uiux_skill_and_gets_a_review_round():
+    """A Web Design task: the first index.html write (before the skill) is refused, the Skill call unlocks it, and
+    after the build Tandem measures the page in a browser and sends what it found in one round."""
+    ws = H.workspace("skillgate")
+    UP.requests.clear()
+    coord, be, rec, ui, evs = run_task("Build a cafe landing page", ws, mode="skillgate", goal_type="Web Design")
+    assert rec.state in ("completed", "completed_with_issues"), (rec.state, rec.detail)
+    assert "<h1>Cafe</h1>" in (ws / "index.html").read_text(encoding="utf-8")
+    sent = " ".join(str(r["body"].get("messages")) for r in UP.requests)
+    assert "load the ui-ux-pro-max design skill before writing UI files" in sent       # the refusal reached it
+    assert "Step 0 (required" in sent
+    # the browser check measured the page (an accidental sideways scroller) and sent ONE evidence round
+    assert "Tandem opened your page in a real browser" in sent and "scrolls sideways" in sent
+    assert rec.metrics.get("uiux_skill") == "loaded" and rec.metrics.get("uiux_review") is True
+    assert any(x[0] == "note" and "load the ui-ux-pro-max skill" in x[1] for x in ui.timeline), ui.timeline
+    assert "fix_rounds" not in rec.metrics                                             # not an issue round
+
+
 def test_auto_run_allows_commands_without_asking():
     import settings
     ws = H.workspace("auto")

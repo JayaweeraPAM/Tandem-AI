@@ -41,6 +41,15 @@
     S.files = (await Bridge.call("files")) || [];
     const ch = (await Bridge.call("changes")) || [];
     S.changed = new Set(ch.filter((c) => c.status === "pending").map((c) => c.path));
+    // the Diff tab carries the count of changes waiting for review
+    const tab = document.querySelector('#views button[data-value="diff"]');
+    if (tab) {
+      let b = tab.querySelector(".tab-count");
+      if (!b) { b = document.createElement("span"); b.className = "tab-count"; tab.appendChild(b); }
+      b.textContent = S.changed.size ? String(S.changed.size) : "";
+      b.hidden = !S.changed.size;
+      tab.setAttribute("aria-label", S.changed.size ? `Diff, ${S.changed.size} changes to review` : "Diff");
+    }
     renderTree();
   }
   const ICON = (p) => /\.(html?)$/.test(p) ? "file-code" : /\.(css|scss)$/.test(p) ? "palette" : /\.(js|ts|py|jsx|tsx)$/.test(p) ? "file-code"
@@ -53,7 +62,7 @@
       const depth = f.path.split("/").length - 1, name = f.path.split("/").pop();
       const open = !S.collapsed.has(f.path);
       return `<button class="tree-row ${f.dir ? "dir" : ""} ${S.sel === f.path ? "sel" : ""}" role="treeitem" data-p="${UI.esc(f.path)}" data-dir="${f.dir ? 1 : ""}"
-        style="padding-left:${8 + depth * 14}px">${f.dir ? UI.icon(open ? "chevron-down" : "chevron-right", "sm") + UI.icon("folder", "sm")
+        style="padding-left:${8 + depth * 14}px" ${f.dir ? "" : `data-tip="Open in Editor"`}>${f.dir ? UI.icon(open ? "chevron-down" : "chevron-right", "sm") + UI.icon("folder", "sm")
         : `<span class="tw"></span>${UI.icon(ICON(name), "sm")}`}<span class="nm">${UI.esc(name)}</span>${S.changed.has(f.path) ? `<span class="dot warn" data-tip="Changed by the agent"></span>` : ""}</button>`;
     }).join("");
     tree.querySelectorAll(".tree-row").forEach((b) => b.addEventListener("click", () => {
