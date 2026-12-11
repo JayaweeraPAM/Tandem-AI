@@ -51,6 +51,82 @@ def _page_names_from_text(text: str) -> List[str]:
     return out
 
 
+_VERB_RX = re.compile(r"^(?:build|create|implement|add|design|polish|finish|wire|set\s*up|make|develop|write|"
+                      r"complete|refine|scaffold|style|update)\s+(?:the\s+|a\s+)?", re.I)
+_NAV_HEAD_RX = re.compile(r"\b(sidebar|side\s*bar|navigation|nav\s*bar|nav|menu|tabs|pages|screens|views|routes)\b",
+                          re.I)
+_BULLET_RX = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+(.+?)\s*$")
+# pages a router may hold without the user naming them
+ALLOWED_EXTRA = {"notfound", "404", "error", "login", "signin", "signup", "register", "layout", "root", "index",
+                 "app", "home"}
+
+
+def _strip_verb(name: str) -> str:
+    return _VERB_RX.sub("", name.strip()).strip()
+
+
+def _short_name(text: str) -> str:
+    """A bullet that is just a page name ("My Tasks", "Kanban Board"), else ''."""
+    t = re.sub(r"[*_`]", "", text).strip().rstrip(".:")
+    words = t.split()
+    if not 1 <= len(words) <= 3 or re.search(r"[,;()/=]|\b(and|with|for|the|a|of|to)\b", t, re.I):
+        return ""
+    return t if t[:1].isupper() else ""
+
+
+def _pages_from_goal(goal: str) -> List[str]:
+    """Page names the user wrote: bullets under a sidebar/navigation/pages line, and short title lines under a
+    'Required pages' heading ("Dashboard", "Projects", each followed by its own bullet list)."""
+    out: List[str] = []
+    lines = (goal or "").splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i].strip()
+        bar = re.search(r"top|header|toolbar|topbar|nav(?:igation)?\s*bar|app\s*bar", line, re.I)
+        if _NAV_HEAD_RX.search(line) and not bar and (line.endswith(":") or re.match(r"^(#+\s*|\d+\.\s*)", line)):
+            heading_list = not line.endswith(":")          # "4. Required pages and functionality"
+            j = i + 1
+            while j < len(lines):
+                cur = lines[j].strip()
+                if not cur:
+                    j += 1
+                    continue
+                if re.match(r"^(#+\s|\d+\.\s)", cur):     # the next numbered / markdown section
+                    break
+                b = _BULLET_RX.match(lines[j])
+                if b and not heading_list:
+                    name = _short_name(b.group(1))
+                    if name:
+                        out.append(name)
+                    j += 1
+                    continue
+                if heading_list and not b:
+                    name = _short_name(cur)
+                    if name:
+                        out.append(name)
+                    j += 1
+                    continue
+                if not heading_list:
+                    break                                     # the list ended
+                j += 1
+            i = j
+            continue
+        i += 1
+    return list(dict.fromkeys(out))
+
+
+def _canon(name: str) -> str:
+    """One key per page: Overview / Home / Dashboard are the same page."""
+    n = _norm(name)
+    return "dashboard" if n in ("overview", "home", "dashboard") else n
+
+
+def mentioned(goal: str, name: str) -> bool:
+    g = (goal or "").lower()
+    keys = [name] + ALIASES.get(_norm(name), [])
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(k.lower()) + r"(?![a-z0-9])", g) for k in keys)
+
+
 def _dirs_from_goal(goal: str) -> List[str]:
     """'src/components/', 'src/hooks/' listed by the user -> folders that must hold real code."""
     found = re.findall(r"\b(src/[A-Za-z0-9_-]+)/", goal or "")
@@ -62,11 +138,17 @@ def manifest(ui, goal: str = "", kit: bool = False, plan=None) -> List[dict]:
     seen = set()
 
     def add(kind, name, path="", why=""):
-        key = (kind, _norm(path or name))
+        key = (kind, _canon(name) if kind == "page" else _norm(path or name))
         if key in seen or not _norm(name):
             return
         seen.add(key)
         items.append({"kind": kind, "name": name, "path": path, "why": why})
+
+    goal = goal or ""
+    grounded = bool(goal.strip())               # without the request text (tests, old callers) trust the plan
+
+    def requested(name: str) -> bool:
+        return not grounded or mentioned(goal, name)
 
     # 1. the Planner's file map: every file it planned (a kit build writes index/styles/script only, so its map
     #    of other files is not a contract)
@@ -75,19 +157,30 @@ def manifest(ui, goal: str = "", kit: bool = False, plan=None) -> List[dict]:
             p = str(r.get("path") or "").strip().lstrip("./")
             if p and not p.endswith("/"):
                 add("file", Path(p).name, p, str(r.get("role") or "")[:100])
-    # 2. pages: the navigation the Planner wrote, plus pages named in the plan and the acceptance checks
+    # 2. pages: the ones the user named, then the Planner's navigation and the pages its plan names - but only
+    #    those the request mentions (a Planner once wrote a marketing nav - Pricing, Customers... - for an app,
+    #    and the coder built all of them)
+    for name in _pages_from_goal(goal):
+        add("page", name, "", "named in the request")
     content = getattr(ui, "site_content", None)
     nav = content.get("nav") if isinstance(content, dict) else None
     for n in nav or []:
         label = n.get("label") if isinstance(n, dict) else n
-        if isinstance(label, str) and label.strip() and label.strip().lower() not in _NOT_PAGES:
+        if isinstance(label, str) and label.strip() and label.strip().lower() not in _NOT_PAGES \
+                and requested(label.strip()):
             add("page", label.strip(), "", "in the navigation")
     plan = plan if plan is not None else getattr(ui, "plan", None)
     texts = [getattr(s, "title", "") for s in (getattr(plan, "steps", None) or [])]
     texts.append(str(getattr(ui, "acceptance_text", "") or ""))
     for t in texts:
         for name in _page_names_from_text(t):
-            add("page", name, "", "named in the plan")
+            name = _strip_verb(name)              # "Build Dashboard Page" -> Dashboard
+            if name and requested(name):
+                add("page", name, "", "named in the plan")
+    pages = [it["name"] for it in items if it["kind"] == "page"]
+    if grounded and len(pages) >= 2:
+        # the router may hold these pages and no others (apart from NotFound, Login...)
+        items.append({"kind": "scope", "name": "requested pages", "path": "", "why": "", "pages": pages})
     # 3. folders the user asked for by name
     for d in _dirs_from_goal(goal):
         add("dir", d, d, "listed in the request")
@@ -106,6 +199,9 @@ def markdown(items: List[dict]) -> str:
                          f".jsx), routed and linked from the navigation")
         elif it["kind"] == "dir":
             lines.append(f"- [ ] folder `{it['path']}/` with real code in it")
+        elif it["kind"] == "scope":
+            lines.append("- [ ] no other pages, routes or nav items than the ones above (the request names no "
+                         "others)")
         else:
             lines.append(f"- [ ] `{it['path']}`" + (f" - {it['why']}" if it.get("why") else ""))
     return "\n".join(lines) + "\n"
@@ -267,6 +363,55 @@ def check(ws, items: List[dict]) -> List[str]:
                     and not stub_reason(f)]
             if not real:
                 out.append(f"empty folder: {it['path']}/ (the request lists it; put its real code there)")
+        elif kind == "scope" and framework:
+            out += _unrequested(root, files, it.get("pages") or [])
+    if framework:
+        listed = {Path(it["path"]).as_posix() for it in items if it["kind"] == "dir"}
+        out += [m for m in _empty_dirs(root) if m.split(": ", 1)[1].split("/ ")[0].rstrip("/") not in listed]
+    return out
+
+
+def _empty_dirs(root: Path) -> List[str]:
+    """Folders under src/ with no source file in them (the coder made them with mkdir and moved on)."""
+    src = root / "src"
+    if not src.is_dir():
+        return []
+    out = []
+    for d in sorted(p for p in src.rglob("*") if p.is_dir() and not any(x in SKIP_DIRS for x in p.parts)):
+        if any(f.is_file() for f in d.rglob("*")):
+            continue
+        rel = d.relative_to(root).as_posix()
+        if any(o.split(": ", 1)[1].startswith(rel + "/") for o in out):
+            continue
+        feature = d.name
+        out.append(f"empty folder: {rel}/ (move the {feature} parts out of its page into components here, e.g. "
+                   f"{rel}/{_pascal(feature)}Card.jsx, or delete the folder)")
+    # keep the outermost empty folder only
+    keep = []
+    for m in out:
+        rel = m.split(": ", 1)[1].split("/ ")[0]
+        if not any(rel.startswith(k.split(": ", 1)[1].split("/ ")[0] + "/") for k in keep):
+            keep.append(m)
+    return keep
+
+
+def _unrequested(root: Path, files: List[Path], pages: List[str]) -> List[str]:
+    """Routed page files the request never names: the coder invented them."""
+    wanted = set()
+    for p in pages:
+        wanted.update(_page_keys(p))
+    out = []
+    for f in files:
+        if f.suffix not in CODE_EXT or f.parent.name.lower() not in ("pages", "views", "screens"):
+            continue
+        s = _norm(f.stem)
+        base = re.sub(r"(page|view|screen)$", "", s)
+        if base in ALLOWED_EXTRA or s in ALLOWED_EXTRA or base in wanted or s in wanted:
+            continue
+        if not _reachable(f, files):
+            continue
+        out.append(f"unrequested page: {f.stem} ({f.relative_to(root).as_posix()}) - the request does not ask for "
+                   f"it; delete the file, its route and its nav link")
     return out
 
 
@@ -285,7 +430,7 @@ def completion_prompt(missing: List[str], total: int) -> str:
 def summary(missing: List[str], limit: int = 6) -> str:
     names = []
     for m in missing[:limit]:
-        names.append(re.sub(r"^(missing|unfinished|unreachable|empty) (page/section|page|file|folder): ", "", m)
+        names.append(re.sub(r"^(missing|unfinished|unreachable|empty|unrequested) (page/section|page|file|folder): ", "", m)
                      .split(" (")[0])
     return ", ".join(names) + (f" and {len(missing) - limit} more" if len(missing) > limit else "")
 
@@ -294,3 +439,34 @@ def should_continue(missing: List[str], done: int, prev: Optional[int], max_roun
     """Another completion round? Only while something is missing, rounds are left, and the last round got closer
     (a round that fixed nothing would only repeat itself)."""
     return bool(missing) and done < max_rounds and (prev is None or len(missing) < prev)
+
+
+def app_round_prompt(missing: List[str], routes: List[str], style: List[str], total: int) -> str:
+    """One message with everything Tandem measured on the app, most important first."""
+    crash = [r for r in routes if re.search(r"crashed|blank page|build error|did not load", r)]
+    other_routes = [r for r in routes if r not in crash]
+    remove = [m for m in missing if m.startswith("unrequested page")]
+    empty = [m for m in missing if m.startswith("empty folder")]
+    todo = [m for m in missing if m not in remove and m not in empty]
+    n = len(missing) + len(routes) + len(style)
+    parts = [f"Tandem opened every route of the app in a real browser and checked the project against the "
+             f"deliverables checklist ({total} items). {n} problem(s) to fix now, in this order:"]
+
+    def sec(title, rows):
+        if rows:
+            parts.append("")
+            parts.append(f"{title}:")
+            parts.extend(f"- {r}" for r in rows)
+    sec("1. Crashes (fix first: the page shows nothing until these are gone)", crash)
+    sec("2. Missing or unfinished", todo)
+    sec("3. Remove (the request does not ask for these)", remove)
+    sec("4. Empty folders (fill them by moving the feature's parts out of its page, or delete them)", empty)
+    sec("5. Layout in the browser", other_routes)
+    sec("6. Design consistency (use src/styles/tandem-ui.css classes and var(--...) tokens)", style)
+    parts += ["", "Rules for this round:",
+              "- Fix exactly these; do not rewrite files that already work and do not add pages, routes or nav items.",
+              "- A crash with a file:line: open only that part of the file (Read with offset/limit) and fix it.",
+              "- One Write/Edit per file; keep files under ~250 lines.",
+              "- Do not start a dev server (Tandem does that); run `npm run build` once at the end and fix what it "
+              "reports."]
+    return "\n".join(parts)

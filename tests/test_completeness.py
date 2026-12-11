@@ -13,7 +13,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from coding_engine import completeness as c  # noqa: E402
 
 NAV = ["Overview", "My Tasks", "Projects", "Kanban Board", "Calendar", "Analytics", "Team", "Settings"]
-GOAL = "Suggested structure:\n- src/components/\n- src/pages/\n- src/hooks/\n"
+GOAL = ("Create a persistent sidebar containing:\n\n" + "".join(f"- {n}\n" for n in NAV)
+        + "\nSuggested structure:\n- src/components/\n- src/pages/\n- src/hooks/\n")
 
 PAGE = """import React from 'react';
 import {{ useApp }} from '../context/AppContext';
@@ -151,6 +152,27 @@ def test_rounds_stop_when_nothing_improves():
     assert not c.should_continue([], 0, None, 3)
     p = c.completion_prompt(["missing page: Team (x)"], 12)
     assert "1 of 12" in p and "missing page: Team" in p and "a route" in p
+
+
+def test_real_request_gives_only_the_requested_pages():
+    goal = (Path(__file__).parent / "fixtures" / "nexusflow_goal.txt").read_text(encoding="utf-8")
+    ui = _ui(nav=["Features", "Solutions", "Pricing", "Customers", "Resources", "Changelog"],
+             steps=["Build Dashboard Page", "Build Projects Page", "My Tasks Page", "Calendar & Analytics Pages"])
+    items = c.manifest(ui, goal)
+    assert [i["name"] for i in items if i["kind"] == "page"] == NAV       # no marketing nav, no "Build ..."
+    assert "Global search" not in str(items)                              # top-bar controls are not pages
+    assert any(i["kind"] == "scope" for i in items)
+
+
+def test_unrequested_pages_and_empty_feature_folders_are_reported():
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        _app(root, ALL + ["Pricing"])
+        (root / "src" / "components" / "team").mkdir()
+        miss = c.check(root, c.manifest(_ui(), GOAL))
+        assert any(m.startswith("unrequested page: Pricing") for m in miss), miss
+        assert any(m.startswith("empty folder: src/components/team/") for m in miss), miss
+        assert len(miss) == 2, miss
 
 
 if __name__ == "__main__":

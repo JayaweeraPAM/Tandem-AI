@@ -132,6 +132,24 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
         text = _kit_markdown(ui, goal_type, hints, plan, wf, b, img)
     else:
         text = _full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual)
+    # an app (React, Vite...): Tandem's design system goes into src/styles/ so every page shares one look
+    ui_base = False
+    if visual and engine == "claude_code" and agent_core.detect_stack(goal, hints) == "framework":
+        try:
+            import settings as _settings
+            on = bool((_settings.get().coding_engine().get("claude") or {}).get("ui_base", True))
+        except Exception:
+            on = True
+        if on:
+            try:
+                import webkit
+                webkit.install_app(ui.current_workspace_path, b, img)
+                ui_base = True
+                text = text.rstrip() + "\n\n## UI base (src/styles/tandem-ui.css)\n" + webkit.app_contract() + "\n"
+                log("UI base: src/styles/tandem-ui.css installed (design tokens + app components); the coder "
+                    "builds every page from its classes")
+            except Exception as e:
+                log(f"UI base: skipped ({type(e).__name__}: {e})")
     # the deliverables checklist: what Tandem checks after the coder (coding_engine/completeness.py)
     from . import completeness
     ui.acceptance_text = wf.get("acceptance", "")

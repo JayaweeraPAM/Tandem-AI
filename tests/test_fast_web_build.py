@@ -440,3 +440,19 @@ def test_photos_are_fetched_in_parallel_without_sharing_a_photo(tmp_path):
     assert list(res["images"]) == [n["id"] for n in needs]           # page order kept
     assert not res["fallbacks"] and len(set(srcs)) == 4, srcs        # every card its own photo
     assert took < 4 * 0.6, f"needs ran one after another ({took:.1f}s)"
+
+
+def test_app_ui_base_installs_with_tokens_and_is_imported_once(tmp_path):
+    import re as _re
+    import webkit, design_brief
+    (tmp_path / "package.json").write_text("{}")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.jsx").write_text("import React from 'react';\nimport App from './App';\nimport './index.css';\n")
+    css = open(webkit.install_app(tmp_path, dict(design_brief.DEFAULT_BRIEF)), encoding="utf-8").read()
+    assert design_brief.DEFAULT_BRIEF["palette"]["accent"] in css and css.count(":root {") == 1
+    body = css.split("/* end design tokens */", 1)[1]
+    assert not _re.findall(r"#[0-9a-fA-F]{3,6}\b", body)              # every colour is a token
+    assert webkit.wire_app(tmp_path) and webkit.wire_app(tmp_path) == []
+    main = (tmp_path / "src" / "main.jsx").read_text()
+    assert main.count("tandem-ui.css") == 1 and main.index("tandem-ui.css") < main.index("index.css")
+    assert ".kanban-col" in webkit.app_contract() and "no extra pages" in webkit.app_contract()

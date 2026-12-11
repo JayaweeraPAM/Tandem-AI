@@ -66,6 +66,8 @@ DEFAULT_CODING_ENGINE = {
                "review_timeout_min": 15,   # the clock for that one fix round
                "completion_rounds": 3,     # rounds that write deliverables still missing (only while it gets closer)
                "completion_timeout_min": 30,   # the clock for each completion round
+               "route_check": True,        # React/Vite builds: open every route in a browser after the coder
+               "ui_base": True,            # React/Vite builds: install Tandem's design system (src/styles/tandem-ui.css)
                "stop_proxy_on_exit": True},
 }
 

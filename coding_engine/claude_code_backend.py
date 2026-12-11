@@ -53,6 +53,15 @@ SYSTEM_RULES = """You are running inside Tandem AI as its coding engine, on a lo
   under ~250 lines (split a big page into child components). Before you finish, compare the checklist with the
   files using Glob/Grep (do not Read whole files back) and write anything still missing. Never leave a page as
   "coming soon" or a stub.
+- Build ONLY the pages, routes and nav items the request names: never add marketing pages (Features, Pricing,
+  Customers, Changelog...) or anything else nobody asked for. Never create a folder you do not fill; feature
+  components go in src/components/<feature>/ and the page imports them.
+- Apps: when the spec has a "UI base" section, build every screen from the classes of src/styles/tandem-ui.css
+  (import it first in src/main.jsx; never edit it). No hardcoded colours: only var(--...) tokens. Inline styles
+  only for dynamic values.
+- Every import you use must exist: import every hook (useState, useEffect...) and every data export a file uses.
+  Tandem opens every route in a real browser after you finish and sends back crashes with file and line.
+- Do not leave a dev server running: Tandem starts its own. If you start one to check something, stop it.
 - npm: run `npm install > npm-install.log 2>&1` ONCE as a background Bash command (run_in_background). It can be
   very slow on a slow connection (10+ minutes is normal), so WAIT for it: loop with `sleep 60; tail -n 5
   npm-install.log` (each call under 200 s), and repeat until the log ends with "added N packages" / "up to date"
@@ -612,6 +621,75 @@ class ClaudeCodeBackend(ExecutionBackend):
                          + ("; missing: " + "; ".join(missing) if missing else ""))[:1500])
         return missing, items
 
+    def _app_checks(self, rec, ws, spec, cfg):
+        """React/Vite builds: the UI base is imported, every route is opened in a browser (crashes, blank pages,
+        layout) and the code is checked for design drift. Returns (route findings, design findings, stats).
+        Never raises; a build without package.json / node_modules / Playwright is skipped with a note."""
+        from monitor import bus
+        from . import completeness
+        root = completeness.project_root(ws)
+        if not (root / "package.json").is_file():
+            return [], [], {}
+        try:
+            import webkit
+            for n in webkit.wire_app(ws):
+                self._ui(rec, "log_terminal", f"UI base: {n}", tag="info")
+        except Exception as e:
+            log.debug("ui base wiring failed: %s", e)
+        routes, style, stat = [], [], {}
+        try:
+            from . import app_check
+            if (root / "src" / "styles" / "tandem-ui.css").is_file():
+                style = app_check.style_findings(ws)
+            if cfg.get("route_check", True):
+                self._ui(rec, "engine_activity", "validating", "opening every route in a browser (1440px, 375px)")
+                stat = app_check.check_routes(ws, log=lambda s: self._ui(rec, "log_terminal", s, tag="info"))
+                if stat.get("skipped"):
+                    self._ui(rec, "log_terminal", f"Route check skipped: {stat['skipped']}", tag="info")
+                else:
+                    routes = stat.get("findings") or []
+                    n_ok, n_all = stat.get("ok_routes", 0), len(stat.get("routes") or [])
+                    self._ui(rec, "log_terminal", f"Route check: {n_ok} of {n_all} routes load"
+                             + ("".join(f"\n  • {r}" for r in routes[:20]) if routes else ""),
+                             tag="info" if not routes else "error")
+                    self._visual_shots(rec, ws, spec, stat.get("shots") or [], routes)
+            bus.emit("validation", "coder", source="tandem", check="routes", ok=not routes,
+                     output=("; ".join(routes) or "all routes load")[:1500])
+            if style:
+                bus.emit("validation", "coder", source="tandem", check="design", ok=False,
+                         output="; ".join(style)[:1500])
+        except Exception as e:
+            log.debug("app checks failed: %s", e)
+        return routes, style, stat
+
+    def _visual_shots(self, rec, ws, spec, shots, problems):
+        """Route screenshots into .tandem/shots and the Visual QA view (as the static browser check does)."""
+        import time as _t
+        try:
+            shots_dir = Path(ws) / ".tandem" / "shots"
+            shots_dir.mkdir(parents=True, exist_ok=True)
+            rounds = []
+            for label, png in shots:
+                f = shots_dir / f"{label}.png"
+                prev = shots_dir / f"{label}.prev.png"
+                if f.is_file():
+                    prev.write_bytes(f.read_bytes())
+                f.write_bytes(png)
+                rounds.append({"viewport": label, "changed": True, "diff": None, "regression": False,
+                               "bytes": len(png), "sent_bytes": 0, "shot": str(f),
+                               "previous": str(prev) if prev.is_file() else ""})
+            ui = spec.ui
+            if ui is not None and rounds:
+                ui.visual_round = {"at": _t.time(), "cached": False, "scores": {}, "fixes": list(problems)[:20],
+                                   "viewports": rounds}
+                hist = getattr(ui, "visual_history", None)
+                if hist is None:
+                    hist = ui.visual_history = []
+                hist.append(ui.visual_round)
+                del hist[:-20]
+        except Exception as e:
+            log.debug("route screenshots failed: %s", e)
+
     def _plan(self, rec, ws):
         """The Planner's build spec (coding_engine/spec.py). Returns the spec dict, None when the Planner could
         not help (the task goes on from the goal alone), or 'cancelled' when the user declined the spec."""
@@ -805,23 +883,34 @@ class ClaudeCodeBackend(ExecutionBackend):
                             "tokens) and were never saved: compare the plan with the files on disk and write each "
                             "missing file now, one per Write, splitting a large file into smaller components")
         missing, items = self._completeness(rec, ws, spec) if not cancelled else ([], [])
+        routes, style, rstat = self._app_checks(rec, ws, spec, cfg) if not cancelled else ([], [], {})
+        issues = missing + routes + style
         done_c = int(getattr(rec, "completion_rounds", 0) or 0)
         prev_c = getattr(rec, "completion_prev", None)
         max_c = int(cfg.get("completion_rounds", 3) or 0)
         from . import completeness
-        if rec.session_id and completeness.should_continue(missing, done_c, prev_c, max_c):
-            # the app is not finished: resume the same session (with a fresh clock, also after a timeout) until
-            # every deliverable exists - as long as each round gets closer
-            rec.completion_rounds, rec.completion_prev = done_c + 1, len(missing)
+        if rec.session_id and completeness.should_continue(issues, done_c, prev_c, max_c):
+            # the app is not finished or not working: resume the same session (with a fresh clock, also after a
+            # timeout) with everything measured - as long as each round gets closer
+            rec.completion_rounds, rec.completion_prev = done_c + 1, len(issues)
             rec.timeout_reason = ""
             rec.round_timeout_min = int(cfg.get("completion_timeout_min") or 30)
-            note = (f"Completeness: {len(missing)} of {len(items)} deliverables missing or unfinished "
-                    f"({completeness.summary(missing, 4)}); Claude Code writes them (round {done_c + 1} of {max_c}).")
-            self._ui(rec, "log_terminal", note + "\n" + "\n".join(f"  • {m}" for m in missing), tag="info")
+            what = ", ".join(x for x in (f"{len(missing)} checklist" if missing else "",
+                                         f"{len(routes)} browser" if routes else "",
+                                         f"{len(style)} design" if style else "") if x)
+            note = (f"App check: {len(issues)} problem(s) ({what}); Claude Code fixes them "
+                    f"(round {done_c + 1} of {max_c})" + (f" - was {prev_c}" if prev_c is not None else "") + ".")
+            self._ui(rec, "log_terminal", note + "\n" + "\n".join(f"  • {m}" for m in issues[:40]), tag="info")
             self._ui(rec, "engine_note", note)
-            self._ui(rec, "engine_activity", "fixing", f"completing {len(missing)} missing deliverable(s)")
-            rec.metrics.setdefault("completion_rounds", []).append({"round": done_c + 1, "missing": len(missing)})
-            return self._run(rec, rec.session_id, fix_round + 1, completeness.completion_prompt(missing, len(items)))
+            self._ui(rec, "engine_activity", "fixing", f"round {done_c + 1}: {len(issues)} problem(s) in the app")
+            rec.metrics.setdefault("completion_rounds", []).append(
+                {"round": done_c + 1, "missing": len(missing), "routes": len(routes), "design": len(style)})
+            prompt = (completeness.app_round_prompt(missing, routes, style, len(items)) if (routes or style)
+                      else completeness.completion_prompt(missing, len(items)))
+            return self._run(rec, rec.session_id, fix_round + 1, prompt)
+        if rstat.get("routes"):
+            rec.metrics["routes"] = {"ok": rstat.get("ok_routes", 0), "total": len(rstat["routes"])}
+        missing = issues                                   # what is still open goes on the result card
         verdict = validation.validate(ws, spec.goal_type, result, exit_code, changes, tests, findings, cancelled)
         if getattr(rec, "timeout_reason", "") and fix_round > 0 and not cancelled:
             # a fix / browser round ran out of its own clock: the build from the earlier round is still there and
@@ -839,8 +928,12 @@ class ClaudeCodeBackend(ExecutionBackend):
             verdict["reasons"] = [r for r in verdict["reasons"] if "error_during_execution" not in r]
         if missing and verdict["verdict"] in ("completed", "completed_with_issues"):
             verdict["verdict"] = "completed_with_issues"
-            verdict["issues"] = [f"Missing: {completeness.summary(missing)}"] + [f"  {m}" for m in missing[:10]] \
+            verdict["issues"] = [f"Still open: {completeness.summary(missing)}"] + [f"  {m}" for m in missing[:12]] \
                 + verdict["issues"]
+        if rstat.get("routes"):
+            n_ok, n_all = rstat.get("ok_routes", 0), len(rstat["routes"])
+            line = f"routes: {n_ok} of {n_all} load in the browser"
+            (verdict["reasons"] if n_ok == n_all else verdict["issues"]).insert(0, line)
         max_rounds = int(cfg.get("fix_rounds", 2) or 0)
         # the UI/UX review round and the completion rounds are not issue rounds
         used = fix_round - int(getattr(rec, "review_rounds", 0)) - int(getattr(rec, "completion_rounds", 0) or 0)

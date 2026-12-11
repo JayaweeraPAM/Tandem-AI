@@ -1,0 +1,117 @@
+Build NexusFlow — Premium React SaaS Project Management Application
+
+Act as a senior frontend engineer, React architect and premium SaaS UI/UX designer.
+
+Build a complete, functional, production-quality project management application named NexusFlow.
+
+This must be a real React application with reusable components, working interactions, proper state management and a complete project structure. Do not create a static HTML mockup.
+
+1. Technology stack
+
+- React
+- Vite
+- JavaScript or TypeScript
+- Modern CSS or Tailwind CSS
+- React Router for navigation
+- Lucide React for icons
+- Recharts for analytics
+- LocalStorage for persistent data when no backend is configured
+
+Install and configure all required dependencies.
+
+2. Design direction
+
+Create a premium SaaS experience inspired by Linear, Notion and modern enterprise dashboards.
+
+Visual requirements:
+
+- Sophisticated, minimal and professional interface.
+- Excellent typography and visual hierarchy.
+- Beautiful dark and light themes.
+- Fully responsive desktop, tablet and mobile layouts.
+
+3. Application layout
+
+Create a persistent sidebar containing:
+
+- Overview
+- My Tasks
+- Projects
+- Kanban Board
+- Calendar
+- Analytics
+- Team
+- Settings
+
+Include a top navigation bar with:
+
+- Global search
+- Notifications
+- Theme switcher
+- User profile menu
+- Create New button
+
+4. Required pages and functionality
+
+Dashboard
+
+- Total projects and active tasks.
+- Recent activity feed.
+
+Projects
+
+- Display projects in attractive cards and list views.
+- Create, edit and delete projects.
+
+Kanban Board
+
+- Columns: Backlog, To Do, In Progress, Review and Done.
+- Drag-and-drop task movement.
+
+My Tasks
+
+- Personal task management.
+- Task details panel.
+
+Calendar
+
+- Monthly and weekly calendar views.
+
+Analytics
+
+- Project completion statistics.
+- Interactive charts with useful tooltips.
+
+Team
+
+- Team member profiles.
+
+Settings
+
+- User profile settings.
+- Dark/light theme.
+
+5. Real interactions
+
+All major controls must work.
+
+6. React architecture
+
+Suggested structure:
+
+- src/components/
+- src/pages/
+- src/layouts/
+- src/hooks/
+- src/context/
+- src/services/
+- src/utils/
+- src/data/
+- src/styles/
+
+7. Quality and validation
+
+After implementation:
+
+1. Install all dependencies.
+2. Start the Vite development server.

@@ -169,3 +169,51 @@ def merge(ws, html_name: str = "index.html") -> List[str]:
     except OSError:
         pass
     return notes
+
+
+# ── apps (React / Vite...): a design-system stylesheet the app keeps ──────────────────────────────────────
+APP_CSS = "app-ui.css"
+APP_TARGET = "src/styles/tandem-ui.css"
+APP_IMPORT = "import './styles/tandem-ui.css';"
+
+
+def app_contract() -> str:
+    return (HERE / "app-contract.md").read_text(encoding="utf-8")
+
+
+def install_app(ws, brief: Optional[dict] = None, image_result: Optional[dict] = None) -> str:
+    """Write src/styles/tandem-ui.css (Tandem's app design system, with the brief's tokens) into the project.
+    Unlike the static kit it stays in the app: the app imports it from main.jsx. Returns the path written."""
+    from coding_engine.completeness import project_root
+    css = (HERE / APP_CSS).read_text(encoding="utf-8")
+    if brief:
+        import design_brief
+        css = design_brief.apply_tokens(css, brief, image_result)
+    target = project_root(ws) / APP_TARGET
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(css, encoding="utf-8")
+    return str(target)
+
+
+def wire_app(ws) -> List[str]:
+    """After the coder: main.jsx imports the design system first (before any other stylesheet). Returns notes."""
+    from coding_engine.completeness import project_root
+    root = project_root(ws)
+    if not (root / APP_TARGET).is_file():
+        return []
+    for name in ("main.jsx", "main.tsx", "main.js", "index.jsx", "index.tsx"):
+        entry = root / "src" / name
+        if not entry.is_file():
+            continue
+        text = entry.read_text(encoding="utf-8", errors="replace")
+        if "tandem-ui.css" in text:
+            return []
+        lines = text.splitlines(keepends=True)
+        # before the first stylesheet import (the app's own CSS may override it), else after the last import
+        css_at = next((i for i, l in enumerate(lines) if re.match(r"\s*import\s+['\"][^'\"]+\.css['\"]", l)), None)
+        last_import = max((i for i, l in enumerate(lines) if re.match(r"\s*import\b", l)), default=-1)
+        at = css_at if css_at is not None else last_import + 1
+        lines.insert(at, APP_IMPORT + "\n")
+        entry.write_text("".join(lines), encoding="utf-8")
+        return [f"imported {APP_TARGET} in src/{name}"]
+    return []
