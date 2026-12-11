@@ -380,3 +380,28 @@ def test_react_goal_gets_no_base_kit():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "coding_engine", "spec.py"),
                encoding="utf-8").read()
     assert 'detect_stack(goal, hints) != "framework"' in src
+
+
+def test_local_context_window_reaches_claude_code():
+    env = cc_cli.build_env("m", "t", Path(tempfile.gettempdir()), context_tokens=65536)
+    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "65536"
+    assert int(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"]) <= 16384
+    assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW" not in cc_cli.build_env("m", "t", Path(tempfile.gettempdir()))
+
+
+def test_cut_off_writes_are_counted_until_one_lands():
+    from coding_engine.monitor_bridge import MonitorBridge
+    b = MonitorBridge("t", SimpleNamespace())
+    end = lambda done, lost: b.proxy_event({"kind": "request_end", "tool_calls": done, "discarded_tool_calls": lost})
+    end([], ["Write"]); end([], ["Write"])
+    assert b.lost_writes == 2
+    end(["Write"], [])
+    assert b.lost_writes == 0
+
+
+def test_framework_build_gets_no_premade_folders_and_root_rule():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec_src = open(os.path.join(root, "coding_engine", "spec.py"), encoding="utf-8").read()
+    assert 'detect_stack(goal, hints) == "framework" else' in spec_src
+    from coding_engine import claude_code_backend as be
+    assert "never in\n  a new subfolder" in be.SYSTEM_RULES and "npm create vite" in be.SYSTEM_RULES

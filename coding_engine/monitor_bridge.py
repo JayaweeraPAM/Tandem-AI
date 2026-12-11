@@ -56,6 +56,7 @@ class MonitorBridge:
         self._partial = False                      # saw stream_event: turns are built from it
         self.result: Optional[dict] = None
         self.malformed = 0
+        self.lost_writes = 0        # Write/Edit calls cut off by the output cap since the last one that landed
         self.tool_counts: Dict[str, int] = {}
         self.files_touched: Dict[str, str] = {}    # path -> created | edited
         self.errors = []
@@ -271,6 +272,11 @@ class MonitorBridge:
                  http_status=ev.get("http_status"), ttft_ms=ev.get("ttft_ms"), duration_ms=ev.get("duration_ms"),
                  error=ev.get("error") or "", stop_reason=ev.get("stop_reason"),
                  tool_calls=ev.get("tool_calls") or [], discarded_tool_calls=ev.get("discarded_tool_calls") or [])
+        done = [str(n) for n in (ev.get("tool_calls") or [])]
+        lost = [str(n) for n in (ev.get("discarded_tool_calls") or [])]
+        if any(n in ("Write", "Edit", "MultiEdit") for n in done):
+            self.lost_writes = 0
+        self.lost_writes += sum(1 for n in lost if n in ("Write", "Edit", "MultiEdit", "unknown"))
         tin, tout = ev.get("input_tokens"), ev.get("output_tokens")
         reported = bool(ev.get("usage_source"))
         self.upstream_tokens["requests"] += 1

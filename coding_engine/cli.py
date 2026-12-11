@@ -251,8 +251,47 @@ def build_argv(exe: str, model: str, session_id: str, resume: bool = False, flag
     return argv
 
 
+DEFAULT_LOCAL_CTX = 65536
+
+
+def upstream_context(timeout: float = 3.0) -> int:
+    """The context window of the proxy's upstream when it is a local llama.cpp server (its /props n_ctx), else
+    0 for a cloud upstream. Claude Code assumes a 200k window, so without this it never compacts before a 64k
+    local model overflows: the last Writes are cut off at ~1k tokens and the files are silently lost."""
+    try:
+        import json
+        import urllib.request
+        from proxy import config as pcfg
+        up = pcfg.UpstreamConfig().get()
+        base = str(up.get("base_url") or "").rstrip("/")
+        local = str(up.get("provider_id") or "") in ("llamacpp", "ollama", "lmstudio", "vllm") or             any(h in base for h in ("localhost", "127.0.0.1", "192.168.", "10.", "172."))
+        if not local:
+            return 0
+        root = base[:-3] if base.endswith("/v1") else base
+        try:
+            with urllib.request.urlopen(root + "/props", timeout=timeout) as r:
+                n = int((json.load(r).get("default_generation_settings") or {}).get("n_ctx") or 0)
+            if n > 0:
+                return n
+        except Exception:
+            pass
+        return DEFAULT_LOCAL_CTX
+    except Exception:
+        return 0
+
+
+def context_env(ctx: int) -> Dict[str, str]:
+    """Make Claude Code budget for the real window: compact before it fills and keep replies short enough
+    that a whole file still fits after the prompt."""
+    if not ctx:
+        return {}
+    out = max(4096, min(16000, ctx // 4))
+    return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(ctx), "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(ctx),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(out)}
+
+
 def build_env(model: str, token: str, cfg_dir: Path, api_timeout_s: int = 900,
-              parent: Optional[dict] = None) -> Dict[str, str]:
+              parent: Optional[dict] = None, context_tokens: int = 0) -> Dict[str, str]:
     parent = dict(os.environ if parent is None else parent)
     allow = {k.upper() for k in ENV_ALLOW}
     env = {k: v for k, v in parent.items() if k.upper() in allow}
@@ -279,4 +318,5 @@ def build_env(model: str, token: str, cfg_dir: Path, api_timeout_s: int = 900,
         "npm_config_progress": "false", "npm_config_fetch_retries": "2", "npm_config_fetch_timeout": "60000",
         "npm_config_prefer_offline": "true",
     })
+    env.update(context_env(context_tokens))
     return env

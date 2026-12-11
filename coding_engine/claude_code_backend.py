@@ -43,6 +43,10 @@ SYSTEM_RULES = """You are running inside Tandem AI as its coding engine, on a lo
 - Prefer small, verifiable steps. After writing code, install dependencies, run the project's tests and start
   the application briefly to check its main features. Start servers in the background and stop them again
   before you finish; never leave a process running.
+- The workspace IS the project root: package.json, index.html, vite.config.* and src/ go directly in it, never in
+  a new subfolder named after the app. Do not run scaffolders (`npm create vite`, `create-react-app`, `npx
+  degit`...): they make that subfolder or refuse a non-empty folder. Write package.json, vite.config.js,
+  index.html and src/main.jsx yourself (a few short files), then install. images/ is already at the root.
 - npm: run `npm install > npm-install.log 2>&1` ONCE as a background Bash command (run_in_background). It can be
   very slow on a slow connection (10+ minutes is normal), so WAIT for it: loop with `sleep 60; tail -n 5
   npm-install.log` (each call under 200 s), and repeat until the log ends with "added N packages" / "up to date"
@@ -395,7 +399,10 @@ class ClaudeCodeBackend(ExecutionBackend):
         argv = cc_cli.build_argv(pre["cli"]["path"], model, session_id, resume=bool(resume_session),
                                  flags=pre["cli"].get("flags") or (), append_prompt_file=prompt_file,
                                  tools=cc_cli.VISUAL_TOOLS if getattr(rec, "visual", False) else cc_cli.TOOLS)
-        env = cc_cli.build_env(model, proxy_manager.token(), cfg_dir)
+        ctx = cc_cli.upstream_context()
+        env = cc_cli.build_env(model, proxy_manager.token(), cfg_dir, context_tokens=ctx)
+        if ctx and not fix_round:
+            self._ui(rec, "log_terminal", f"Context window: {ctx:,} tokens (Claude Code compacts before it fills)", tag="info")
 
         bridge = MonitorBridge(spec.task_id, spec.ui, on_activity=lambda k, d="": self._activity(rec, k, d))
         if not fix_round:
@@ -765,6 +772,11 @@ class ClaudeCodeBackend(ExecutionBackend):
                 log.debug("kit wiring failed: %s", e)
         image_findings = self._repair_images(rec, ws, spec) if (cli_ok or page_ok) and not cancelled else []
         findings = (validation.static_findings(ws) + image_findings) if not cancelled else []
+        if getattr(bridge, "lost_writes", 0) and not cancelled:
+            # the run ended right after file writes the model could not finish: those files do not exist
+            findings.append(f"your last {bridge.lost_writes} file write(s) were cut off (the reply ran out of "
+                            "tokens) and were never saved: compare the plan with the files on disk and write each "
+                            "missing file now, one per Write, splitting a large file into smaller components")
         verdict = validation.validate(ws, spec.goal_type, result, exit_code, changes, tests, findings, cancelled)
         if getattr(rec, "timeout_reason", "") and fix_round > 0 and not cancelled:
             # a fix / browser round ran out of its own clock: the build from the earlier round is still there and

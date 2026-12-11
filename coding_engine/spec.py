@@ -105,7 +105,9 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
             log(f"Images: the Planner named none; searching {len(ui.image_needs)} from the content "
                 "(" + ", ".join(n["query"] for n in ui.image_needs[:6])
                 + (", ..." if len(ui.image_needs) > 6 else "") + ")")
-        made = handoff.scaffold_dirs(ui.current_workspace_path, getattr(ui, "file_map", None) or [])
+        # empty folders from the file map help a plain site; a React/Vite build makes its own tree, and an empty
+        # src/ at the root made the coder scaffold the real app into a subfolder instead (two src/ folders)
+        made = [] if agent_core.detect_stack(goal, hints) == "framework" else             handoff.scaffold_dirs(ui.current_workspace_path, getattr(ui, "file_map", None) or [])
         if made:
             log("Structure: created " + ", ".join(m + "/" for m in made))
         log("Images: fetching licensed photos for the design")
