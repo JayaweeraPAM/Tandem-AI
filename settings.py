@@ -64,6 +64,8 @@ DEFAULT_CODING_ENGINE = {
                "uiux_review": True,        # one extra round: Claude Code fixes what the browser check measured
                "browser_check": True,      # web builds: open the page at 375px and 1440px and measure it
                "review_timeout_min": 15,   # the clock for that one fix round
+               "completion_rounds": 3,     # rounds that write deliverables still missing (only while it gets closer)
+               "completion_timeout_min": 30,   # the clock for each completion round
                "stop_proxy_on_exit": True},
 }
 

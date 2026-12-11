@@ -47,6 +47,12 @@ SYSTEM_RULES = """You are running inside Tandem AI as its coding engine, on a lo
   a new subfolder named after the app. Do not run scaffolders (`npm create vite`, `create-react-app`, `npx
   degit`...): they make that subfolder or refuse a non-empty folder. Write package.json, vite.config.js,
   index.html and src/main.jsx yourself (a few short files), then install. images/ is already at the root.
+- Build EVERYTHING the request and the spec's "Deliverables checklist" name; Tandem checks every line afterwards
+  and sends back what is missing. Order: data and state, then the layout and the router with a route for EVERY
+  page (each pointing at a real page file), then the pages one by one, polish last. One component per file, each
+  under ~250 lines (split a big page into child components). Before you finish, compare the checklist with the
+  files using Glob/Grep (do not Read whole files back) and write anything still missing. Never leave a page as
+  "coming soon" or a stub.
 - npm: run `npm install > npm-install.log 2>&1` ONCE as a background Bash command (run_in_background). It can be
   very slow on a slow connection (10+ minutes is normal), so WAIT for it: loop with `sleep 60; tail -n 5
   npm-install.log` (each call under 200 s), and repeat until the log ends with "added N packages" / "up to date"
@@ -382,6 +388,7 @@ class ClaudeCodeBackend(ExecutionBackend):
             except Exception:
                 wanted = True
             rec.visual = visual
+            rec.completion_rounds, rec.completion_prev = 0, None
             rec.skill_gate = {"on": bool(skill_dir) and visual and wanted and not resume_session, "loaded": False,
                               "denials": 0}
         rules = SYSTEM_RULES
@@ -586,6 +593,25 @@ class ClaudeCodeBackend(ExecutionBackend):
                      output=msg[-1500:])
         return [f"image: {f}" for f in rep.get("findings") or []]
 
+    def _completeness(self, rec, ws, spec):
+        """(missing, items): the deliverables checklist against the workspace. Never raises."""
+        from monitor import bus
+        try:
+            from . import completeness
+            items = getattr(rec, "manifest", None)
+            if items is None:                         # no spec: at least the folders the user listed
+                items = rec.manifest = completeness.manifest(None, spec.goal)
+            if not items:
+                return [], []
+            missing = completeness.check(ws, items)
+        except Exception as e:
+            log.debug("completeness check failed: %s", e)
+            return [], []
+        bus.emit("validation", "coder", source="tandem", check="completeness", ok=not missing,
+                 output=(f"{len(items) - len(missing)} of {len(items)} deliverables present"
+                         + ("; missing: " + "; ".join(missing) if missing else ""))[:1500])
+        return missing, items
+
     def _plan(self, rec, ws):
         """The Planner's build spec (coding_engine/spec.py). Returns the spec dict, None when the Planner could
         not help (the task goes on from the goal alone), or 'cancelled' when the user declined the spec."""
@@ -597,6 +623,7 @@ class ClaudeCodeBackend(ExecutionBackend):
         sp = build_spec.build(ui, rec.spec.goal, rec.spec.goal_type, rec.spec.hints,
                               log=lambda s: self._ui(rec, "log_terminal", s, tag="info"), engine="claude_code")
         rec.kit = bool(sp.get("kit"))
+        rec.manifest = sp.get("deliverables") if sp.get("ok") else None      # completeness checklist
         if not sp.get("ok"):
             self._ui(rec, "log_terminal", f"⚠ No build spec: {sp.get('error')}. Claude Code works from the goal alone.",
                      tag="error")
@@ -777,6 +804,24 @@ class ClaudeCodeBackend(ExecutionBackend):
             findings.append(f"your last {bridge.lost_writes} file write(s) were cut off (the reply ran out of "
                             "tokens) and were never saved: compare the plan with the files on disk and write each "
                             "missing file now, one per Write, splitting a large file into smaller components")
+        missing, items = self._completeness(rec, ws, spec) if not cancelled else ([], [])
+        done_c = int(getattr(rec, "completion_rounds", 0) or 0)
+        prev_c = getattr(rec, "completion_prev", None)
+        max_c = int(cfg.get("completion_rounds", 3) or 0)
+        from . import completeness
+        if rec.session_id and completeness.should_continue(missing, done_c, prev_c, max_c):
+            # the app is not finished: resume the same session (with a fresh clock, also after a timeout) until
+            # every deliverable exists - as long as each round gets closer
+            rec.completion_rounds, rec.completion_prev = done_c + 1, len(missing)
+            rec.timeout_reason = ""
+            rec.round_timeout_min = int(cfg.get("completion_timeout_min") or 30)
+            note = (f"Completeness: {len(missing)} of {len(items)} deliverables missing or unfinished "
+                    f"({completeness.summary(missing, 4)}); Claude Code writes them (round {done_c + 1} of {max_c}).")
+            self._ui(rec, "log_terminal", note + "\n" + "\n".join(f"  • {m}" for m in missing), tag="info")
+            self._ui(rec, "engine_note", note)
+            self._ui(rec, "engine_activity", "fixing", f"completing {len(missing)} missing deliverable(s)")
+            rec.metrics.setdefault("completion_rounds", []).append({"round": done_c + 1, "missing": len(missing)})
+            return self._run(rec, rec.session_id, fix_round + 1, completeness.completion_prompt(missing, len(items)))
         verdict = validation.validate(ws, spec.goal_type, result, exit_code, changes, tests, findings, cancelled)
         if getattr(rec, "timeout_reason", "") and fix_round > 0 and not cancelled:
             # a fix / browser round ran out of its own clock: the build from the earlier round is still there and
@@ -792,8 +837,13 @@ class ClaudeCodeBackend(ExecutionBackend):
             verdict["reasons"].insert(0, rec.timeout_reason)
             # 'error_during_execution' here is only Tandem ending the process; the timeout already says why
             verdict["reasons"] = [r for r in verdict["reasons"] if "error_during_execution" not in r]
+        if missing and verdict["verdict"] in ("completed", "completed_with_issues"):
+            verdict["verdict"] = "completed_with_issues"
+            verdict["issues"] = [f"Missing: {completeness.summary(missing)}"] + [f"  {m}" for m in missing[:10]] \
+                + verdict["issues"]
         max_rounds = int(cfg.get("fix_rounds", 2) or 0)
-        used = fix_round - int(getattr(rec, "review_rounds", 0))      # the UI/UX review round is not an issue round
+        # the UI/UX review round and the completion rounds are not issue rounds
+        used = fix_round - int(getattr(rec, "review_rounds", 0)) - int(getattr(rec, "completion_rounds", 0) or 0)
         if (verdict["verdict"] == "completed_with_issues" and verdict.get("cli_ok") and not cancelled
                 and used < max_rounds and (verdict.get("findings") or [t for t in tests if not t.get("ok")])
                 and not getattr(rec, "timeout_reason", "")):

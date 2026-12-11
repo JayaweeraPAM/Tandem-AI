@@ -132,6 +132,13 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
         text = _kit_markdown(ui, goal_type, hints, plan, wf, b, img)
     else:
         text = _full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual)
+    # the deliverables checklist: what Tandem checks after the coder (coding_engine/completeness.py)
+    from . import completeness
+    ui.acceptance_text = wf.get("acceptance", "")
+    deliverables = completeness.manifest(ui, goal, kit=kit, plan=plan)
+    ui.deliverables = deliverables
+    if deliverables:
+        text = text.rstrip() + "\n\n" + completeness.markdown(deliverables)
     files = list(dict.fromkeys(f for s in plan.steps for f in (s.files or [])))
     path: Optional[Path] = None
     try:
@@ -141,6 +148,7 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
     except OSError:
         path = None
     return {"ok": True, "markdown": text, "path": str(path) if path else "", "visual": visual, "kit": kit,
+            "deliverables": deliverables,
             "plan_steps": len(plan.steps), "files": files,
             "file_map": len(getattr(ui, "file_map", None) or []), "ui_brief": bool(getattr(ui, "ui_brief", None)), "wireframe": wf.get("wireframe", ""),
             "fonts": (b or {}).get("fonts") if visual and b else None,
