@@ -5,6 +5,7 @@ Images are sent in each provider's native shape: Ollama `images: [b64]`, OpenAI-
 Anthropic `image` blocks."""
 from __future__ import annotations
 
+import threading
 import base64
 import json
 import re
@@ -159,12 +160,19 @@ def ask(prompt: str, imgs: List[bytes], max_tokens: int = 1500, mime: str = "ima
     if est:
         tin, tout = estimate_tokens(prompt), estimate_tokens(res.text or "")
     ask.last_thinking = getattr(res, "thinking", "") or ""
+    _tls.thinking = ask.last_thinking
     bus.end_call(cid, ROLE, True, res.text or "", getattr(res, "thinking", "") or "", tin, tout,
                  total_ms=res.latency_ms or (time.time() - t0) * 1000, estimated=est)
     return res.text or "", ""
 
 
 ask.last_thinking = ""
+_tls = threading.local()          # photos are chosen on several threads: each keeps its own reasoning and alt
+
+
+def thread_alt() -> str:
+    """The alt text of the last successful choose() on THIS thread."""
+    return getattr(_tls, "alt", "")
 
 
 def test() -> str:
@@ -199,13 +207,16 @@ def choose(previews: List[bytes], need: dict, palette: dict) -> Optional[int]:
               'under 120 characters>"}')
     if choose.misses >= MAX_MISSES:            # this model keeps failing to answer: stop paying for it this run
         return None
+    _tls.__dict__.pop("thinking", None)
+    _tls.alt = ""
     text, err = ask(prompt, previews, 1500)   # reasoning models think first: 200 tokens left no room to answer
     d = _json(text) if not err else None
     if not d and not err:
-        d = _json_last(ask.last_thinking)      # the answer written at the end of the reasoning
+        thinking = _tls.__dict__.pop("thinking", None)
+        d = _json_last(ask.last_thinking if thinking is None else thinking)   # the answer at the end of the reasoning
     if d and isinstance(d.get("best"), int) and 0 <= d["best"] < len(previews):
         choose.misses = 0
-        choose.last_alt = str(d.get("alt") or "")[:140]
+        choose.last_alt = _tls.alt = str(d.get("alt") or "")[:140]
         return d["best"]
     choose.misses += 1
     if choose.misses == MAX_MISSES:

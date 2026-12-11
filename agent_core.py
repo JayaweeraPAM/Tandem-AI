@@ -2378,18 +2378,20 @@ def _vision_pick(cands, need, palette):
     import vision
     if not vision.configured():
         return None
-    previews = []
-    for c in cands[:6]:
-        try:
-            previews.append(images.http_get(c.preview, {}))
-        except Exception:
-            return None
+    from concurrent.futures import ThreadPoolExecutor
+    try:                                       # the 6 previews at once, not one after another
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            previews = list(pool.map(lambda c: images.http_get(c.preview, {}), cands[:6]))
+    except Exception:
+        return None
     i = vision.choose(previews, need, palette)
-    _vision_pick.last_alt = vision.choose.last_alt if i is not None else ""
+    _vision_pick.last_alt = vision.thread_alt() if i is not None else ""
+    _vision_pick.state.alt = _vision_pick.last_alt
     return i
 
 
 _vision_pick.last_alt = ""
+_vision_pick.state = __import__("threading").local()     # per-thread alt: images.process runs needs in parallel
 
 
 def _fetch_images(ui, limit: int = design_brief.MAX_NEEDS) -> None:

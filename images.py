@@ -32,6 +32,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -753,7 +754,10 @@ def is_collage(img) -> bool:
     return bool((cols and rows) or gutter(cols) or gutter(rows))
 
 
-def _attempts(need, queries, providers, palette, vision, used, log):
+_NOLOCK = threading.Lock()
+
+
+def _attempts(need, queries, providers, palette, vision, used, log, lock=None):
     """(query, provider, candidate) to try in order: each query everywhere, most specific first. A promotional
     pick waits until every query had its chance (the first one is kept as a last resort); photos already used are
     skipped."""
@@ -765,15 +769,27 @@ def _attempts(need, queries, providers, palette, vision, used, log):
             except Exception as e:
                 log(f"images: {prov.terms.name} search failed for {need['id']}: {prov.scrub(e)[:120]}")
                 continue
-            cands = [c for c in cands if (prov.pid, c.id) not in used]
-            c = pick(cands, {**need, "query": query}, palette, vision)
-            if not c:
-                continue
-            if promotional(c):
-                backup.append((query, prov, c))
-                continue
-            yield query, prov, c
+            # up to 3 picks from one search: another photo need (running at the same time) may take the first
+            # pick while it downloads, or it may be a duplicate / collage, and the next best is usually fine
+            tries = 0
+            while tries < 3:
+                cands = [c for c in cands if (prov.pid, c.id) not in used]
+                c = pick(cands, {**need, "query": query}, palette, vision)
+                if not c:
+                    break
+                if promotional(c):
+                    backup.append((query, prov, c))
+                    break
+                with (lock or _NOLOCK):           # reserve it now, so a parallel need never downloads it too
+                    if (prov.pid, c.id) in used:
+                        continue                  # taken while we were choosing: choose again (not a try)
+                    used.add((prov.pid, c.id))
+                tries += 1
+                yield query, prov, c
     yield from backup[:1]
+
+
+PARALLEL = 4                                # photos fetched at the same time (free vision APIs allow ~20/min)
 
 
 def process(ws, needs: List[dict], palette: dict, providers: Optional[List[ImageProvider]] = None,
@@ -792,7 +808,13 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
     used: set = set()                       # (provider, id): one photo is never shown for two different needs
     hashes: list = []                       # and never the same picture under two ids (near-duplicate pixels)
     todo = needs[:limit]
-    for i, need in enumerate(todo, 1):
+    lock = threading.Lock()                 # guards used / hashes / credits / the progress count
+    started = [0]
+
+    def one(need):
+        with lock:
+            started[0] += 1
+            i = started[0]
         if progress:
             try:
                 progress(i, len(todo), need)
@@ -802,25 +824,29 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
         need = {**need, "id": nid}
         res = None
         queries = search_queries(need)
-        for query, prov, c in _attempts(need, queries, providers, palette, vision, used, log):
+        for query, prov, c in _attempts(need, queries, providers, palette, vision, used, log, lock):
             try:
                 raw = prov.download(c, 960) if prov.terms.hotlink else prov.download(c, 1600)
                 img = Image.open(io.BytesIO(raw)).convert("RGB")
             except Exception as e:
                 log(f"images: download failed for {nid} ({prov.terms.name}): {prov.scrub(e)[:120]}")
                 continue
-            used.add((prov.pid, c.id))                                 # never offered again, kept or not
             h = ahash(img)
-            if near_duplicate(h, hashes):
+            collage = need.get("purpose") != "hero" and is_collage(img)
+            with lock:                      # (_attempts reserved the photo in `used` when it was chosen)
+                dup = not collage and near_duplicate(h, hashes)
+                if not (dup or collage):
+                    hashes.append(h)
+            if dup:
                 log(f"images: {nid}: skipped a near-duplicate of a photo already on the page")
                 continue
-            if need.get("purpose") != "hero" and is_collage(img):
+            if collage:
                 log(f"images: {nid}: skipped a collage (several photos in one)")
                 continue
-            hashes.append(h)
             ratio = img.height / max(1, img.width)
             lic = prov.license_info(c)
-            vis_alt = getattr(vision, "last_alt", "") if vision else ""      # Vision model alt text when it chose
+            st = getattr(vision, "state", None) if vision else None         # Vision model alt text when it chose
+            vis_alt = (getattr(st, "alt", "") if st is not None else getattr(vision, "last_alt", "")) if vision else ""
             alt = (vis_alt or need.get("alt_hint") or c.description or need.get("query", "")).strip()[:140]
             overlay = ""
             if need.get("text_overlay") or need.get("purpose") == "hero":
@@ -844,14 +870,22 @@ def process(ws, needs: List[dict], palette: dict, providers: Optional[List[Image
                     parts.append(f"images/{nid}-{w}.jpg {w}w")
                 srcset, src, w0 = ", ".join(parts), f"images/{nid}-{widths[-1]}.jpg", widths[-1]
             prov.on_use(c)
-            used.add((prov.pid, c.id))
             res = ImageResult(nid, need.get("purpose", ""), src, srcset, w0, round(w0 * ratio), alt, prov.pid,
                               lic["credit_html"], overlay)
-            credits.append((nid, lic))
+            with lock:
+                credits.append((nid, lic))
             break
         if res is None:
             res = _fallback_svg(ws, need, palette)
-        out[nid] = res
+        return nid, res
+
+    # several photos at once: each one is mostly waiting on a search, a download or the vision model
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=max(1, min(PARALLEL, len(todo)))) as pool:
+        for nid, res in pool.map(one, todo):          # map keeps the needs' order in the result
+            out[nid] = res
+    order = {k: i for i, k in enumerate(out)}
+    credits.sort(key=lambda x: order.get(x[0], 0))     # threads finish in any order: keep the page order
     if credits:
         lines = ["# Image credits", "", "| image | source | author | license | link |", "|---|---|---|---|---|"]
         for nid, lic in credits:

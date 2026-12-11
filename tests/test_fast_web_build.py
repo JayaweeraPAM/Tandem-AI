@@ -405,3 +405,38 @@ def test_framework_build_gets_no_premade_folders_and_root_rule():
     assert 'detect_stack(goal, hints) == "framework" else' in spec_src
     from coding_engine import claude_code_backend as be
     assert "never in\n  a new subfolder" in be.SYSTEM_RULES and "npm create vite" in be.SYSTEM_RULES
+
+
+def test_photos_are_fetched_in_parallel_without_sharing_a_photo(tmp_path):
+    import time as _t
+    import images
+    from PIL import Image
+
+    def jpg(seed):                                       # distinct, non-flat pictures (no near-duplicate hit)
+        import random
+        from PIL import ImageFilter
+        rnd = random.Random(seed)                         # distinct blobs, blurred smooth (no collage edges)
+        im = Image.new("RGB", (40, 30))
+        im.putdata([tuple(rnd.randrange(256) for _ in range(3)) for _ in range(40 * 30)])
+        im = im.resize((400, 300), Image.BICUBIC).filter(ImageFilter.GaussianBlur(12))
+        b = io.BytesIO(); im.save(b, "JPEG"); return b.getvalue()
+    pics = {str(i): jpg(i + 1) for i in range(8)}
+
+    class Slow(images.ImageProvider):
+        pid = "openverse"
+        def search(self, query, orientation="landscape", count=6):
+            _t.sleep(0.6)                                # a slow network search
+            return [images.Candidate("openverse", str(i), 2000, 1500, "p", "f", description=query) for i in range(8)]
+        def download(self, c, width):
+            return pics[c.id]
+        def license_info(self, c):
+            return {"provider": "Openverse", "author": "a", "license": "CC0", "page": "", "credit_html": "x"}
+
+    needs = [{"id": f"card-{i}", "query": f"thing {i}", "purpose": "card"} for i in range(4)]
+    t = _t.time()
+    res = images.process(tmp_path, needs, {"text": "#ffffff", "bg": "#000000"}, [Slow("")], limit=4)
+    took = _t.time() - t
+    srcs = [r.src for r in res["images"].values()]
+    assert list(res["images"]) == [n["id"] for n in needs]           # page order kept
+    assert not res["fallbacks"] and len(set(srcs)) == 4, srcs        # every card its own photo
+    assert took < 4 * 0.6, f"needs ran one after another ({took:.1f}s)"
