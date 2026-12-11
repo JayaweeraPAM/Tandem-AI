@@ -120,7 +120,7 @@ class MonitorBridge:
             self._call = {"cid": cid, "t0": time.time(), "ttft": None, "text": "", "thinking": "",
                           "usage": {}, "stop": ""}
             self.on_activity("turn", str(self.turns))
-            self._ui("engine_activity", "thinking", f"turn {self.turns} · loading model to GPU memory")
+            self._ui("engine_activity", "loading", f"turn {self.turns} · loading model to GPU memory")
         elif et == "content_block_delta" and self._call:
             d = e.get("delta") or {}
             if self._call["ttft"] is None and d.get("type") in ("text_delta", "thinking_delta", "input_json_delta"):
@@ -258,9 +258,49 @@ class MonitorBridge:
             return          # the CLI notes a non-Anthropic model name; expected with a local model
         bus.emit("cc_stderr", ROLE, source="claude_code", text=_short(line, 1000))
 
+    def _rel(self, path: str) -> str:
+        """A path as the user knows it: relative to the workspace, forward slashes."""
+        p = str(path or "").replace("\\", "/")
+        ws = str(getattr(self.ui, "current_workspace_path", "") or "").replace("\\", "/").rstrip("/")
+        if ws and p.lower().startswith(ws.lower() + "/"):
+            return p[len(ws) + 1:]
+        parts = [x for x in p.split("/") if x]
+        return "/".join(parts[-3:]) if len(parts) > 3 else p
+
+    def progress(self, ev: dict) -> None:
+        """Live state of the reply the proxy is still receiving (it buffers tool calls until they are complete,
+        so Claude Code itself sees nothing until the whole file has been written)."""
+        turn = f"turn {max(1, self.turns)}"
+        ph = ev.get("phase")
+        if ph == "thinking":
+            n = int(ev.get("chars") or 0)
+            self._ui("engine_activity", "thinking", f"{turn} · thinking · "
+                     + (f"{n / 1000:.1f}k chars" if n >= 1000 else f"{n} chars"))
+        elif ph == "text":
+            self._ui("engine_activity", "writing", f"{turn} · writing a reply")
+        elif ph == "tool":
+            name, path = str(ev.get("name") or ""), self._rel(ev.get("path") or "")
+            lines = int(ev.get("lines") or 0)
+            if name == "Write":
+                detail = f"writing {path or 'a file'}" + (f" · {lines + 1} lines" if lines else "")
+                self._ui("engine_activity", "coding", f"{turn} · {detail}")
+            elif name in ("Edit", "MultiEdit", "NotebookEdit"):
+                self._ui("engine_activity", "coding", f"{turn} · editing {path or 'a file'}")
+            elif name == "Bash":
+                self._ui("engine_activity", "running", f"{turn} · preparing a command")
+            elif name in ("Read", "Grep", "Glob"):
+                self._ui("engine_activity", "reading", f"{turn} · {name.lower()} {path}".rstrip())
+            else:
+                self._ui("engine_activity", "working", f"{turn} · preparing {name or 'a tool call'}")
+
     def proxy_event(self, ev: dict) -> None:
         kind = ev.get("kind")
+        if kind == "progress":
+            self.progress(ev)
+            return
         if kind == "request_start":
+            # the next model call: from here until its first token the GPU is processing the prompt
+            self._ui("engine_activity", "loading", f"turn {max(1, self.turns)} · loading model to GPU memory")
             bus.emit("proxy_request", ROLE, source="proxy", phase="start", request_id=ev.get("id"),
                      upstream_model=ev.get("upstream_model"), provider=ev.get("provider"), stream=ev.get("stream"),
                      n_messages=ev.get("n_messages"), n_tools=ev.get("n_tools"), max_tokens=ev.get("max_tokens"))

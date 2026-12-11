@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import AsyncIterator, Callable, Dict, Optional
 
@@ -20,6 +21,38 @@ from .anthropic_adapter import (discarded_notice, new_message_id, new_tool_id, p
                                 stop_reason, usage_from_openai)
 
 PING_EVERY = 5.0
+PROGRESS_EVERY = 0.75
+# set by proxy/server.create_app: (record, info) -> publish a "progress" event. Tool-call arguments and reasoning
+# are buffered here until the reply ends, so without it the client cannot tell "waiting for the first token"
+# from "writing a 300-line file".
+PROGRESS: Optional[Callable[[dict, dict], None]] = None
+_PATH_RX = re.compile(r'"(?:file_path|path|notebook_path)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+
+
+def tool_progress(name: str, args: str) -> dict:
+    """What a tool call being streamed is doing so far: its name, the file it targets, lines written."""
+    info = {"phase": "tool", "name": name or "", "chars": len(args or "")}
+    m = _PATH_RX.search(args or "")
+    if m:
+        try:
+            info["path"] = json.loads('"' + m.group(1) + '"')
+        except ValueError:
+            info["path"] = m.group(1)
+    info["lines"] = (args or "").count("\\n")
+    return info
+
+
+def _progress(record: dict, info: dict, state: dict, force: bool = False) -> None:
+    if PROGRESS is None:
+        return
+    now = time.monotonic()
+    if not force and now - state.get("t", 0.0) < PROGRESS_EVERY:
+        return
+    state["t"] = now
+    try:
+        PROGRESS(record, info)
+    except Exception:
+        pass
 
 
 def sse(event: str, data: dict) -> str:
@@ -95,6 +128,7 @@ async def openai_to_anthropic_sse(lines: AsyncIterator[str], requested_model: st
     reasoning_chars = text_chars = 0
     last_out = time.monotonic()
     error = None
+    prog: dict = {}
     try:
         while True:
             try:
@@ -137,16 +171,20 @@ async def openai_to_anthropic_sse(lines: AsyncIterator[str], requested_model: st
                 r = delta.get("reasoning_content") or delta.get("reasoning")
                 if r:
                     reasoning_chars += len(r)
-                    if record.get("ttft_ms") is None:
+                    first = record.get("ttft_ms") is None
+                    if first:
                         record["ttft_ms"] = int((time.monotonic() - t0) * 1000)
                         if on_first_token:
                             on_first_token()
+                    _progress(record, {"phase": "thinking", "chars": reasoning_chars}, prog, force=first)
                 txt = delta.get("content")
                 if txt:
-                    if record.get("ttft_ms") is None:
+                    first = record.get("ttft_ms") is None
+                    if first:
                         record["ttft_ms"] = int((time.monotonic() - t0) * 1000)
                         if on_first_token:
                             on_first_token()
+                    _progress(record, {"phase": "text", "chars": text_chars + len(txt)}, prog, force=first)
                     if not text_open:
                         idx += 1
                         text_open = True
@@ -161,7 +199,10 @@ async def openai_to_anthropic_sse(lines: AsyncIterator[str], requested_model: st
                         record["ttft_ms"] = int((time.monotonic() - t0) * 1000)
                         if on_first_token:
                             on_first_token()
+                    first = not tools.calls
                     tools.feed(tc)
+                    cur = tools.calls[max(tools.calls)]
+                    _progress(record, tool_progress(cur.get("name") or "", cur.get("args") or ""), prog, force=first)
             if time.monotonic() - last_out >= PING_EVERY:
                 yield sse("ping", {"type": "ping"})
                 last_out = time.monotonic()

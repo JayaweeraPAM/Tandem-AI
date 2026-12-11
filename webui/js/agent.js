@@ -83,7 +83,7 @@
 
   /* ── live activity: spinning logo + what the engine is doing now, while a run is active ──────────────── */
   const PHASES = {
-    starting: ["Starting", "rocket"], thinking: ["Thinking", "brain"], writing: ["Writing", "message-square-text"],
+    starting: ["Starting", "rocket"], loading: ["Loading model", "cpu"], thinking: ["Thinking", "brain"], writing: ["Writing", "message-square-text"],
     coding: ["Coding", "code-xml"], reading: ["Reading files", "file-search"], running: ["Running a command", "square-terminal"],
     validating: ["Validating", "shield-check"], fixing: ["Fixing what Tandem found", "wrench"], planning: ["Planning", "list-checks"], images: ["Finding photos", "image"], working: ["Working", "sparkles"],
   };

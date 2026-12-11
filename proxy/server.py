@@ -44,6 +44,9 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
     up = upstream or config.UpstreamConfig()
     token_of = token_fn or config.client_token
     reqlog = RequestLog()
+    from . import streaming as _streaming
+    # live progress of a streamed reply (thinking, which file is being written) for the Agent window
+    _streaming.PROGRESS = lambda rec, info: reqlog.publish("progress", {"id": rec.get("id"), **info})
     started = time.time()
     app.state.reqlog = reqlog
     app.state.upstream = up
