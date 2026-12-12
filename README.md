@@ -6,7 +6,7 @@ own hardware. Cloud providers are optional.
 
 > **Beta.** Windows only. Tested mainly with llama.cpp. Expect rough edges and please report them.
 
-![Tandem AI building a React app: agents, live coder status, files and the OpenRouter account](docs/screenshots/home.webp)
+![Tandem AI building a React app: agents, live coder status, files and the OpenRouter account](docs/screenshots/live-build.webp)
 
 ## What it does
 
