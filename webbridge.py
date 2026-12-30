@@ -16,11 +16,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import llm
+from providers import is_free_id
 import redact
 import settings as _settings
 from config import WORKSPACE_ROOT
 
-GOAL_TYPES = ["Write code", "Fix bug", "Refactor", "Research", "Web Design"]
+GOAL_TYPES = ["Write code", "Fix bug", "Refactor", "Research", "Web Design", "Full-stack app"]
 RUN_MODES = {"review": "Review plan then run", "auto": "Auto-run"}
 ENGINES = {"solo": "Solo", "trio": "Trio", "team": "Team"}
 RECOMMENDED_CODER = "qwen2.5-coder:7b-instruct-q4_K_M"
@@ -129,6 +130,16 @@ class WebDelegate:
 
     def engine_stream_end(self, turn: int):
         self.ev.push("engine_stream_end", turn=int(turn))
+
+    def engine_code(self, key: str, tool: str, path: str, text: str, state: str):
+        """The code Claude Code is writing. state: live (text is the next piece), done (text is all of it) or
+        cut (the call never completed, nothing was saved)."""
+        self.ev.push("engine_code", key=str(key), tool=str(tool), path=redact.redact(str(path)),
+                     text=redact.redact(str(text)), state=state)
+
+    def engine_agent(self, **a):
+        """One subagent of Claude Code: its card in the Agent view is updated in place (key: id)."""
+        self.ev.push("engine_agent", **json.loads(redact.redact(json.dumps(a, default=str))))
 
     def engine_result(self, **data):
         """The Claude Code task's verdict as Tandem validated it (Agent view timeline)."""
@@ -275,6 +286,8 @@ class Api:
         try:                                   # session log (logs/session-*.jsonl), as the Tk window does
             from monitor import bus
             bus.open_session()
+            import provider_usage
+            provider_usage.open_store()
         except Exception:
             pass
         self._orphans = []
@@ -490,6 +503,32 @@ class Api:
         return [{"id": pid, "name": c.name, "local": c.local, "kind": c.kind}
                 for pid, c in llm.configs().items() if c.enabled]
 
+    # ── usage per provider (title bar) ───────────────────────────────────────────────────────
+    def provider_usage(self) -> List[dict]:
+        """Every provider with what Tandem counted and the last rate limits it reported. No network."""
+        import provider_usage as pu
+        import providers as P
+        import secrets_store
+        now, out = time.time(), []
+        for pid, c in llm.configs().items():
+            seen = P.rate_limits.get(pid) or {}
+            limits = {k: v for k, v in seen.items() if isinstance(v, dict) and v["limit"] > 0
+                      and v["reset_at"] and v["reset_at"] > now}          # a window that has reset says nothing
+            has_key = bool(c.needs_key and secrets_store.has_key(pid))
+            out.append({"id": pid, "name": c.name, "local": c.local, "enabled": c.enabled, "needs_key": c.needs_key,
+                        "has_key": has_key, "status": llm.status.get(pid, ("",))[0], "usage": pu.summary(pid),
+                        "limits": limits, "has_account": pu.has_account(pid) and has_key})
+        return out
+
+    def provider_account(self, pid: str) -> dict:
+        """The balance the provider itself reports (blocking: one or two requests)."""
+        import provider_usage as pu
+        import secrets_store
+        cfg = llm.configs().get(pid)
+        if cfg is None:
+            return {"ok": False, "error": f"Unknown provider {pid}"}
+        return pu.account(cfg, secrets_store.get_key(pid))
+
     def models(self, pid: str) -> List[str]:
         models = llm.models_for(pid)
         if not models:
@@ -508,18 +547,18 @@ class Api:
             return {"ok": False, "models": [], "error": f"Unknown provider {pid}"}
         cached = llm.models_for(pid)
         if cached and not refresh and not cfg.local:
-            return {"ok": True, "models": [{"id": m, "context": None, "free": m.endswith(":free"), "price_in": None,
+            return {"ok": True, "models": [{"id": m, "context": None, "free": is_free_id(m), "price_in": None,
                                             "price_out": None, "size_gb": None} for m in cached[:2000]]}
         try:
             info = llm.fetch_models_info(pid)
             return {"ok": True, "models": info[:2000]}
         except Exception as e:
             msg = redact.redact(str(getattr(e, "message", e)))
-            return {"ok": False, "error": msg, "models": [{"id": m, "context": None, "free": m.endswith(":free"),
+            return {"ok": False, "error": msg, "models": [{"id": m, "context": None, "free": is_free_id(m),
                                                          "price_in": None, "price_out": None, "size_gb": None}
                                                         for m in cached[:2000]]}
 
-    _PREF_KEYS = ("model_recents", "fit_dismissed")
+    _PREF_KEYS = ("model_recents", "fit_dismissed", "usage_all", "autoscroll")
 
     def pref_get(self, key: str) -> str:
         if key not in self._PREF_KEYS:
@@ -597,7 +636,10 @@ class Api:
             cpu_pw, cpu_pct = 0.0, psutil.cpu_percent()
         g = gpu_snapshot()
         vram_pct = round(100 * g["vram_used"] / g["vram_total"]) if g["vram_total"] else None
-        return {"cpu": round(cpu_pct), "gpu": g["util"], "vram": vram_pct, "ram": round(psutil.virtual_memory().percent),
+        mem = psutil.virtual_memory()
+        return {"cpu": round(cpu_pct), "gpu": g["util"] if g["vram_total"] else None,      # no NVIDIA card: nothing to show
+                "vram": vram_pct, "ram": round(mem.percent),
+                "ram_text": f"{(mem.total - mem.available) / 2**30:.1f} of {mem.total / 2**30:.0f} GB", "cpu_cores": psutil.cpu_count() or 0,
                 "vram_text": f"{g['vram_used'] / 1024:.1f} / {g['vram_total'] / 1024:.0f} GB" if g["vram_total"] else "n/a",
                 "vram_total_gb": round(g["vram_total"] / 1024, 1) if g["vram_total"] else None,
                 "gpu_temp": g["temp"], "cpu_temp": cpu_temperature(), "power": round(cpu_pw + g["power"], 1)}
@@ -628,6 +670,8 @@ class Api:
             return {"ok": False, "error": "A run is already in progress."}
         backend = coordinator.selected()
         goal_type = goal_type if goal_type in GOAL_TYPES else "Write code"
+        from coding_engine import fullstack
+        hints = fullstack.mode_hint(goal, hints, goal_type)
         self.ui._stop_requested = False
         self.ui.tokens = 0
         self.ui.set_running(True)
@@ -682,16 +726,47 @@ class Api:
         if action == "minimize":
             w.minimize()
         elif action == "maximize":
-            if getattr(self, "_max", False):
-                w.restore()
-            else:
-                w.maximize()
-            self._max = not getattr(self, "_max", False)
+            self._toggle_maximized(w)
         elif action == "close":
             self.ui._stop_requested = True
             self.shutdown()
             w.destroy()
         return {"ok": True}
+
+    def _toggle_maximized(self, w, only_fix: bool = False) -> None:
+        """Fill the screen without the taskbar. Windows lets a frameless window that is really maximized cover the
+        taskbar, so the window is sized to the work area instead. only_fix: Windows itself maximized it (Win+Up)."""
+        form = getattr(w, "native", None)
+        if form is None or not hasattr(form, "WindowState"):          # not the WinForms backend
+            if not only_fix:
+                (w.restore if getattr(self, "_max", False) else w.maximize)()
+                self._max = not getattr(self, "_max", False)
+            return
+        from System import Action
+        from System.Drawing import Rectangle
+        from System.Windows.Forms import FormWindowState, Screen
+
+        def run():
+            screen = Screen.FromControl(form)
+            a, full = screen.WorkingArea, screen.Bounds
+            # a taskbar that hides itself needs a free edge to come back from
+            area = Rectangle(a.X, a.Y, a.Width, a.Height - (2 if a.Height == full.Height and a.Width == full.Width else 0))
+            now = form.RestoreBounds if form.WindowState == FormWindowState.Maximized else form.Bounds
+            if form.WindowState == FormWindowState.Maximized:
+                form.WindowState = FormWindowState.Normal
+            elif only_fix:
+                return
+            elif now.Equals(area):
+                old = getattr(self, "_normal_bounds", None)
+                if old is None or not any(s.WorkingArea.IntersectsWith(old) for s in Screen.AllScreens):
+                    wd, ht = area.Width * 3 // 4, area.Height * 3 // 4
+                    old = Rectangle(area.X + (area.Width - wd) // 2, area.Y + (area.Height - ht) // 2, wd, ht)
+                form.Bounds = old
+                return
+            if not (now.Width == area.Width and now.Height == area.Height):       # not a filled window that was dragged
+                self._normal_bounds = now
+            form.Bounds = area
+        form.BeginInvoke(Action(run))
 
     def backdrop(self, width: int = 1920, height: int = 1080) -> Optional[dict]:
         import wallpaper
@@ -711,7 +786,7 @@ class Api:
         provs = []
         for pid, c in S.provider_configs().items():
             provs.append({"id": pid, "name": c.name, "kind": c.kind, "base_url": c.base_url, "enabled": c.enabled,
-                          "local": c.local, "needs_key": c.needs_key, "builtin": c.builtin,
+                          "local": c.local, "needs_key": c.needs_key, "builtin": c.builtin, "note": c.note,
                           "has_key": bool(c.needs_key and secrets_store.has_key(pid))})
         presets = []
         for name in wallpaper.PRESETS:
@@ -1134,7 +1209,7 @@ class Api:
                         claude[k] = max(1, min(int(f["claude"][k]), 24 * 60))
                     except (TypeError, ValueError):
                         return {"ok": False, "error": f"{k} must be a number of minutes"}
-            for k in ("run_tests", "stop_proxy_on_exit", "planner_spec"):
+            for k in ("run_tests", "stop_proxy_on_exit", "planner_spec", "code_review", "subagents"):
                 if k in f["claude"]:
                     claude[k] = bool(f["claude"][k])
         S.set_coding_engine(backend=backend, upstream=upstream, claude=claude)
@@ -1248,8 +1323,9 @@ class Api:
             except Exception:
                 break
             for k in ("prompt", "text", "thinking", "raw", "result"):
-                if isinstance(ev.get(k), str) and len(ev[k]) > 20000:
-                    ev[k] = ev[k][:20000] + "\n... [truncated in view]"
+                top = 120000 if k == "text" else 20000       # a whole plan: the page draws it as steps
+                if isinstance(ev.get(k), str) and len(ev[k]) > top:
+                    ev[k] = ev[k][:top] + "\n... [truncated in view]"
             out.append(ev)
         return {"events": json.loads(json.dumps(out, default=str)), "state": dict(bus.state),
                 "tokens": dict(bus.tokens_by_role)}

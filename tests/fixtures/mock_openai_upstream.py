@@ -68,6 +68,58 @@ def plan_reply(body, mode, outside=""):
         if not any(m.get("role") == "tool" for m in msgs[fix_at + 1:]):
             return "", [{"name": "Write", "arguments": json.dumps({"file_path": "hello.txt", "content": "fixed\n"})}]
         return "Fixed hello.txt.", []
+    if mode == "agents":                         # starts a backend and a frontend subagent side by side
+        system = " ".join(str(m.get("content")) for m in msgs if m.get("role") == "system")
+        for mark, path in (("You write production Node.js backends", "server/app.js"),
+                           ("You write polished, accessible React", "src/App.jsx")):
+            if mark in system:
+                if n_results:
+                    return f"Wrote {path}. Nothing open.", []
+                return "", [{"name": "Write", "arguments": json.dumps({"file_path": path, "content": "// " + path + "\n" * 3})}]
+        if n_results:
+            return "Both parts are written.", []
+        tool = "Agent" if "Agent" in names else "Task"
+        return "Splitting the work.", [{"name": tool, "arguments": json.dumps(
+            {"description": d, "subagent_type": t, "prompt": f"Write the {t}."})}
+            for t, d in (("backend", "Write the API"), ("frontend", "Write the pages"))]
+    if mode == "livecode":
+        if n_results:
+            return "Created app.py.", []
+        return "", [{"name": "Write", "arguments": json.dumps({"file_path": "app.py", "content": "".join(
+            f'print("line {i} \u2713")\n' for i in range(120))})}]
+    if mode in ("stall", "stall_once"):          # ends its turn without writing anything (stall_once: until asked again)
+        asked = any(m.get("role") == "user" and "without creating or changing any file" in str(m.get("content"))
+                    for m in msgs)
+        if mode == "stall" or not asked:
+            return "No tool returned any result, so I am done.", []
+        if n_results:
+            return "Created hello.txt.", []
+        return "", [{"name": "Write", "arguments": json.dumps({"file_path": "hello.txt", "content": "hi\n"})}]
+    if mode in ("bgshell", "bgqueued"):          # ends its turn while (or just after) a background command runs, like npm install
+        told = any(m.get("role") == "user" and "<task-notification>" in str(m.get("content")) for m in msgs)
+        if not n_results:
+            return "", [{"name": "Bash", "arguments": json.dumps({
+                "command": "sleep 4 && echo ok" if mode == "bgshell" else "sleep 1 && echo ok",
+                "description": "Install packages", "run_in_background": True})}]
+        if not told:
+            time.sleep(3 if mode == "bgqueued" else 0)
+            return "The install runs in the background.", []
+        if n_results == 1:
+            return "", [{"name": "Write", "arguments": json.dumps({"file_path": "hello.txt", "content": "after install\n"})}]
+        return ("Paused as requested." if "STOP" in str(msgs) else "Created hello.txt."), []
+    if mode == "busy":                           # overloaded after the first file, until the session is resumed
+        if n_results < 2:
+            name = ("one.txt", "two.txt")[n_results]
+            return "", [{"name": "Write", "arguments": json.dumps({"file_path": name, "content": name + "\n"})}]
+        return "Both files are written.", []
+    if mode == "asker":                          # stops halfway with a multiple-choice question until told to go on
+        go = sum(1 for m in msgs if m.get("role") == "user" and "Nobody can answer questions" in str(m.get("content")))
+        if n_results == 0 or (go and n_results == 1):
+            name = "one.txt" if n_results == 0 else "two.txt"
+            return "", [{"name": "Write", "arguments": json.dumps({"file_path": name, "content": name + "\n"})}]
+        if not go:
+            return "one.txt is written.\n\nHow would you like to continue?\n\nA. **Write two.txt** (recommended)\nB. Stop here", []
+        return "Both files are written.", []
     if mode in SCRIPTS:
         script = SCRIPTS[mode]
         if n_results < len(script):
@@ -125,6 +177,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(400, {"error": {"code": 400, "type": "exceed_context_size_error",
                                               "message": "the request exceeds the available context size, try "
                                                          "increasing it (n_prompt_tokens 70000, n_ctx 65536)"}})
+        if mode == "busy" and any(m.get("role") == "tool" for m in body.get("messages") or []) and \
+                "cut off because the model service was busy" not in json.dumps(body.get("messages")):
+            return self._json(503, {"error": {"message": "The service is busy right now; retry in a few seconds"}})
         if mode == "hang":
             time.sleep(600)
             return
@@ -170,6 +225,12 @@ class Handler(BaseHTTPRequestHandler):
                 args = c["arguments"]
                 send(dict(base, choices=[{"index": 0, "delta": {"tool_calls": [{"index": i, "id": f"call_{uuid.uuid4().hex[:12]}",
                      "type": "function", "function": {"name": c["name"], "arguments": ""}}]}}]))
+                if mode == "livecode" and c["name"] == "Write":     # a file written at a readable speed
+                    for k in range(0, len(args), 40):
+                        send(dict(base, choices=[{"index": 0, "delta": {"tool_calls": [{"index": i, "function": {
+                            "arguments": args[k:k + 40]}}]}}]))
+                        time.sleep(0.05)
+                    continue
                 half = len(args) // 2
                 send(dict(base, choices=[{"index": 0, "delta": {"tool_calls": [{"index": i, "function": {
                     "arguments": args[:half]}}]}}]))

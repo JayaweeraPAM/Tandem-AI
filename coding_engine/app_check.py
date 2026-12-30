@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -48,7 +49,7 @@ def find_routes(root) -> List[str]:
     root = Path(root)
     found: List[str] = ["/"]
     for f in _source_files(root):
-        if f.suffix not in CODE_EXT:
+        if f.suffix not in CODE_EXT or f.relative_to(root).parts[0] in ("server", "backend", "api"):
             continue
         text = _read(f)
         if "path" not in text and "to=" not in text and "to:" not in text:
@@ -193,7 +194,32 @@ def _slug(route: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", route.lower()).strip("-") or "home"
 
 
-def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True) -> Dict:
+def public_images(ws) -> int:
+    """Tandem's photos live in images/, and Vite's build copies only public/: <img src="/images/x.jpg"> works in
+    development and is missing on the host. Moves them to public/images/ (same address); copies them instead when
+    code imports them by relative path. Returns how many."""
+    root = project_root(ws)
+    src = root / "images"
+    if not src.is_dir() or not any((root / f"vite.config.{e}").is_file() for e in ("js", "ts", "mjs")):
+        return 0
+    rel_ref = re.compile(r"""["'(]\.{1,2}/[^"')]*images/""")
+    keep = any(rel_ref.search(_read(f)) for f in _source_files(root))
+    keep = keep or bool(re.search(r"""["'](?:\./)?images/""", _read(root / "index.html")))
+    n = 0
+    for f in [p for p in src.rglob("*") if p.is_file()]:
+        to = root / "public" / "images" / f.relative_to(src)
+        if keep and to.is_file():
+            continue
+        to.parent.mkdir(parents=True, exist_ok=True)
+        (shutil.copy2 if keep else shutil.move)(str(f), str(to))
+        n += 1
+    if not keep and not any(p.is_file() for p in src.rglob("*")):
+        shutil.rmtree(src, ignore_errors=True)
+    return n
+
+
+def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True, api: str = "") -> Dict:
+    """api: the address of the project's running backend; the pages' /api requests go there."""
     out: Dict = {"skipped": "", "findings": [], "routes": [], "rows": [], "shots": [], "ok_routes": 0}
     root = project_root(ws)
     if not (root / "package.json").is_file():
@@ -225,6 +251,9 @@ def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True)
                         h = 900 if w >= 1024 else 812
                         page = browser.new_page(viewport={"width": w, "height": h})
                         errs: List[tuple] = []
+                        if api:
+                            page.route(re.compile(re.escape(url) + r"/api/"),
+                                       lambda r: r.continue_(url=api + r.request.url[len(url):]))
                         page.on("pageerror", lambda e, errs=errs: errs.append(
                             ("crash", str(getattr(e, "message", e)), getattr(e, "stack", "") or "")))
                         page.on("console", lambda m, errs=errs: errs.append(("console", m.text, ""))
@@ -250,6 +279,13 @@ def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True)
                             if kind == "http":
                                 status, u = (first.split(" ", 1) + [""])[:2]
                                 path = "/" + u.split("//", 1)[-1].split("/", 1)[-1].split("?")[0]
+                                if path.startswith("/api/"):
+                                    # signed out (401), no database yet (503): normal here, the page must cope
+                                    if api and status in ("404", "500"):
+                                        events.append(("api", route, w, f"calls {path}, and the server answers {status}" + (
+                                            " (no such route: the page and the server disagree on the address)"
+                                            if status == "404" else " (an error in the route's code)")))
+                                    continue
                                 if not re.search(r"favicon|\.map$|/@vite/|__vite", path):
                                     events.append(("http", "", 0, f"{path} returns HTTP {status} (a file the app "
                                                                   f"links to does not exist)"))
@@ -300,7 +336,7 @@ def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True)
     return out
 
 
-ORDER = {"crash": 0, "load": 0, "blank": 1, "server": 2, "http": 3, "layout": 4, "warning": 5}
+ORDER = {"crash": 0, "load": 0, "api": 1, "blank": 1, "server": 2, "http": 3, "layout": 4, "warning": 5}
 
 
 def _react_text(msg: str) -> str:
@@ -333,6 +369,10 @@ def _group(events: List[tuple], n_routes: int) -> List[str]:
 _COLOR_RX = re.compile(r"#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b|\brgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+")
 
 
+#: pages with a layout of their own: a landing page or a sign-in card inside the app's page frame looks broken
+_OWN_LAYOUT = re.compile(r"landing|marketing|welcome|sign-?(?:in|up)|log-?in|register|auth|password|not-?found|404|error", re.I)
+
+
 def style_findings(ws) -> List[str]:
     root = project_root(ws)
     out = []
@@ -361,7 +401,7 @@ def style_findings(ws) -> List[str]:
             if n_inline > 8:
                 out.append(f"design: {rel} has {n_inline} inline style={{{{...}}}} objects; use the UI base classes "
                            f"(.card, .btn, .page-header, .grid-3...) and keep inline styles for dynamic values only")
-            if f.parent.name.lower() in ("pages", "views", "screens") and 'className="page' not in body \
+            if f.parent.name.lower() in ("pages", "views", "screens") and not _OWN_LAYOUT.search(f.stem) and 'className="page' not in body \
                     and "className='page" not in body and "className={`page" not in body:
                 out.append(f"design: {rel} does not use the page frame; wrap it in <div className=\"page\"> with a "
                            f"<header className=\"page-header\"> like the other pages")

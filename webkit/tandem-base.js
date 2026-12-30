@@ -32,7 +32,7 @@
   }
 
   // current section in the nav
-  var links = Array.prototype.slice.call(document.querySelectorAll('.site-nav a[href^="#"]'));
+  var links = Array.prototype.slice.call(document.querySelectorAll('.site-nav a[href^="#"]:not(.btn)'));
   if ("IntersectionObserver" in window && links.length) {
     var byId = {};
     links.forEach(function (a) { byId[a.getAttribute("href").slice(1)] = a; });

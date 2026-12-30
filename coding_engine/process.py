@@ -18,6 +18,7 @@ import atexit
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
@@ -77,6 +78,58 @@ def kill_tree(pid: int, timeout: float = 5.0) -> None:
                 os.kill(pid, 9)
             except OSError:
                 pass
+
+
+#: set in the CLI's environment and inherited by everything it starts, also by a server whose shell is gone
+RUN_MARK = "TANDEM_RUN_ID"
+#: background work worth waiting for after the CLI reported its result
+# (real commands only: the workspace itself is called "AI Agent Builds/build-2026...")
+_FINITE_RX = re.compile(r"""\b(?:npm|npm-cli|pnpm|yarn|bun|pip3?|uv|cargo|go)(?:\.\w+)?["']?\s+(?:run\s+|pip\s+)?"""
+                        r"(?:install|i|ci|add|build|test|sync)\b|\b(?:vite|next|tsc|webpack)(?:\.\w+)?[\"']?\s+build\b|"
+                        r"\bpytest\b|\bgit\s+(?:clone|pull|fetch)\b", re.I)
+
+
+def stop_servers(run_id: str) -> List[str]:
+    """End the processes of this run that listen on a port (dev servers the coder left behind). Only processes
+    carrying this run's mark are touched. Returns ["python.exe on port 8765", ...]."""
+    if not run_id:
+        return []
+    try:
+        import psutil
+        ports: Dict[int, int] = {}
+        for c in psutil.net_connections("tcp"):
+            if c.status == psutil.CONN_LISTEN and c.pid and c.pid != os.getpid():
+                ports.setdefault(c.pid, c.laddr.port)
+    except Exception as e:
+        log.debug("could not list servers: %s", e)
+        return []
+    out = []
+    for pid, port in ports.items():
+        try:
+            p = psutil.Process(pid)
+            if p.environ().get(RUN_MARK) != run_id or "claude" in p.name().lower():
+                continue
+            name = p.name()
+            kill_tree(pid)
+            out.append(f"{name} on port {port}")
+        except Exception:                            # gone, or not ours to read
+            continue
+    return out
+
+
+def finite_work(pid: int) -> bool:
+    """The CLI still runs something that ends by itself (npm install, a build, tests)."""
+    try:
+        import psutil
+        for c in psutil.Process(pid).children(recursive=True):
+            try:
+                if _FINITE_RX.search(" ".join(c.cmdline())):
+                    return True
+            except psutil.Error:
+                continue
+    except Exception:
+        pass
+    return False
 
 
 class ClaudeProcess:

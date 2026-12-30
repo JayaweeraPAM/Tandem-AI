@@ -11,6 +11,7 @@ checklist of deliverables, checks the workspace against it, and words what is mi
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -22,6 +23,7 @@ CONFIG_NAMES = {"package.json", "vite.config.js", "vite.config.ts", "tsconfig.js
                 "postcss.config.js", "tailwind.config.js", "eslint.config.js", "main.jsx", "main.tsx", "main.js"}
 STUB_RX = re.compile(r"coming soon|under construction|todo:?\s*(implement|build|add)|placeholder (page|content|"
                      r"component)|lorem ipsum|not implemented|to be implemented", re.I)
+HOST_FILES = {"render.yaml", "vercel.json", "railway.json", "Procfile", "Dockerfile", "docker-compose.yml"}
 MIN_PAGE_BYTES = 250
 MIN_FILE_BYTES = 120
 # words a nav item may use for a page whose file has another common name
@@ -59,6 +61,10 @@ _BULLET_RX = re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+(.+?)\s*$")
 # pages a router may hold without the user naming them
 ALLOWED_EXTRA = {"notfound", "404", "error", "login", "signin", "signup", "register", "layout", "root", "index",
                  "app", "home"}
+
+
+# "Order Now button" under a "Navigation:" line is a control, not a page
+_CONTROL_RX = re.compile(r"\s(?:button|btn|cta|icon|logo|toggle|link|bar|badge|counter|dropdown|hamburger)s?$", re.I)
 
 
 def _strip_verb(name: str) -> str:
@@ -133,16 +139,47 @@ def _dirs_from_goal(goal: str) -> List[str]:
     return list(dict.fromkeys(found))
 
 
-def manifest(ui, goal: str = "", kit: bool = False, plan=None) -> List[dict]:
+_ROUTED_RX = re.compile(r"\b(?:react[- ]router|(?<!no )router|routes?|routing|multi[- ]?page|separate pages|"
+                        r"required pages)\b", re.I)
+# "single-page app" is not in here: an SPA with a router is one too
+_ONE_PAGE_RX = re.compile(r"\b(?:one[- ]page(?:r)?|single[- ]page (?:site|website|landing)|"
+                          r"(?:all|every)\b[^.\n]{0,30}\bfiles? in the root|no nested (?:component|folder)|"
+                          r"no (?:react[- ])?router)\b", re.I)
+
+
+def single_page(ui, goal: str, plan, pages: List[str]) -> bool:
+    """A React/Vite site planned as ONE page: its nav labels are sections of App.jsx, not page files. True only
+    when the Planner planned no page file, nothing asks for routes, and either the request says so or every nav
+    label is a section of the Planner's own layout."""
+    paths = [str(r.get("path") or "") for r in getattr(ui, "file_map", None) or []]
+    for p in map(Path, paths):
+        if p.suffix in CODE_EXT and (p.parent.name.lower() in ("pages", "views", "screens", "routes", "app")
+                                     or re.search(r"(?:page|view|screen)$", p.stem, re.I)):
+            return False
+    if _ROUTED_RX.search(re.sub(r"no (?:react[- ])?router", "", goal or "", flags=re.I)):
+        return False
+    if _ONE_PAGE_RX.search(goal or ""):
+        return True
+    if not any(p.endswith(CODE_EXT) for p in paths) or any(
+            _page_names_from_text(getattr(s, "title", "")) for s in getattr(plan, "steps", None) or []):
+        return False
+    ids = {_norm(s.get("id") or "") for s in (getattr(ui, "ui_brief", None) or {}).get("sections") or []}
+    named = [p for p in pages if _norm(p) != "home"]
+    return bool(named) and all(_norm(p) in ids for p in named)
+
+
+def manifest(ui, goal: str = "", kit: bool = False, plan=None, static: bool = False) -> List[dict]:
+    """static: a plain HTML/CSS/JS site (always so for a kit build): pages are sections or .html files."""
+    static = static or kit
     items: List[dict] = []
     seen = set()
 
     def add(kind, name, path="", why=""):
         key = (kind, _canon(name) if kind == "page" else _norm(path or name))
-        if key in seen or not _norm(name):
+        if key in seen or not _norm(name) or (kind == "page" and _CONTROL_RX.search(name)):
             return
         seen.add(key)
-        items.append({"kind": kind, "name": name, "path": path, "why": why})
+        items.append({"kind": kind, "name": name, "path": path, "why": why, **({"static": True} if static else {})})
 
     goal = goal or ""
     grounded = bool(goal.strip())               # without the request text (tests, old callers) trust the plan
@@ -154,9 +191,13 @@ def manifest(ui, goal: str = "", kit: bool = False, plan=None) -> List[dict]:
     #    of other files is not a contract)
     if not kit:
         for r in getattr(ui, "file_map", None) or []:
-            p = str(r.get("path") or "").strip().lstrip("./")
-            if p and not p.endswith("/"):
+            p = str(r.get("path") or "").strip()
+            p = p[2:] if p.startswith("./") else p.lstrip("/")
+            # .env, .gitignore and the hosting files are Tandem's to write (fullstack.finalize)
+            if p and not p.endswith("/") and not Path(p).name.startswith(".") and Path(p).name not in HOST_FILES:
                 add("file", Path(p).name, p, str(r.get("role") or "")[:100])
+    else:
+        add("file", "index.html", "index.html", "the page")
     # 2. pages: the ones the user named, then the Planner's navigation and the pages its plan names - but only
     #    those the request mentions (a Planner once wrote a marketing nav - Pricing, Customers... - for an app,
     #    and the coder built all of them)
@@ -178,9 +219,15 @@ def manifest(ui, goal: str = "", kit: bool = False, plan=None) -> List[dict]:
             if name and requested(name):
                 add("page", name, "", "named in the plan")
     pages = [it["name"] for it in items if it["kind"] == "page"]
+    single = not static and bool(pages) and single_page(ui, goal, plan, pages)
+    if single:
+        for it in items:
+            if it["kind"] == "page":
+                it["single"] = True
     if grounded and len(pages) >= 2:
         # the router may hold these pages and no others (apart from NotFound, Login...)
-        items.append({"kind": "scope", "name": "requested pages", "path": "", "why": "", "pages": pages})
+        items.append({"kind": "scope", "name": "requested pages", "path": "", "why": "", "pages": pages,
+                      **({"static": True} if static else {}), **({"single": True} if single else {})})
     # 3. folders the user asked for by name
     for d in _dirs_from_goal(goal):
         add("dir", d, d, "listed in the request")
@@ -190,11 +237,26 @@ def manifest(ui, goal: str = "", kit: bool = False, plan=None) -> List[dict]:
 def markdown(items: List[dict]) -> str:
     if not items:
         return ""
+    static, single = is_static(items), is_single(items)
     lines = ["## Deliverables checklist (Tandem checks every line after you finish)",
+             "Work down this list. Do not finish while a line is missing or a stub. This is a plain HTML/CSS/JS site: "
+             "no components, no router, no build step." if static else
+             "Work down this list. Do not finish while a line is missing or a stub. This is a ONE-PAGE site: every "
+             "nav label is a section of that page, linked with #anchors. Write no page files, no router and no "
+             "folders the file list does not name (this overrides the general rules about src/, routes and one "
+             "component per file)." if single else
              "Work down this list. Do not finish while a line is missing, a stub, or (pages) not reachable from the "
              "app's navigation/router. One component per file, each under ~250 lines.", ""]
     for it in items:
-        if it["kind"] == "page":
+        if it["kind"] == "page" and static:
+            lines.append(f"- [ ] **{it['name']}** - a section of the page (or its own .html file when the request "
+                         "asks for separate pages), linked from the navigation")
+        elif it["kind"] == "page" and single:
+            lines.append(f"- [ ] section **{it['name']}** - on the one page (e.g. id=\"{_slug(it['name'])}\"), "
+                         "linked from the navigation")
+        elif it["kind"] == "scope" and (static or single):
+            lines.append("- [ ] no other pages or nav items than the ones above (the request names no others)")
+        elif it["kind"] == "page":
             lines.append(f"- [ ] page **{it['name']}** - its own component (e.g. pages/{_pascal(it['name'])}"
                          f".jsx), routed and linked from the navigation")
         elif it["kind"] == "dir":
@@ -207,6 +269,34 @@ def markdown(items: List[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def is_static(items: List[dict]) -> bool:
+    return any(it.get("static") for it in items or [])
+
+
+def is_single(items: List[dict]) -> bool:
+    return any(it.get("single") for it in items or [])
+
+
+def _slug(name: str) -> str:
+    return "-".join(re.findall(r"[a-z0-9]+", name.lower()))
+
+
+def _has_section(name: str, files: List[Path]) -> bool:
+    """The one page holds this section: an id for it, or a component of that name that is used."""
+    keys = [k for k in _page_keys(name) if k]
+    if _norm(name) == "home":
+        keys += ["hero", "top"]
+    for f in files:
+        if f.suffix not in CODE_EXT + (".html",):
+            continue
+        text = _read(f)
+        ids = {_norm(x) for x in re.findall(r"""\bid\s*=\s*\{?\s*["'`]([^"'`]+)["'`]""", text)}
+        tags = {_norm(re.sub(r"(?:Section|View)$", "", x)) for x in re.findall(r"<([A-Z]\w*)[\s/>]", text)}
+        if any(k in ids or k in tags for k in keys):
+            return True
+    return False
+
+
 # ── check ───────────────────────────────────────────────────────────────────────────────────────────────
 def project_root(ws) -> Path:
     """The workspace, or the one subfolder that holds the app (an older build scaffolded into nexusflow/)."""
@@ -215,7 +305,8 @@ def project_root(ws) -> Path:
         return ws
     subs = [d for d in ws.iterdir() if d.is_dir() and d.name not in SKIP_DIRS and not d.name.startswith(".")
             and (d / "package.json").is_file()] if ws.is_dir() else []
-    return subs[0] if len(subs) == 1 else ws
+    front = [d for d in subs if (d / "index.html").is_file()]          # client/ + server/: the app is the client
+    return subs[0] if len(subs) == 1 else front[0] if len(front) == 1 else ws
 
 
 def _source_files(root: Path) -> List[Path]:
@@ -263,6 +354,9 @@ def stub_reason(p: Path, page: bool = False) -> str:
 
 
 def _find_file(root: Path, rel: str, files: List[Path]) -> Optional[Path]:
+    if "*" in rel:                                   # "server/**/*.test.js": any file of that pattern
+        return next((f for f in root.glob(rel.replace("\\", "/").lstrip("/")) if f.is_file()
+                     and not any(x in SKIP_DIRS for x in f.relative_to(root).parts)), None)
     exact = root / rel
     if exact.is_file():
         return exact
@@ -284,7 +378,8 @@ def _page_keys(name: str) -> List[str]:
 
 def _page_file(name: str, files: List[Path]) -> Optional[Path]:
     keys = _page_keys(name)
-    code = [f for f in files if f.suffix in CODE_EXT]
+    # server/routes/orders.js is not the Orders page
+    code = [f for f in files if f.suffix in CODE_EXT and not {"server", "backend"} & {p.name for p in f.parents}]
     for k in keys:
         for f in code:
             s = _norm(f.stem)
@@ -319,12 +414,40 @@ def _reachable(page: Path, files: List[Path]) -> bool:
     return False
 
 
+def _nothing_built(root: Path) -> bool:
+    """Only what Tandem put there itself (.tandem/, images/, ATTRIBUTION.md): the coder wrote no file."""
+    for d, dirs, names in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in SKIP_DIRS and not x.startswith(".")
+                   and not (Path(d) == root and x == "images")]
+        if any(n != "ATTRIBUTION.md" for n in names):
+            return False
+    return True
+
+
+def tally(ws, items: List[dict], missing: List[str]) -> str:
+    """'5 of 6 deliverables present' for the log. The scope line is a rule, not a deliverable, and the sections of
+    a one-page site are said to be unchecked instead of counted as present."""
+    todo = [it for it in items if it["kind"] != "scope"]
+    root = project_root(ws)
+    unchecked = 0
+    if not (root / "package.json").is_file() and \
+            len([f for f in _source_files(root) if f.suffix == ".html"]) == 1:
+        unchecked = len([it for it in todo if it["kind"] == "page"])
+    total = len(todo) - unchecked
+    bad = len([m for m in missing if re.match(r"(missing|unfinished|unreachable|empty) ", m)])
+    out = f"{max(0, total - bad)} of {total} deliverables present"
+    if unchecked:
+        out += f"; {unchecked} page section(s) not checked by name"
+    return out + ("; missing: " + "; ".join(missing) if missing else "")
+
+
 def check(ws, items: List[dict]) -> List[str]:
     if not items:
         return []
     root = project_root(ws)
     files = _source_files(root)
     framework = (root / "package.json").is_file()
+    nothing = _nothing_built(root)
     out = []
     for it in items:
         kind = it["kind"]
@@ -334,11 +457,14 @@ def check(ws, items: List[dict]) -> List[str]:
                 out.append(f"missing file: {it['path']}" + (f" ({it['why']})" if it.get("why") else ""))
                 continue
             why = stub_reason(f)
-            if why:
+            if why and not (it.get("static") and "coming soon" in why.lower()):     # page copy, not a stub
                 out.append(f"unfinished file: {f.relative_to(root).as_posix()} ({why})")
         elif kind == "page":
             if not framework:
                 pages_html = [f for f in files if f.suffix == ".html"]
+                if nothing or (it.get("static") and not pages_html):
+                    out.append(f"missing page/section: {it['name']} (no page was written)")
+                    continue
                 if len(pages_html) < 2:
                     continue          # a one-page site: nav labels point at sections under other names
                 html = " ".join(_read(f) for f in files if f.suffix == ".html").lower()
@@ -346,6 +472,10 @@ def check(ws, items: List[dict]) -> List[str]:
                 if not any(re.search(r'id=["\']' + k, re.sub(r"-", "", html)) for k in keys) and \
                         not any(_norm(f.stem) in keys for f in files if f.suffix == ".html"):
                     out.append(f"missing page/section: {it['name']} (no section or page for it)")
+                continue
+            if it.get("single"):
+                if not _has_section(it["name"], files):
+                    out.append(f"missing page/section: {it['name']} (no section for it on the page)")
                 continue
             f = _page_file(it["name"], files)
             if f is None:
@@ -415,12 +545,79 @@ def _unrequested(root: Path, files: List[Path], pages: List[str]) -> List[str]:
     return out
 
 
-def completion_prompt(missing: List[str], total: int) -> str:
+def nothing_written_prompt(items: List[dict], files: List[str], visual: bool = False) -> str:
+    """The one retry after a turn that ended without creating or changing any file."""
+    lines = ["Tandem checked the workspace: your last turn ended without creating or changing any file, so the task "
+             "is not done. Your tools work and their results do arrive (\"Launching skill\" means the skill is "
+             "loaded). Do the work now: start with a Write or Edit tool call, not with an explanation or a plan."]
+    names = list(dict.fromkeys(list(files) + [it["path"] for it in items or [] if it["kind"] == "file"]))[:30]
+    if names:
+        lines += ["", "Files to write, one per Write call, each complete:"] + [f"- {n}" for n in names]
+    lines += ["", "Follow the task" + (" and the build spec" if items or files else "") + " from the first message."]
+    if not visual:
+        lines.append("If the task really needs no file change, say why in one sentence and stop.")
+    return "\n".join(lines)
+
+
+_ASK_RX = re.compile(
+    r"\b(?:how would you like|would you like me to|do you want|which (?:one |option |way |of these )?(?:do|would|should) (?:you|i)|"
+    r"should i\b|shall i\b|want me to|let me know (?:which|how|what|whether|if you(?:'d| would) (?:like|prefer) me to)|"
+    r"tell me (?:which|how|what|if|whether|to)|(?:before|until) (?:i|you) (?:start|keep|go on|continue|carry on|proceed|confirm|decide)|"
+    r"need(?:s)? your (?:call|go-ahead|decision|input|approval|answer)|waiting for (?:you|your)|i(?:'ll| will) wait|"
+    r"(?:one|a|quick) (?:scope |quick )?(?:question|check) (?:before|for you)|paused as|stopped,? as you)", re.I)
+_OPTION_RX = re.compile(r"^\s*(?:[-*]\s*)?\**\(?(?:[A-D]|[1-4])[.):]?\)?\**\s*[.):\u2013\u2014-]?\s*\S", re.M)
+
+
+def asks_user(text: str) -> bool:
+    """The coder's last message ends by asking the user something, instead of by reporting finished work."""
+    text = re.sub(r"```.*?```", "", text or "", flags=re.S).strip()
+    if not text:
+        return False
+    tail = text[-1500:]
+    if text.rstrip("*_ )").endswith("?"):
+        return True
+    asks = [m.end() for m in _ASK_RX.finditer(tail)]
+    if not asks:
+        return False
+    after = tail[asks[-1]:]
+    # the question is the end of the message, or only its options and a recommendation follow
+    return len(after) < 260 or len(_OPTION_RX.findall(after)) >= 2 or \
+        ("?" in tail and len(_OPTION_RX.findall(tail)) >= 2)
+
+
+def busy_prompt() -> str:
+    """After a turn the model service cut off (overloaded, gateway error)."""
+    return ("Your last turn was cut off because the model service was busy. It answers again. Nothing was refused and "
+            "nobody can answer questions. Continue exactly where you stopped: finish the edit you were making, fix any "
+            "error your last build or test showed, then write what is still missing from the spec. Do not start over.")
+
+
+def go_on_prompt(missing: List[str]) -> str:
+    """After a turn that ended with a question."""
+    lines = ["Nobody can answer questions during this build, and the user has already approved the whole task. No tool "
+             "call was refused by the user. Take the option you recommend yourself, in full, and continue now with a tool "
+             "call. Do not ask again and do not offer options."]
+    if missing:
+        lines += ["", f"Still missing or unfinished ({len(missing)}):"] + [f"- {m}" for m in missing[:40]]
+    lines += ["", "Write new files wherever they are needed, 3-5 related files per reply. Then run the project's tests and "
+              "build once if it has them. If everything is already finished, reply with a one-line summary."]
+    return "\n".join(lines)
+
+
+def completion_prompt(missing: List[str], total: int, static: bool = False, single: bool = False) -> str:
     lines = [f"Tandem checked the project against the deliverables checklist: {len(missing)} of {total} are missing "
              "or unfinished. Write each of them now:", ""]
     lines += [f"- {m}" for m in missing]
+    if static:
+        lines += ["", "Rules for this round:",
+                  "- Plain HTML, CSS and JavaScript only: no components, no router, no npm.",
+                  "- One Write per file. Every section or page is linked from the navigation.",
+                  "- Do not rewrite files that already work and do not re-read whole files."]
+        return "\n".join(lines)
     lines += ["", "Rules for this round:",
               "- One Write per file; keep each file under ~250 lines (split a big page into child components).",
+              "- This is a one-page site: add each missing section to that page and link it from the navigation; "
+              "no page files, no router." if single else
               "- Every page gets its own component, a route, and a link in the navigation.",
               "- Do not rewrite files that already work, do not restart the project, do not re-read whole files.",
               "- When all are written, run the project's build once (npm run build) and fix any error it reports."]
@@ -441,15 +638,17 @@ def should_continue(missing: List[str], done: int, prev: Optional[int], max_roun
     return bool(missing) and done < max_rounds and (prev is None or len(missing) < prev)
 
 
-def app_round_prompt(missing: List[str], routes: List[str], style: List[str], total: int) -> str:
+def app_round_prompt(missing: List[str], routes: List[str], style: List[str], total: int,
+                     server: List[str] = ()) -> str:
     """One message with everything Tandem measured on the app, most important first."""
     crash = [r for r in routes if re.search(r"crashed|blank page|build error|did not load", r)]
     other_routes = [r for r in routes if r not in crash]
     remove = [m for m in missing if m.startswith("unrequested page")]
     empty = [m for m in missing if m.startswith("empty folder")]
     todo = [m for m in missing if m not in remove and m not in empty]
-    n = len(missing) + len(routes) + len(style)
-    parts = [f"Tandem opened every route of the app in a real browser and checked the project against the "
+    n = len(missing) + len(routes) + len(style) + len(server)
+    parts = [("Tandem built the project, started its server, opened every route" if server else
+              "Tandem opened every route") + f" of the app in a real browser and checked the project against the "
              f"deliverables checklist ({total} items). {n} problem(s) to fix now, in this order:"]
 
     def sec(title, rows):
@@ -458,6 +657,7 @@ def app_round_prompt(missing: List[str], routes: List[str], style: List[str], to
             parts.append(f"{title}:")
             parts.extend(f"- {r}" for r in rows)
     sec("1. Crashes (fix first: the page shows nothing until these are gone)", crash)
+    sec("Backend, security and hosting (as important as crashes)", server)
     sec("2. Missing or unfinished", todo)
     sec("3. Remove (the request does not ask for these)", remove)
     sec("4. Empty folders (fill them by moving the feature's parts out of its page, or delete them)", empty)

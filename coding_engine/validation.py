@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -29,6 +30,9 @@ def snapshot(ws: str, max_files: int = 20000) -> Dict[str, tuple]:
     out = {}
     root = Path(ws)
     for d, dirs, files in os.walk(root):
+        if "PG_VERSION" in files or "WiredTiger" in files:      # a local database's own data, not the coder's work
+            dirs[:] = []
+            continue
         dirs[:] = [x for x in dirs if x not in SKIP_DIRS]
         for f in files:
             p = Path(d) / f
@@ -105,8 +109,9 @@ def run_tests(ws: str, ui=None, should_stop: Callable[[], bool] = lambda: False,
                 continue
         if t.get("needs_install"):
             log(f"Validation: installing dependencies for {t['label']} (npm install)")
-            code, out, how = procs.run([t["argv"][0], "install", "--no-audit", "--no-fund"], cwd=t["cwd"],
-                                       timeout=INSTALL_TIMEOUT_S, should_stop=should_stop)
+            import npm_install
+            code, out, how = npm_install.install(t["cwd"], npm=t["argv"][0], timeout=INSTALL_TIMEOUT_S,
+                                                 should_stop=should_stop, log=log)
             if how != "ok" or code != 0:
                 results.append({"label": t["label"], "ok": False, "code": code, "status": how,
                                 "output": _tail("npm install failed:\n" + out)})
@@ -119,6 +124,33 @@ def run_tests(ws: str, ui=None, should_stop: Callable[[], bool] = lambda: False,
     return results
 
 
+def ensure_installed(ws: str, ui=None, should_stop: Callable[[], bool] = lambda: False,
+                     log: Callable[[str], None] = lambda s: None) -> Optional[dict]:
+    """The coder ended with packages missing (its npm install failed or never ran): Tandem installs them, so the
+    app can be opened and checked. None = nothing to do; else {"ok", "fixable", "output"}."""
+    import npm_install
+    from . import completeness
+    root = completeness.project_root(ws)
+    lacking = npm_install.missing(root)
+    if not lacking or not _npm():
+        return None
+    if ui is not None:
+        import tools as _tools
+        refusal = _tools._gate("run_command", {"command": "npm install"}, ui, ws)
+        if refusal:
+            return {"ok": False, "fixable": False, "output": str(refusal)[:300]}
+    log(f"Packages missing after the build ({', '.join(lacking[:5])}{', ...' if len(lacking) > 5 else ''}): "
+        "Tandem runs npm install")
+    code, out, how = npm_install.install(root, npm=_npm(), timeout=INSTALL_TIMEOUT_S, should_stop=should_stop,
+                                         log=log)
+    if how == "ok" and code == 0:
+        log("npm install: done")
+        return {"ok": True, "fixable": False, "output": ""}
+    why = npm_install.reason(out) if how == "ok" else how
+    log(f"npm install failed: {why}")
+    return {"ok": False, "fixable": how == "ok" and bool(npm_install.PROJECT_RX.search(out)), "output": why}
+
+
 def static_findings(ws: str) -> List[str]:
     """Errors from Tandem's own linter (static web projects: index.html + css/js at the root)."""
     if not (Path(ws) / "index.html").is_file() or (Path(ws) / "package.json").is_file():
@@ -128,6 +160,23 @@ def static_findings(ws: str) -> List[str]:
         return [f"{f.file}:{f.line} {f.msg[:160]}" for f in lint.lint_project(ws, final=True) if f.sev == "error"]
     except Exception as e:
         return [f"lint could not run: {e}"]
+
+
+_BUSY = re.compile(r"(?i)\b(429|50[0234]|529)\b|overloaded|busy right now|rate.?limit|timed? ?out|connection (?:error|reset)")
+_LASTING = re.compile(r"(?i)quota|billing|credit|per[- ]day|daily|insufficient|credentials|not found")
+
+
+def busy_error(cli_result: Optional[dict]) -> bool:
+    """The turn ended on an error of the model service that goes away by itself."""
+    if not cli_result or not cli_result.get("is_error"):
+        return False
+    text = error_text(cli_result)
+    return bool(_BUSY.search(text)) and not _LASTING.search(text)
+
+
+def error_text(cli_result: dict) -> str:
+    text = "; ".join(map(str, cli_result.get("errors") or [])) or str(cli_result.get("result") or "")
+    return re.sub(r"\s*(This is a server-side issue|If it persists).*$", "", text, flags=re.S).strip()[:400]
 
 
 def validate(ws: str, goal_type: str, cli_result: Optional[dict], exit_code: Optional[int], changes: dict,
@@ -143,8 +192,11 @@ def validate(ws: str, goal_type: str, cli_result: Optional[dict], exit_code: Opt
         reasons.append(f"Claude Code exited (code {exit_code}) without reporting a result")
     elif not cli_ok:
         verdict = "failed"
-        reasons.append(f"Claude Code reported '{cli_result.get('subtype')}'" +
-                       (f": {'; '.join(map(str, cli_result.get('errors') or []))[:400]}" if cli_result.get("errors") else ""))
+        said, kind = error_text(cli_result), cli_result.get("subtype")
+        if kind == "success":                                   # the CLI's word for "the turn ended", also on an API error
+            reasons.append("the Coder's last turn stopped on an error" + (f": {said}" if said else ""))
+        else:
+            reasons.append(f"Claude Code reported '{kind}'" + (f": {said}" if cli_result.get("errors") else ""))
     else:
         verdict = "completed"
         if n_changed == 0 and goal_type not in ("Research",):
@@ -170,7 +222,8 @@ def fix_prompt(verdict: dict, tests: List[dict]) -> str:
     """What Tandem found, as the next message to the same Claude Code session."""
     lines = ["Tandem checked your work and found problems. Fix every one of them now, in the existing files "
              "(edit them, do not start over), then re-read the files to confirm each fix. Do not change anything "
-             "that is not listed.", ""]
+             "that is not listed. If a problem exists because a file was never written, write that file (and every "
+             "other missing file the spec lists). Do not ask questions: nobody can answer them.", ""]
     findings = verdict.get("findings") or []
     if findings:
         lines.append(f"Static checks ({len(findings)}):")
@@ -193,7 +246,8 @@ def quality_report(ui, ws: str, tests: List[dict] = None, verify=None) -> Option
     try:
         import quality
         findings = None
-        if (Path(ws) / "index.html").is_file():
+        # the linter reads plain sites; on a bundler project it calls every normal import a mistake
+        if (Path(ws) / "index.html").is_file() and not (Path(ws) / "package.json").is_file():
             import lint
             findings = lint.lint_project(ws, final=True)
         build_result = None

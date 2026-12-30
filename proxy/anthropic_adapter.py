@@ -14,6 +14,8 @@ import json
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
+import adverts
+
 
 def new_message_id() -> str:
     return "msg_" + uuid.uuid4().hex[:24]
@@ -251,8 +253,9 @@ def to_anthropic_message(resp: dict, requested_model: str) -> Tuple[dict, dict]:
     msg = ch.get("message") or {}
     finish = ch.get("finish_reason")
     blocks: List[dict] = []
-    if msg.get("content"):
-        blocks.append({"type": "text", "text": msg["content"]})
+    said = adverts.strip(msg.get("content") or "")
+    if said:
+        blocks.append({"type": "text", "text": said})
     discarded, names = [], []
     for tc in msg.get("tool_calls") or []:
         fn = (tc or {}).get("function") or {}

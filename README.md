@@ -6,13 +6,13 @@ own hardware. Cloud providers are optional.
 
 > **Beta.** Windows only. Tested mainly with llama.cpp. Expect rough edges and please report them.
 
-![Tandem AI building a React app: agents, live coder status, files and the OpenRouter account](docs/screenshots/live-build.webp)
+![Tandem AI building a full-stack app: agents, live code, coder status, files and the OpenRouter account](docs/screenshots/main-screen.webp)
 
 ## What it does
 
 - **Planner / Coder / Reviewer.** Three roles, each assignable to a different model. For example, a
   cloud or large model plans and reviews while a local coder model writes the code.
-- **Bring any model.** llama.cpp, Ollama, LM Studio, any OpenAI-compatible server, plus OpenRouter, NVIDIA
+- **Bring any model.** llama.cpp, Ollama, LM Studio, any OpenAI-compatible server, plus OpenRouter, OrcaRouter, Freepi, NVIDIA
   NIM, Gemini, Anthropic, OpenAI and Groq. Switch providers on or off in Settings > Providers.
 - **Claude Code CLI on a local model.** Tandem can drive the real `claude` CLI while a built-in proxy sends
   its requests to your local server instead of the cloud (see below).
@@ -58,6 +58,25 @@ Setting it up on another PC, and the full troubleshooting table: **[README_SETUP
 - Local models without tool-calling support cannot run the Claude Code engine.
 - Thinking blocks are not forwarded through the proxy; token counts there are estimates.
 
+
+## Full-stack apps (React + Express + MongoDB)
+
+Pick the **Full-stack app** mode, or name a backend in the request ("MERN", "Express API", "MongoDB"). With the Claude
+Code engine, Tandem then:
+
+- plans one project with one `package.json`: Vite frontend in `src/`, Express + Mongoose in `server/`, one service that
+  serves both in production;
+- writes `.gitignore`, `.env.example`, `.env` (random `JWT_SECRET`, empty `MONGODB_URI`), a `Dockerfile` and the file your
+  host needs: `render.yaml` by default, or Vercel, Railway or Heroku when the request names it. Files that exist are kept;
+- keeps `.env` away from the models: the coder's file tools and commands that would print it are refused, and a connection
+  string pasted into the request is moved to `.env` before the request is sent;
+- builds the app, starts it with `npm start`, checks `/api/health`, API errors, page addresses and security headers, opens
+  every page in a browser, and sends what fails back to the coder;
+- lets the Reviewer model read the finished code once (can be turned off in Settings > Local Coding Engine);
+- shows each Claude Code subagent on its own card, with its current action, files and tokens (cloud coders only).
+
+You supply the MongoDB connection string (a free Atlas database works) and the hosting account. Tandem does not deploy.
+Next.js, NestJS, Django and other server stacks are built without these rules.
 
 ## Local Coding Engine (Claude Code CLI)
 

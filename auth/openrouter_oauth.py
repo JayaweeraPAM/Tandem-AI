@@ -86,9 +86,10 @@ def mask(key: str) -> str:
     return f"{prefix}…{key[-4:]}" if len(key) > len(prefix) + 4 else prefix + "…"
 
 
-def get_account_info(timeout: float = 8) -> dict:
-    """{signed_in, masked, label, usage, limit, limit_remaining, is_free_tier, ok, error}. Never the key."""
-    key = get_api_key()
+def get_account_info(timeout: float = 8, key: str = "") -> dict:
+    """{signed_in, masked, label, usage, limit, limit_remaining, is_free_tier, ok, error}. Never the key.
+    `key`: ask about this key (one pasted in Settings) instead of the signed-in account's."""
+    key = key or get_api_key()
     if not key:
         return {"signed_in": False}
     info = {"signed_in": True, "masked": mask(key), "label": "", "usage": None, "limit": None,

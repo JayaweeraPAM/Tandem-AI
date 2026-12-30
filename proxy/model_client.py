@@ -39,7 +39,7 @@ def is_llamacpp(cfg: dict) -> bool:
     return "llama" in f"{cfg.get('provider_id', '')} {cfg.get('provider_name', '')}".lower()
 
 
-_CLOUD_HOSTS = ("openrouter.ai", "anthropic.com", "openai.com", "groq.com", "googleapis.com", "together.xyz",
+_CLOUD_HOSTS = ("openrouter.ai", "orcarouter.ai", "freepi.ai", "anthropic.com", "openai.com", "groq.com", "googleapis.com", "together.xyz",
                 "deepseek.com", "mistral.ai", "fireworks.ai", "x.ai", "cerebras.ai")
 
 
@@ -98,6 +98,20 @@ def connection_error(e: Exception, provider: str, url: str) -> UpstreamError:
                                            f"Check that the server is running and the host/port are right.")
 
 
+def lower_max_tokens(status: int, detail: str, asked) -> int:
+    """The provider refused the reply length (each has its own limit, few say so in advance): the length to ask for
+    instead, or 0 when that was not the problem."""
+    if status not in (400, 422) or not isinstance(asked, int) or asked <= 8192:
+        return 0
+    if not re.search(r"(?i)max_(?:completion_|output_|new_)?tokens|max(?:imum)? (?:output|completion|new) tokens", detail or ""):
+        return 0
+    named = [int(n) for n in re.findall(r"\b\d{4,7}\b", (detail or "").replace(",", ""))]
+    fits = [n for n in named if 1024 <= n < asked]
+    if fits and not re.search(r"(?i)context", detail):
+        return max(fits)
+    return 32768 if asked > 32768 else 8192
+
+
 class OpenAICompatAdapter:
     name = "openai"
     # What this adapter can deliver; 'tools' still depends on the server (llama.cpp needs --jinja).
@@ -119,6 +133,19 @@ class OpenAICompatAdapter:
         if self.api_key:
             h["Authorization"] = f"Bearer {self.api_key}"
         return h
+
+    _limits: dict = {}                    # (base url, model) -> the longest reply it accepted being asked for
+
+    def _cap(self, req: dict) -> None:
+        n = self._limits.get((self.base, self.model))
+        if n and (req.get("max_tokens") or 0) > n:
+            req["max_tokens"] = n
+
+    def _lower(self, req: dict, status: int, detail: str) -> bool:
+        n = lower_max_tokens(status, detail, req.get("max_tokens")) if status != 200 else 0
+        if n:
+            req["max_tokens"] = self._limits[(self.base, self.model)] = n
+        return bool(n)
 
     def _check(self):
         if not self.base:
@@ -142,8 +169,11 @@ class OpenAICompatAdapter:
         if is_llamacpp(self.cfg):
             req["cache_prompt"] = True                    # reuse the KV cache for the shared prompt prefix
         url = self.base + "/chat/completions"
+        self._cap(req)
         try:
             r = await self.client().post(url, json=req, headers=self._headers())
+            while self._lower(req, r.status_code, r.text):
+                r = await self.client().post(url, json=req, headers=self._headers())
         except httpx.HTTPError as e:
             raise connection_error(e, self.provider, self.base)
         if r.status_code != 200:
@@ -163,15 +193,19 @@ class OpenAICompatAdapter:
             req["cache_prompt"] = True                    # reuse the KV cache for the shared prompt prefix
         url = self.base + "/chat/completions"
         client = self.client()
-        try:
-            resp = await client.send(client.build_request("POST", url, json=req, headers=self._headers()),
-                                     stream=True)
-        except httpx.HTTPError as e:
-            raise connection_error(e, self.provider, self.base)
-        if resp.status_code != 200:
+        self._cap(req)
+        while True:
+            try:
+                resp = await client.send(client.build_request("POST", url, json=req, headers=self._headers()),
+                                         stream=True)
+            except httpx.HTTPError as e:
+                raise connection_error(e, self.provider, self.base)
+            if resp.status_code == 200:
+                break
             text = (await resp.aread()).decode("utf-8", "replace")
             await resp.aclose()
-            raise classify(resp.status_code, text, self.provider, self.model)
+            if not self._lower(req, resp.status_code, text):
+                raise classify(resp.status_code, text, self.provider, self.model)
 
         async def gen():
             try:
@@ -264,7 +298,9 @@ class AnthropicAdapter:
 
         async def gen():
             import time
+            from .streaming import ToolCallBuffer, call_progress
             t0 = time.monotonic()
+            tools, prog = ToolCallBuffer(), {}              # only to show the code live; the lines pass unchanged
             try:
                 async for line in resp.aiter_lines():
                     if line.startswith("data:"):
@@ -274,6 +310,16 @@ class AnthropicAdapter:
                             ev = {}
                         if record.get("ttft_ms") is None and ev.get("type") == "content_block_delta":
                             record["ttft_ms"] = int((time.monotonic() - t0) * 1000)
+                        et, i = ev.get("type"), ev.get("index")
+                        block, delta = ev.get("content_block") or {}, ev.get("delta") or {}
+                        if et == "content_block_start" and block.get("type") == "tool_use":
+                            tools.feed({"index": i, "function": {"name": block.get("name")}})
+                            call_progress(record, tools, i, prog, force=True)
+                        elif et == "content_block_delta" and delta.get("type") == "input_json_delta":
+                            tools.feed({"index": i, "function": {"arguments": delta.get("partial_json") or ""}})
+                            call_progress(record, tools, i, prog)
+                        elif et == "content_block_stop":
+                            call_progress(record, tools, i, prog, force=True)
                         u = (ev.get("message") or {}).get("usage") or ev.get("usage") or {}
                         if u.get("input_tokens") is not None:
                             record["input_tokens"] = u["input_tokens"]

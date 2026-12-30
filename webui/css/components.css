@@ -24,15 +24,15 @@
 .round-btn { width: var(--control-h-lg); height: var(--control-h-lg); padding: 0; border-radius: var(--r-pill); }
 
 /* ── Segmented control: a single glass pill with a sliding thumb ──────────── */
-.segmented { position: relative; display: inline-flex; padding: 2px; border-radius: var(--r-pill);
+.segmented { position: relative; display: inline-flex; padding: 2px; border-radius: var(--r-tab);
              background: var(--fill-rest); box-shadow: inset 0 0 0 0.5px var(--hairline); }
 .segmented button { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 6px;
-                    height: 26px; padding: 0 var(--s-3); border: 0; border-radius: var(--r-pill); background: transparent;
+                    height: 26px; padding: 0 var(--s-3); border: 0; border-radius: var(--r-tab); background: transparent;
                     font: var(--t-callout); font-weight: 500; color: var(--text-2);
                     transition: color var(--d-state) var(--ease); }
 .segmented button:hover { color: var(--text-1); }
 .segmented button[aria-selected="true"] { color: var(--text-1); }
-.segmented .thumb { position: absolute; z-index: 0; top: 2px; bottom: 2px; border-radius: var(--r-pill);
+.segmented .thumb { position: absolute; z-index: 0; top: 2px; bottom: 2px; border-radius: var(--r-tab);
                     background: rgba(255, 255, 255, 0.14); box-shadow: var(--highlight), 0 1px 3px rgba(0, 0, 0, 0.3);
                     transition: left var(--d-state) var(--ease), width var(--d-state) var(--ease); }
 .segmented.sm button { height: 22px; padding: 0 var(--s-2); font: var(--t-caption); font-weight: 500; }
@@ -43,7 +43,7 @@
          transition: box-shadow var(--d-hover) var(--ease), background var(--d-hover) var(--ease); }
 .field::placeholder { color: var(--text-3); }
 .field:focus { background: rgba(0, 0, 0, 0.26); box-shadow: 0 0 0 3px var(--accent-soft); outline: none; }
-.field.pill { border-radius: var(--r-pill); }
+.field.pill { border-radius: var(--r-tab); }
 .select { display: inline-flex; align-items: center; justify-content: space-between; gap: var(--s-2);
           height: var(--control-h); padding: 0 var(--s-2) 0 var(--s-3); border-radius: var(--r-control); border: 0;
           background: var(--fill-rest); color: var(--text-1); font: var(--t-body); box-shadow: inset 0 0 0 0.5px var(--hairline);
@@ -53,7 +53,7 @@
 
 /* ── Chips & badges ──────────────────────────────────────────────────────── */
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 var(--s-2) 0 10px;
-        border-radius: var(--r-pill); background: var(--fill-rest); color: var(--text-2); font: var(--t-caption);
+        border-radius: var(--r-tab); background: var(--fill-rest); color: var(--text-2); font: var(--t-caption);
         font-weight: 500; border: 0; box-shadow: inset 0 0 0 0.5px var(--hairline);
         transition: background var(--d-hover) var(--ease), color var(--d-hover) var(--ease); }
 button.chip:hover { background: var(--fill-hover); color: var(--text-1); }

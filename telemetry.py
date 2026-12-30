@@ -1,12 +1,39 @@
-import psutil
 import subprocess
+import sys
+import threading
+import time
+
+import psutil
 from typing import Tuple
+
+
+_cpu_lock = threading.Lock()
+_cpu_last = [None, 0.0]                      # the cpu times of the last reading, and what it came to
+
+
+def cpu_load() -> float:
+    """CPU load in percent since the last call. Not psutil.cpu_percent(): that one remembers per thread, and every
+    call from the web page runs on a new thread, so it always answered 0."""
+    with _cpu_lock:
+        now, last = psutil.cpu_times(), _cpu_last[0]
+        if last is None:
+            time.sleep(0.1)
+            last, now = now, psutil.cpu_times()
+        total, idle = sum(now[:3]) - sum(last[:3]), now.idle - last.idle
+        if sys.platform != "win32":                      # user, nice, system, idle...: idle is not in the first three
+            total += idle
+        if total > 0.05:
+            _cpu_last[1] = round(max(0.0, min(100.0, 100.0 * (total - idle) / total)), 1)
+            _cpu_last[0] = now
+        elif _cpu_last[0] is None:
+            _cpu_last[0] = now
+        return _cpu_last[1]
 
 
 def cpu_power_estimate() -> Tuple[float, float]:
     """Rough CPU package power estimate (W) plus the CPU load percentage."""
     try:
-        pct = psutil.cpu_percent()
+        pct = cpu_load()
         return round(pct / 100 * 65, 1), pct
     except Exception:
         return 0.0, 0.0

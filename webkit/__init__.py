@@ -22,8 +22,29 @@ CSS_TAG = f'<link rel="stylesheet" href="{CSS_HREF}">'
 JS_TAG = f'<script src="{JS_HREF}" defer></script>'
 
 
-def contract() -> str:
-    return (HERE / "contract.md").read_text(encoding="utf-8")
+DEFAULT_CSS, DEFAULT_JS = "styles.css", "script.js"
+_CSS_USUAL = {"style", "styles", "main", "app", "index", "site", "global"}
+_CSS_VENDOR = {"animate", "normalize", "reset", "bootstrap", "tailwind", "fontawesome", "font-awesome", "bulma"}
+_JS_USUAL = {"script", "scripts", "main", "app", "index", "site"}      # "Three.js", "Next.js"... are libraries
+_ASSET_RX = re.compile(r"(?<![\w./-])(?:\./)?((?:[\w-]+/){0,3}([\w-]+)\.(css|js))\b(?![\w-])")
+
+
+def asset_names(goal: str = "", hints: str = "", paths=()) -> tuple:
+    """(stylesheet, script) of a plain site: the names the user wrote, else the Planner's, else the defaults. The
+    spec, the coder's rules and merge() all use them: a user asked for style.css and the spec said both."""
+    css = js = ""
+    for text in (goal or "", hints or "", "\n".join(str(p) for p in paths or ())):
+        found = [(m.group(1), m.group(2).lower(), m.group(3)) for m in _ASSET_RX.finditer(text.replace("\\", "/"))]
+        sheets = [(p, stem) for p, stem, ext in found if ext == "css" and stem not in _CSS_VENDOR
+                  and Path(p).name != CSS_NAME]
+        css = css or next((p for p, stem in sheets if stem in _CSS_USUAL), sheets[0][0] if sheets else "")
+        js = js or next((p for p, stem, ext in found if ext == "js" and stem in _JS_USUAL and p[:1].islower()), "")
+    return css or DEFAULT_CSS, js or DEFAULT_JS
+
+
+def contract(css_name: str = DEFAULT_CSS, js_name: str = DEFAULT_JS) -> str:
+    text = (HERE / "contract.md").read_text(encoding="utf-8")
+    return text.replace(DEFAULT_CSS, css_name).replace(DEFAULT_JS, js_name)
 
 
 def applies(ws) -> bool:
@@ -96,7 +117,7 @@ def wire(ws, html_name: str = "index.html") -> List[str]:
         notes.append(f"loaded {JS_NAME}")
     if new != html:
         page.write_text(new, encoding="utf-8")
-    for css in sorted(ws.glob("*.css")):
+    for css in sorted({*ws.glob("*.css"), *ws.glob("*/*.css")}):
         if css.name == CSS_NAME:
             continue
         text = css.read_text(encoding="utf-8", errors="replace")
@@ -121,8 +142,9 @@ _KIT_CSS_TAG = r'\s*<link\b[^>]*href=["\'][^"\']*' + re.escape(CSS_NAME) + r'["\
 _KIT_JS_TAG = r'\s*<script\b[^>]*src=["\'][^"\']*' + re.escape(JS_NAME) + r'["\'][^>]*>\s*</script>'
 
 
-def merge(ws, html_name: str = "index.html") -> List[str]:
-    """The finished project should look like any hand-made site: index.html, styles.css, script.js. Fold the kit
+def merge(ws, html_name: str = "index.html", css_name: str = DEFAULT_CSS, js_name: str = DEFAULT_JS) -> List[str]:
+    """The finished project should look like any hand-made site: index.html, styles.css, script.js (or the names
+    the user asked for, when the page links no stylesheet / script of its own yet). Fold the kit
     into the page's own files in the order the browser applied them (kit CSS first, then the page's CSS; kit JS
     first, then the page's script) and delete tandem-base.*. Run once, after the last browser check."""
     ws = Path(ws)
@@ -136,7 +158,8 @@ def merge(ws, html_name: str = "index.html") -> List[str]:
     if kit_css.is_file():
         base = kit_css.read_text(encoding="utf-8")
         m, src = _local_tag(html, _CSS_LINK)
-        target = ws / src if src else ws / "styles.css"
+        target = ws / (src or css_name)
+        target.parent.mkdir(parents=True, exist_ok=True)
         own = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
         head = [h.group(0).strip() for h in design_brief.HEAD_RX.finditer(own)]   # @import/@charset stay first
         own = design_brief.HEAD_RX.sub("", own)
@@ -145,7 +168,7 @@ def merge(ws, html_name: str = "index.html") -> List[str]:
         if m:
             html = re.sub(_KIT_CSS_TAG, "", html, count=1, flags=re.I)
         else:
-            html = re.sub(_KIT_CSS_TAG, "\n  " + CSS_TAG.replace(CSS_HREF, target.name), html, count=1, flags=re.I)
+            html = re.sub(_KIT_CSS_TAG, "\n  " + CSS_TAG.replace(CSS_HREF, css_name), html, count=1, flags=re.I)
         kit_css.unlink()
         notes.append(f"folded {CSS_NAME} into {target.name}")
     if kit_js.is_file():
@@ -154,13 +177,14 @@ def merge(ws, html_name: str = "index.html") -> List[str]:
         base = ("(function (run) { if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', "
                 "run); else run(); })(function () {\n" + base.rstrip() + "\n});\n")
         m, src = _local_tag(html, _JS_TAG)
-        target = ws / src if src else ws / "script.js"
+        target = ws / (src or js_name)
+        target.parent.mkdir(parents=True, exist_ok=True)
         own = target.read_text(encoding="utf-8", errors="replace") if target.is_file() else ""
         target.write_text(base + ("\n/* ---- page script ---- */\n" + own if own.strip() else ""), encoding="utf-8")
         if m:
             html = re.sub(_KIT_JS_TAG, "", html, count=1, flags=re.I)
         else:
-            html = re.sub(_KIT_JS_TAG, "\n  " + JS_TAG.replace(JS_HREF, target.name), html, count=1, flags=re.I)
+            html = re.sub(_KIT_JS_TAG, "\n  " + JS_TAG.replace(JS_HREF, js_name), html, count=1, flags=re.I)
         kit_js.unlink()
         notes.append(f"folded {JS_NAME} into {target.name}")
     page.write_text(html, encoding="utf-8")

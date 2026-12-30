@@ -43,6 +43,7 @@ DEFAULT_UPSTREAM = {
     "adapter": "openai",             # openai | anthropic   (see model_client.ADAPTERS)
     "base_url": "",                  # e.g. http://<host>:9931/v1  (no default host: the user sets it)
     "model": "",
+    "free_models": [],               # free stand-ins, tried in order when a free `model` answers 404
     "needs_key": False,
     "timeout": 900,                  # seconds for one upstream request (local models can be slow)
     "max_tokens_cap": 32768,         # hard cap on max_tokens forwarded upstream

@@ -14,7 +14,7 @@ window.AgentConfig = {
   ],
   providerOrder: {
     local: ["llamacpp", "ollama", "lmstudio", "openai_compat"],
-    cloud: ["openrouter", "nvidia", "groq", "gemini", "openai", "anthropic"],
+    cloud: ["openrouter", "orcarouter", "nvidia", "groq", "gemini", "openai", "anthropic"],
   },
   modelPrefs: {
     planner: [/gpt-oss-120b|llama-3\.3-70b|qwen3-235b|deepseek-r1|claude|gemini-2\.5|gpt-4\.1|gpt-5/i, /70b|32b|instruct/i],
@@ -25,13 +25,13 @@ window.AgentConfig = {
      then context length. Free lists change often, so this ranks families, not exact ids. The Coder runs through
      Claude Code, which needs tool calling: strong tool-capable coders come first. */
   freeRanking: {
-    planner: [/deepseek-r1(?!-distill)|deepseek-v3|qwen3-235b|gpt-oss-120b|kimi-k2|glm-4\.[5-9]|llama-3\.3-70b/i, /qwen3-(next|32b|30b)|gemini|mistral-(large|medium)|nemotron.*(ultra|super)|gpt-oss-20b/i, /70b|72b|32b/i],
-    coder: [/qwen3-coder|devstral|kimi-k2|glm-4\.[5-9]/i, /qwen-?2\.5-coder|codestral|gpt-oss-120b|deepseek-(chat|v3)/i, /gpt-oss|qwen3|llama-3\.3-70b/i],
+    planner: [/nemotron-3\.5.*(ultra|super)|deepseek-v4|deepseek-r1(?!-distill)|deepseek-v3|qwen3-235b|gpt-oss-120b|kimi-k2|glm-4\.[5-9]|llama-3\.3-70b/i, /qwen3-(next|32b|30b)|gemini|mistral-(large|medium)|nemotron.*(ultra|super)|gpt-oss-20b/i, /70b|72b|32b/i],
+    coder: [/deepseek-v4|qwen3-coder|devstral|kimi-k2|glm-4\.[5-9]/i, /qwen-?2\.5-coder|codestral|gpt-oss-120b|deepseek-(chat|v3)/i, /gpt-oss|qwen3|llama-3\.3-70b/i],
   },
   recommended: {
-    planner: [/gpt-oss-120b|llama-3\.3-70b|qwen3-235b|claude-(sonnet|opus)|gemini-2\.5-pro|gpt-4\.1|gpt-5/i],
-    coder: [/qwen2\.5-coder|qwen3-coder|devstral|codestral/i],
-    reviewer: [/gpt-oss-120b|llama-3\.3-70b|claude-(sonnet|opus)|gemini-2\.5-pro|gpt-4\.1|gpt-5/i],
+    planner: [/nemotron-3\.5.*super|deepseek-v4|gpt-oss-120b|llama-3\.3-70b|qwen3-235b|claude-(sonnet|opus)|gemini-2\.5-pro|gpt-4\.1|gpt-5/i],
+    coder: [/deepseek-v4|qwen2\.5-coder|qwen3-coder|devstral|codestral/i],
+    reviewer: [/nemotron-3\.5.*super|deepseek-v4|gpt-oss-120b|llama-3\.3-70b|claude-(sonnet|opus)|gemini-2\.5-pro|gpt-4\.1|gpt-5/i],
   },
   /* the local Coder Tandem suggests when the current one will not fit (must match RECOMMENDED_CODER in webbridge.py) */
   recommendedCoder: "qwen2.5-coder:7b-instruct-q4_K_M",

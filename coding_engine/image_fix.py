@@ -246,6 +246,8 @@ def broken_refs(ws, refs: Optional[List[dict]] = None, allowed: tuple = (),
             p = (r["file"].parent / clean.lstrip("/"))
             if not p.is_file():
                 p = ws / clean.lstrip("./").lstrip("/")
+            if not p.is_file():                              # Vite serves public/images/x.jpg as /images/x.jpg
+                p = ws / "public" / clean.lstrip("./").lstrip("/")
             if fallback_art and p.is_file() and images.is_fallback_art(p):
                 out.append(dict(r, why="generated stand-in art, not a photo", fallback=True))
                 continue

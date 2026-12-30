@@ -34,6 +34,9 @@ from .model_client import UpstreamError, is_local, make_adapter
 log = logging.getLogger("tandem.proxy")
 
 
+GONE_S = 600
+
+
 def _err(status: int, kind: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=status, content={"type": "error", "error": {"type": kind, "message": message}})
 
@@ -51,6 +54,8 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
     app.state.reqlog = reqlog
     app.state.upstream = up
     app.state.server = None            # set by start_proxy (uvicorn.Server) so /tandem/shutdown can stop it
+
+    gone: dict = {}               # (base_url, model) -> monotonic time until which a 404 model is skipped
 
     def authorized(request: Request) -> bool:
         expected = token_of() or ""
@@ -100,7 +105,9 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
     @app.post("/tandem/test")
     async def test(request: Request):
         """Reach the upstream and confirm the configured model is served. Optional ?probe=1 also sends a
-        1-token completion with a tool definition, which shows whether tool calling is accepted."""
+        1-token completion with a tool definition, which shows whether tool calling is accepted.
+        A model missing from the list always gets that request: lists change and lag behind (a free model
+        dropped out of one for a moment while it kept answering), so only the model itself can say it is gone."""
         if not authorized(request):
             return deny()
         cfg = up.get()
@@ -113,21 +120,22 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
             models = await ad.models()
             out["models"] = models[:50]
             out["model_found"] = (cfg.get("model") in models) if models else None
-            if request.query_params.get("probe"):
+            if request.query_params.get("probe") or out["model_found"] is False:
                 body = {"model": cfg.get("model"), "max_tokens": 8,
                         "messages": [{"role": "user", "content": "Reply with OK."}],
                         "tools": [{"name": "noop", "description": "does nothing",
                                    "input_schema": {"type": "object", "properties": {}}}]}
                 await ad.complete(body)
                 out["tools_accepted"] = True
-            out["ok"] = out.get("model_found") is not False
-            if out.get("model_found") is False:
-                out["message"] = (f"The upstream answered but does not list model '{cfg.get('model')}'. "
-                                  f"It serves: {', '.join(models[:10])}")
-            else:
-                out["message"] = "Connected"
+            out["ok"] = True
+            out["message"] = "Connected" if out["model_found"] is not False else (
+                f"Connected. Model '{cfg.get('model')}' is not on the provider's list, but it answered.")
         except UpstreamError as e:
-            out.update(ok=False, message=e.message, error_type=e.kind, status=e.status)
+            msg = e.message
+            if out.get("model_found") is False:
+                msg = (f"Model '{cfg.get('model')}' is not on the provider's list, and a test request to it failed: "
+                       f"{msg} Listed models include: {', '.join(out['models'][:10])}")
+            out.update(ok=False, message=msg, error_type=e.kind, status=e.status)
         finally:
             out["latency_ms"] = int((time.monotonic() - t0) * 1000)
             if http_client is None:
@@ -182,14 +190,39 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
             if lock is not None and not released[0]:
                 released[0] = True
                 lock.release()
-        try:
-            ad = make_adapter(cfg, up.api_key(cfg), http_client)
-        except BaseException:
-            release()
-            raise
+        ad = None
+
+        async def send(call):
+            """call(adapter) on the chosen model; when that is gone (404), on the free stand-ins in turn. Safe
+            to repeat: a 404 means nothing was generated. Leaves the adapter that answered in `ad`."""
+            nonlocal ad
+            chosen, now = cfg.get("model"), time.monotonic()
+            names = [chosen, *(m for m in cfg.get("free_models") or [] if m != chosen)]
+            alive = [m for m in names if gone.get((cfg.get("base_url"), m), 0) <= now] or names
+            first = None
+            for m in alive:
+                if ad is not None and http_client is None:
+                    await ad.aclose()
+                ad = make_adapter({**cfg, "model": m}, up.api_key(cfg), http_client)
+                try:
+                    out = await call(ad)
+                except UpstreamError as e:
+                    if e.status == 404 and len(names) > 1:
+                        gone[(cfg.get("base_url"), m)] = now + GONE_S
+                    elif m == chosen:
+                        raise
+                    first = first or e
+                    continue
+                if m != chosen:
+                    rec.update(upstream_model=m, switched_from=chosen)
+                    reqlog.publish("model_switched", rec)
+                return out
+            for m in names:                       # nothing answered: do not hold it against the next request
+                gone.pop((cfg.get("base_url"), m), None)
+            raise first
         if not stream:
             try:
-                msg, info = await ad.complete(body)
+                msg, info = await send(lambda a: a.complete(body))
                 rec.update(status="ok", stop_reason=msg.get("stop_reason"), tool_calls=info.get("tool_calls"),
                            discarded_tool_calls=info.get("discarded"), input_tokens=info.get("input_tokens"),
                            output_tokens=info.get("output_tokens"), usage_source=info.get("usage_source"),
@@ -201,15 +234,15 @@ def create_app(upstream: Optional[config.UpstreamConfig] = None, token_fn=None, 
             finally:
                 release()
                 reqlog.finish(rec)
-                if http_client is None:
+                if http_client is None and ad is not None:
                     await ad.aclose()
         try:
-            gen = await ad.open_stream(body, rec, is_disconnected=request.is_disconnected)
+            gen = await send(lambda a: a.open_stream(body, rec, is_disconnected=request.is_disconnected))
         except UpstreamError as e:
             rec.update(status="error", error=e.message, http_status=e.status)
             release()
             reqlog.finish(rec)
-            if http_client is None:
+            if http_client is None and ad is not None:
                 await ad.aclose()
             return _err(e.status, e.kind, e.message)
         except BaseException:

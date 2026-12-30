@@ -96,6 +96,17 @@ def test_argv_is_a_list_with_validated_parts():
         pass
 
 
+def test_only_real_install_and_build_commands_are_worth_waiting_for():
+    from coding_engine.process import _FINITE_RX as rx
+    ws = 'cd "C:/Users/me/Documents/AI Agent Builds/build-20261225-213831" && '
+    for c in ("npm install", "npm run build", "node C:/n/npm-cli.js install", "npm.cmd ci", "python -m pip install x",
+              "node node_modules/vite/bin/vite.js build", "python -m pytest -q", "git clone x"):
+        assert rx.search(ws + c), c
+    for c in ("python -m http.server 8765", "python -c 'time.sleep(300)'", "npm run dev", "npm start",
+              "node node_modules/vite/bin/vite.js", "tail -f test/build.log"):
+        assert not rx.search(ws + c), c
+
+
 def test_environment_is_controlled():
     parent = {"PATH": "C:/bin", "SYSTEMROOT": "C:/Windows", "USERPROFILE": "C:/Users/u",
               "OPENAI_API_KEY": "sk-secret-parent", "ANTHROPIC_API_KEY": "sk-ant-real-user-key",

@@ -13,13 +13,17 @@ called off the UI thread.
 """
 from __future__ import annotations
 
+import datetime
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Dict, Iterator, List, Optional, Tuple
 
 import requests
+
+import adverts
 
 # ── Normalised types ──────────────────────────────────────────────────────
 
@@ -87,7 +91,7 @@ class ChatOptions:
     num_ctx: Optional[int] = None          # Ollama only
     keep_alive: Optional[str] = None       # Ollama only, e.g. "30m"
     repeat_penalty: Optional[float] = None  # Ollama only: discourages endless repeated lines
-    think: Optional[bool] = None            # Ollama only: False turns off a thinking model's reasoning
+    think: Optional[bool] = None            # Ollama and OpenRouter: False turns off a thinking model's reasoning
     timeout: float = 120.0
     json_mode: bool = False                # ask for a JSON object (OpenAI response_format / Ollama format=json)
 
@@ -103,12 +107,13 @@ class ProviderConfig:
     local: bool = False
     needs_key: bool = True
     builtin: bool = True
+    note: str = ""                         # terms worth knowing before use, shown in Settings > Providers
 
 
 # Presets: id -> ProviderConfig. Base URLs are editable in Settings.
-def _p(id, name, kind, url, local=False, needs_key=True):
+def _p(id, name, kind, url, local=False, needs_key=True, note=""):
     return ProviderConfig(id=id, name=name, kind=kind, base_url=url,
-                          enabled=local, local=local, needs_key=needs_key)
+                          enabled=local, local=local, needs_key=needs_key, note=note)
 
 
 PRESETS: Dict[str, ProviderConfig] = {c.id: c for c in [
@@ -121,6 +126,7 @@ PRESETS: Dict[str, ProviderConfig] = {c.id: c for c in [
     _p("gemini", "Google Gemini", "openai",
        "https://generativelanguage.googleapis.com/v1beta/openai/"),
     _p("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1"),
+    _p("orcarouter", "OrcaRouter", "openai", "https://api.orcarouter.ai/v1"),
     _p("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com/v1"),
     _p("openai", "OpenAI", "openai", "https://api.openai.com/v1"),
     _p("groq", "Groq", "openai", "https://api.groq.com/openai/v1"),
@@ -128,7 +134,49 @@ PRESETS: Dict[str, ProviderConfig] = {c.id: c for c in [
     _p("mistral", "Mistral", "openai", "https://api.mistral.ai/v1"),
     _p("together", "Together", "openai", "https://api.together.xyz/v1"),
     _p("opencode", "OpenCode Zen", "openai", "https://opencode.ai/zen/v1"),
+    _p("freepi", "Freepi", "openai", "https://inference.freepi.ai/v1",
+       note="Free and ad-supported. Freepi may store your prompts and code, train on them and sell them, so do not "
+            "use it for private work. Each new session first asks you to reply \"I agree\" to its terms; Tandem "
+            "never answers that for you. Replies can contain sponsored suggestions."),
 ]}
+
+# ── Rate limits ───────────────────────────────────────────────────────────
+# pid -> {"requests": {limit, remaining, reset_at}, "tokens": {...}, "at": time} from the headers of the last reply
+# (OpenAI, Groq and others send x-ratelimit-*, Anthropic anthropic-ratelimit-*). In memory only: they go stale fast.
+rate_limits: Dict[str, dict] = {}
+_DURATION = re.compile(r"(\d+(?:\.\d+)?)(ms|d|h|m|s)")
+
+
+def _reset_at(raw: str, now: float) -> Optional[float]:
+    """Epoch seconds from "2m59.5s", "7.66s", plain seconds, or an ISO time."""
+    raw = (raw or "").strip()
+    parts = _DURATION.findall(raw)
+    if parts and "".join(n + u for n, u in parts) == raw:
+        return now + sum(float(n) * {"ms": .001, "s": 1, "m": 60, "h": 3600, "d": 86400}[u] for n, u in parts)
+    try:
+        return now + float(raw)
+    except ValueError:
+        pass
+    try:
+        return datetime.datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def note_rate_limits(pid: str, headers) -> None:
+    now, out = time.time(), {}
+    for what in ("requests", "tokens"):
+        for limit, left, reset in ((f"x-ratelimit-limit-{what}", f"x-ratelimit-remaining-{what}", f"x-ratelimit-reset-{what}"),
+                                   (f"anthropic-ratelimit-{what}-limit", f"anthropic-ratelimit-{what}-remaining",
+                                    f"anthropic-ratelimit-{what}-reset")):
+            try:
+                out[what] = {"limit": int(headers[limit]), "remaining": int(headers[left]),
+                             "reset_at": _reset_at(headers.get(reset, ""), now)}
+            except (KeyError, TypeError, ValueError):
+                continue
+    if out:
+        rate_limits[pid] = {**out, "at": now}
+
 
 # ── Base class ────────────────────────────────────────────────────────────
 
@@ -207,6 +255,7 @@ class LLMProvider:
             raise self._err("connection", f"Cannot reach {self.base}: {type(e).__name__}")
         except requests.exceptions.RequestException as e:
             raise self._err("unknown", str(e))
+        note_rate_limits(self.cfg.id, r.headers)
         if r.status_code >= 400:
             err = self._http_error(r)
             r.close()
@@ -327,18 +376,24 @@ class OllamaProvider(LLMProvider):
                 for m in d.get("models", []) if m.get("name")]
 
 
+def is_free_id(mid: str) -> bool:
+    """Free by name: OpenRouter uses ":free", OrcaRouter and OpenCode Zen "-free", plus the OrcaRouter free router."""
+    return mid.endswith((":free", "-free")) or mid == "orcarouter/free"
+
+
 def _model_info(mid: str, context=None, price_in=None, price_out=None, size_gb=None, images=None,
-                text_out=None) -> dict:
+                text_out=None, tools=None) -> dict:
     def num(v):
         try:
             return float(v)
         except (TypeError, ValueError):
             return None
     pi, po = num(price_in), num(price_out)
-    free = bool(mid.endswith(":free") or (pi == 0 and po == 0))
+    free = bool(is_free_id(mid) or (pi == 0 and po == 0))
     ctx = num(context)
     return {"id": mid, "context": int(ctx) if ctx else None, "free": free,
-            "price_in": pi, "price_out": po, "size_gb": size_gb, "images": images, "text_out": text_out}
+            "price_in": pi, "price_out": po, "size_gb": size_gb, "images": images, "text_out": text_out,
+            "tools": tools}
 
 
 # ── OpenAI-compatible ─────────────────────────────────────────────────────
@@ -370,19 +425,26 @@ class OpenAICompatProvider(LLMProvider):
             p["stream_options"] = {"include_usage": True}
         if opts.json_mode:
             p["response_format"] = {"type": "json_object"}
+        if opts.think is False and "openrouter.ai" in self.base:
+            p["reasoning"] = {"enabled": False}        # "effort": "low" is accepted but ignored by some models
+        elif opts.think == "low" and "openrouter.ai" in self.base:
+            p["reasoning"] = {"effort": "low"}
         return p
 
     def _post(self, model, messages, opts, stream):
-        """POST; a server that rejects response_format (HTTP 400) is retried once without JSON mode."""
-        try:
-            return self._request("POST", f"{self.base}/chat/completions", stream=stream, timeout=opts.timeout,
-                                 json=self._payload(model, messages, opts, stream))
-        except ProviderError as e:
-            if not (opts.json_mode and e.kind == "bad_request"):
-                raise
-            opts.json_mode = False
-            return self._request("POST", f"{self.base}/chat/completions", stream=stream, timeout=opts.timeout,
-                                 json=self._payload(model, messages, opts, stream))
+        """POST; a server that rejects response_format or switching the reasoning off (HTTP 400) is asked again
+        with less of it."""
+        while True:
+            try:
+                return self._request("POST", f"{self.base}/chat/completions", stream=stream, timeout=opts.timeout,
+                                     json=self._payload(model, messages, opts, stream))
+            except ProviderError as e:
+                if e.kind != "bad_request" or not (opts.json_mode or opts.think is not None):
+                    raise
+                if opts.think is False and "openrouter.ai" in self.base:
+                    opts.think = "low"               # reasoning is mandatory for this model: as little as it allows
+                else:
+                    opts.json_mode, opts.think = False, None
 
     @staticmethod
     def _usage(d: dict) -> Usage:
@@ -399,7 +461,7 @@ class OpenAICompatProvider(LLMProvider):
             raise self._err("unknown", "Response contained no choices")
         msg = choices[0].get("message") or {}
         return ChatResult(
-            text=msg.get("content") or "",
+            text=adverts.strip(msg.get("content") or ""),
             thinking=msg.get("reasoning_content") or msg.get("reasoning") or "",
             usage=self._usage(d), model=d.get("model", model),
             latency_ms=int((time.time() - t0) * 1000),
@@ -415,7 +477,7 @@ class OpenAICompatProvider(LLMProvider):
                 d = self._json(r)
             choices = d.get("choices") or []
             msg = (choices[0].get("message") or {}) if choices else {}
-            text, think = msg.get("content") or "", msg.get("reasoning_content") or msg.get("reasoning") or ""
+            text, think = adverts.strip(msg.get("content") or ""), msg.get("reasoning_content") or msg.get("reasoning") or ""
             if text or think:
                 yield StreamChunk(text=text, thinking=think)
             yield StreamChunk(done=True, usage=self._usage(d),
@@ -427,6 +489,7 @@ class OpenAICompatProvider(LLMProvider):
         stall_s = float(STALL_S)
         watch = {"last": time.time(), "stalled": False}
         done = threading.Event()
+        ads = adverts.StreamFilter()
 
         def watchdog():
             while not done.wait(2.0):
@@ -455,6 +518,8 @@ class OpenAICompatProvider(LLMProvider):
                         think = delta.get("reasoning_content") or delta.get("reasoning") or ""
                         if text or think:
                             watch["last"] = time.time()
+                            text = ads.feed(text)
+                        if text or think:
                             yield StreamChunk(text=text, thinking=think)
                         # the last chunk of a choice carries why it stopped: "length" = the output limit was hit,
                         # which is what tells the engine to ask for a continuation instead of retrying the file
@@ -467,6 +532,9 @@ class OpenAICompatProvider(LLMProvider):
             done.set()
         if watch["stalled"]:
             raise self._err("timeout", f"no output for {int(stall_s)} s (the provider stalled); trying again")
+        rest = ads.flush()
+        if rest:
+            yield StreamChunk(text=rest)
         yield StreamChunk(done=True, usage=usage or Usage(), done_reason=reason)
 
     def list_models(self, timeout=10):
@@ -500,10 +568,12 @@ class OpenAICompatProvider(LLMProvider):
             arch = m.get("architecture") if isinstance(m.get("architecture"), dict) else {}
             mods = arch.get("input_modalities")
             outs = arch.get("output_modalities")
+            params = m.get("supported_parameters")
             out[mid] = _model_info(mid, ctx, pricing.get("prompt"), pricing.get("completion"),
                                    round(size / 1e9, 1) if isinstance(size, (int, float)) else None,
                                    images=("image" in mods) if isinstance(mods, list) else None,
-                                   text_out=(outs == ["text"]) if isinstance(outs, list) else None)
+                                   text_out=(outs == ["text"]) if isinstance(outs, list) else None,
+                                   tools=("tools" in params) if isinstance(params, list) else None)
         return sorted(out.values(), key=lambda x: x["id"])
 
 

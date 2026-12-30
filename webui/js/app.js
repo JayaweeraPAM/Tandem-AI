@@ -38,6 +38,10 @@
   /* ── status bar ────────────────────────────────────────────────────────── */
   const fmtTime = (s) => { s = Math.floor(s || 0); const m = Math.floor(s / 60), h = Math.floor(m / 60);
     return (h ? h + ":" + String(m % 60).padStart(2, "0") : String(m).padStart(2, "0")) + ":" + String(s % 60).padStart(2, "0"); };
+  /* the right panel: hidden on request; in a small window it opens over the page instead */
+  App.toggleInspector = function () {
+    $(".app").classList.toggle(matchMedia("(max-width: 1180px)").matches ? "inspector-over" : "inspector-collapsed");
+  };
   App.setStatus = function (text, kind = "") {
     const el = $("#sbStatus");
     el.innerHTML = `<span class="dot ${kind}"></span><span>${UI.esc(text)}</span>`;
@@ -92,9 +96,19 @@
     $("#sidebarToggle").innerHTML = UI.icon("panel-left");
     App.views = UI.segmented($("#views"), (v) => App.showView(v));
     $("#sidebarToggle").addEventListener("click", () => $(".app").classList.toggle("sidebar-collapsed"));
+    $("#inspectorToggle").addEventListener("click", () => App.toggleInspector());
+    /* the title bar behaves like one of Windows: double-click fills the screen, the button shows what it will do */
+    $("#toolbar").addEventListener("dblclick", (e) => { if (!e.target.closest("button, .segmented, .tb-account")) Bridge.call("window_action", "maximize"); });
+    const winState = () => {
+      const full = innerWidth >= screen.availWidth - 4 && innerHeight >= screen.availHeight - 6, b = $('[data-win="maximize"]');
+      if (b.dataset.full === String(full)) return;
+      b.dataset.full = String(full); b.innerHTML = UI.icon(full ? "copy" : "square", full ? "flip" : ""); b.setAttribute("aria-label", full ? "Restore" : "Maximize");
+    };
+    addEventListener("resize", winState); winState();
     $$("[data-win]").forEach((b) => b.addEventListener("click", () => Bridge.call("window_action", b.dataset.win)));
     document.addEventListener("keydown", (e) => {
       if (e.ctrlKey && e.key.toLowerCase() === "b") { $(".app").classList.toggle("sidebar-collapsed"); e.preventDefault(); }
+      if (e.ctrlKey && e.key.toLowerCase() === "j") { App.toggleInspector(); e.preventDefault(); }
       if (e.ctrlKey && /^[1-6]$/.test(e.key)) { App.showView(["agent", "diff", "visual", "monitor", "editor", "terminal"][+e.key - 1]); e.preventDefault(); }
     });
     placeholder("agent", "sparkles", "Agent", "Built in phase 5");

@@ -8,6 +8,8 @@ import re
 import time
 from typing import Dict, List, Tuple
 
+import free_models
+import provider_usage
 import redact
 import secrets_store
 import settings
@@ -94,6 +96,11 @@ def resolve_role(role: str) -> dict:
 THINKING_RX = re.compile(r"qwen3|qwq|deepseek-r1|magistral|phi4-reasoning|thinking|-r1", re.IGNORECASE)
 
 
+# cloud models that reason before they answer: the reasoning counts as output, so a short limit leaves no answer
+CLOUD_REASONING_RX = re.compile(r"nemotron-3|intellect-4|particle-1|flint|deepseek-(?:v[3-9]|r\d)|gpt-oss|gpt-5|\bo[134]\b|glm-[45]|kimi-k2|qwen3|qwq|"
+                                r"magistral|thinking|reason", re.IGNORECASE)
+
+
 def is_thinking_model(model: str) -> bool:
     return bool(THINKING_RX.search(model or ""))
 
@@ -102,7 +109,9 @@ def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
     local = provider_kind == "ollama"
     # A local coder that loops can emit thousands of tokens of the same line: cap one reply
     # (a whole source file fits in 4096 tokens) and penalise repetition.
-    max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else 800 if role == "reviewer" else None)
+    reasons = not local and bool(CLOUD_REASONING_RX.search(r.get("model") or ""))
+    max_tokens = r.get("max_tokens") or (4096 if local and role == "coder" else
+                                         (6000 if reasons else 800) if role == "reviewer" else None)
     model = (r.get("model", "") or "").lower()
     lowers = role in ("coder", "reviewer")          # the Reviewer returns a small JSON patch: no long reasoning
     return ChatOptions(
@@ -114,7 +123,8 @@ def role_options(r: dict, provider_kind: str, role: str = "") -> ChatOptions:
         max_tokens=max_tokens,
         num_ctx=r.get("num_ctx") if provider_kind == "ollama" else None,
         keep_alive=settings.get().keep_alive if provider_kind == "ollama" else None,
-        timeout=float((r.get("call_timeout") or 30) if role == "reviewer" else (r.get("timeout") or 120)),
+        timeout=float((r.get("call_timeout") or (90 if reasons else 30)) if role == "reviewer"
+                      else (r.get("timeout") or 120)),
         json_mode=(role == "reviewer"))
 
 
@@ -195,7 +205,7 @@ def _stream_call(prov, model, prompt, opts, role, call_id, messages=None):
 
 
 def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallback=False, agent="", messages=None,
-                     temperature=None, max_tokens=None):
+                     temperature=None, max_tokens=None, think=None):
     """One provider/model with exponential backoff on 429/5xx/timeout/connection. Every attempt
     is reported to the Model Monitor."""
     retries = max(0, int(r.get("retries") or 0))
@@ -208,8 +218,14 @@ def _chat_with_retry(pid, model, prompt, r, notify, stop, label, role="", fallba
             opts = role_options(r, prov.cfg.kind, role)
             if temperature is not None:
                 opts.temperature = temperature
+            if think is not None and prov.cfg.kind != "ollama" and CLOUD_REASONING_RX.search(model or ""):
+                opts.think = think
             if max_tokens:
                 opts.max_tokens = max_tokens
+                if role == "reviewer" and CLOUD_REASONING_RX.search(model or "") and prov.cfg.kind != "ollama":
+                    opts.max_tokens = max(max_tokens, 6000)
+                if role == "reviewer" and max_tokens > 6000:       # it reads a whole project: give it the time
+                    opts.timeout = max(opts.timeout, 240.0)
             res, ttft, est = _stream_call(prov, model, prompt, opts, role, cid, messages)
             bus.end_call(cid, role, True, res.text, res.thinking, res.usage.prompt_tokens,
                          res.usage.completion_tokens, ttft, res.latency_ms, estimated=est,
@@ -242,7 +258,7 @@ def cooling(pid: str) -> float:
 
 
 def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", messages=None,
-              temperature=None, max_tokens=None) -> dict:
+              temperature=None, max_tokens=None, think=None) -> dict:
     """Run one prompt on a role's provider/model, with retries and fallback.
 
     Returns the legacy dict shape the agent loop expects:
@@ -255,45 +271,74 @@ def call_role(role: str, prompt: str, notify=None, stop=None, agent: str = "", m
     targets = [(r["provider"], r["model"], "primary")]
     if r.get("fallback_provider") and r.get("fallback_model"):
         targets.append((r["fallback_provider"], r["fallback_model"], "fallback"))
+    stand_in = free_models.current(r["provider"], r["model"])
+    if stand_in:                             # the chosen free model was gone minutes ago: do not wait for its 404 again
+        targets.insert(0, (r["provider"], stand_in, "stand-in"))
     errors = []
-    for pid, model, kind in targets:
+    gone = None                              # (pid, model) of the free model being replaced
+    i = -1
+    while i + 1 < len(targets):              # the list can grow: free models are added after a 404
+        i += 1
+        pid, model, kind = targets[i]
         label = f"{role} on {pid}/{model}"
         try:
             if not model:
                 raise ProviderError("bad_request", f"No model selected for the {role} role")
             if cooling(pid):                 # a provider outage is a provider problem: skip it, never block the run
                 raise ProviderError("server", f"{pid} is cooling down after an outage ({cooling(pid):.0f}s left)")
-            res, attempts = _chat_with_retry(pid, model, prompt, r, notify, stop, label,
-                                             role=role, fallback=(kind == "fallback"), agent=agent,
-                                             messages=messages, temperature=temperature, max_tokens=max_tokens)
+            rr = r if kind in ("primary", "fallback") else {**r, "retries": min(1, int(r.get("retries") or 0))}
+            res, attempts = _chat_with_retry(pid, model, prompt, rr, notify, stop, label,
+                                             role=role, fallback=(kind != "primary"), agent=agent,
+                                             messages=messages, temperature=temperature, max_tokens=max_tokens, think=think)
         except ProviderError as e:
-            errors.append((pid, model, e))
-            if e.kind in ("server", "rate_limit") and not cooling(pid):
+            errors.append((pid, model, e, kind))
+            if kind == "stand-in":
+                free_models.forget(r["provider"], r["model"])
+            # one busy free model says nothing about the others, so a stand-in never puts the provider on hold
+            if e.kind in ("server", "rate_limit") and kind in ("primary", "fallback") and not cooling(pid):
                 _cooldown[pid] = time.time() + COOLDOWN_S
-            if kind == "primary" and len(targets) > 1:
-                bus.fallback(role, f"{pid}/{model}", f"{targets[1][0]}/{targets[1][1]}")
-            if notify and kind == "primary" and len(targets) > 1:
-                code = f", HTTP {e.status}" if e.status else ""
-                notify(f"{label} failed ({e.kind}{code}) - switching to fallback "
-                       f"{targets[1][0]}/{targets[1][1]}")
+            nxt = targets[i + 1] if i + 1 < len(targets) else None
+            if kind == "primary" and nxt:
+                bus.fallback(role, f"{pid}/{model}", f"{nxt[0]}/{nxt[1]}")
+                if notify:
+                    code = f", HTTP {e.status}" if e.status else ""
+                    notify(f"{label} failed ({e.kind}{code}) - switching to fallback {nxt[0]}/{nxt[1]}")
             if stop and stop():
                 break
+            if e.kind == "model_unavailable" and kind in ("primary", "fallback") and gone is None:
+                need = estimate_tokens(prompt) + 4096        # room for the prompt and an answer
+                tried = {(p, m) for p, m, *_ in errors}
+                subs = [(pid, m, "free") for m in free_models.substitutes(pid, model, role, need)
+                        if (pid, m) not in tried]
+                if subs:
+                    gone = (pid, model)
+                    targets += subs
+            if notify and gone and i + 1 < len(targets) and targets[i + 1][2] == "free":
+                notify(f"{label} is unavailable ({e.kind}) - trying the free model {targets[i + 1][1]}")
             continue
         out = {"response": res.text, "thinking": res.thinking,
                "eval_count": res.usage.completion_tokens,
                "prompt_eval_count": res.usage.prompt_tokens,
                "provider": pid, "model": model, "latency_ms": res.latency_ms,
                "done_reason": res.done_reason}
-        if kind == "fallback":
+        if kind == "free":
+            out["used_fallback"] = True
+            free_models.remember(gone[0], gone[1], model)
+            bus.fallback(role, f"{gone[0]}/{gone[1]}", f"{pid}/{model}", free=True)
+            if notify:
+                notify(f"{role}: {gone[1]} is down, so {model} (also free) answered. It is used for about "
+                       f"{free_models.SWAP_TTL // 60} minutes, then your model is tried again.")
+        elif kind == "fallback":
             out["used_fallback"] = True
             if notify:
                 notify(f"{role}: answered by fallback {pid}/{model}")
         return out
-    pid, model, e = errors[-1]
+    # the card is about a model the user chose, not about the last stand-in that was tried
+    pid, model, e, _ = ([x for x in errors if x[3] in ("primary", "fallback")] or errors)[-1]
     card = {"role": role, "provider": pid, "model": model, "kind": e.kind,
             "status": e.status, "message": redact.redact(e.message),
             "attempts": getattr(e, "attempts", 1),
-            "tried": [f"{p}/{m}" for p, m, _ in errors],
+            "tried": [f"{p}/{m}" for p, m, *_ in errors],
             "hint": _hint(e)}
     return {"error": redact.redact(str(e)), "kind": e.kind, "error_card": card}
 
@@ -341,9 +386,12 @@ def _check_target(pid: str, model: str) -> tuple:
                 if model not in names and model.removesuffix(":latest") not in names:
                     return False, f"model '{model}' is not installed in Ollama (ollama pull {model})"
         else:
-            prov.chat(model, [{"role": "user", "content": "hi"}],
-                      ChatOptions(max_tokens=1, timeout=20))
+            u = prov.chat(model, [{"role": "user", "content": "hi"}],
+                          ChatOptions(max_tokens=1, timeout=20)).usage
+            provider_usage.record(pid, True, u.prompt_tokens, u.completion_tokens)
     except ProviderError as e:
+        if not cfg.local:
+            provider_usage.record(pid, False)
         # Some models reject max_tokens=1 style limits; that is not a dead provider.
         if e.kind == "bad_request" and _re.search(r"max_(completion_)?tokens", e.message or ""):
             return True, ""

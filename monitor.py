@@ -15,6 +15,7 @@ import threading
 import time
 
 import paths
+import provider_usage
 import redact
 
 ROLES = ("planner", "coder", "reviewer")
@@ -38,6 +39,7 @@ class MonitorBus:
         self._fh = None
         self._calls = 0
         self.tokens_by_role = {}
+        self._call_provider = {}      # call id -> provider, until the call ends
 
     # -- session log ----------------------------------------------------------------
     def open_session(self):
@@ -139,6 +141,7 @@ class MonitorBus:
         with self._lock:
             self._calls += 1
             cid = self._calls
+            self._call_provider[cid] = provider
         self.emit("call_start", role, call_id=cid, provider=provider, model=model, prompt=prompt,
                   chars=len(prompt or ""), tokens_est=estimate_tokens(prompt), attempt=attempt,
                   fallback=bool(fallback), agent=agent)
@@ -155,8 +158,11 @@ class MonitorBus:
                  ttft_ms=None, total_ms=0, error="", estimated=False, done_reason="", count=True, **extra):
         """count=False: the tokens are shown on the card but already counted elsewhere (a Claude Code turn
         reports the same usage the proxy measured upstream - counting both would double it)."""
+        with self._lock:
+            provider = self._call_provider.pop(call_id, "")
         if count:
             self.add_tokens(role, int(tokens_in or 0) + int(tokens_out or 0))
+            provider_usage.record(provider, bool(ok), tokens_in, tokens_out, estimated)
         self.emit("call_end", role, call_id=call_id, ok=bool(ok), text=text, thinking=thinking,
                   tokens_in=int(tokens_in or 0), tokens_out=int(tokens_out or 0), ttft_ms=ttft_ms,
                   total_ms=int(total_ms or 0), error=error, estimated=bool(estimated),
@@ -182,8 +188,9 @@ class MonitorBus:
     def error(self, role, kind, status, message, attempt=1):
         self.emit("error", role, kind=kind, status=status, message=message, attempt=attempt)
 
-    def fallback(self, role, frm, to):
-        self.emit("fallback", role, frm=frm, to=to)
+    def fallback(self, role, frm, to, free=False):
+        """free=True: a free model was gone (404) and another free one took over by itself; the page says so."""
+        self.emit("fallback", role, frm=frm, to=to, free=bool(free))
 
     # -- tools -----------------------------------------------------------------------------------
     def tool_start(self, role, name, args, raw="", **extra):

@@ -25,8 +25,8 @@
 
   /* ── Text ─────────────────────────────────────────────────────────────── */
   --text-1: rgba(255, 246, 232, 0.94);
-  --text-2: rgba(236, 220, 196, 0.68);
-  --text-3: rgba(212, 194, 166, 0.46);
+  --text-2: rgba(240, 226, 205, 0.80);
+  --text-3: rgba(222, 206, 181, 0.64);
   --text-on-accent: #1c1004;
 
   /* ── Accent colours sampled from the Dune wallpaper ──────────────────────── */
@@ -60,10 +60,10 @@
 
   /* ── Materials: 4 glass levels ──────────────────────────────────────────── */
   /* warm charcoal glass, sampled from the default wallpaper */
-  --mat-ultrathin-bg: rgba(16, 12, 8, 0.30);  --mat-ultrathin-blur: 12px;
-  --mat-thin-bg: rgba(16, 12, 8, 0.42);       --mat-thin-blur: 20px;
-  --mat-regular-bg: rgba(16, 12, 8, 0.55);    --mat-regular-blur: 30px;
-  --mat-thick-bg: rgba(20, 15, 10, 0.80);      --mat-thick-blur: 40px;
+  --mat-ultrathin-bg: rgba(16, 12, 8, 0.50);  --mat-ultrathin-blur: 12px;
+  --mat-thin-bg: rgba(16, 12, 8, 0.74);       --mat-thin-blur: 20px;
+  --mat-regular-bg: rgba(16, 12, 8, 0.80);    --mat-regular-blur: 30px;
+  --mat-thick-bg: rgba(20, 15, 10, 0.90);      --mat-thick-blur: 40px;
   --mat-saturate: 150%;
   --shadow-panel: 0 1px 2px rgba(0, 0, 0, 0.25), 0 12px 32px rgba(0, 0, 0, 0.28);
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.30), 0 18px 48px rgba(0, 0, 0, 0.40);
@@ -73,8 +73,8 @@
   --solid-3: #241c13;
 
   /* ── Shape & space (4px grid) ───────────────────────────────────────────── */
-  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-6: 24px; --s-8: 32px;
-  --r-control: 8px; --r-card: 12px; --r-panel: 18px; --r-pill: 999px;
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px;
+  --r-control: 5px; --r-card: 7px; --r-panel: 9px; --r-tab: 6px; --r-pill: 999px;
   --gutter: 12px;
   --control-h: 28px; --control-h-lg: 32px;
   --toolbar-h: 44px; --statusbar-h: 28px;

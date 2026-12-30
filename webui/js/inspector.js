@@ -20,7 +20,7 @@
   function renderPlan() {
     const el = $("#planCheck");
     const steps = (S.plan && S.plan.steps) || [];
-    if (!steps.length) { el.innerHTML = `<div class="row-item t-callout text-3">No plan yet</div>`; $("#planCount").textContent = ""; return; }
+    if (!steps.length) { el.innerHTML = `<div class="insp-empty">${UI.icon("list-checks", "sm")}<span>The steps of a build appear here once the Planner has made them.</span></div>`; $("#planCount").textContent = ""; return; }
     // only the engine's own step statuses count (the "step" event's index is a tool-call counter, not a position)
     const live = steps.filter((s) => !["dropped", "superseded"].includes(s.status));
     const done = live.filter((s) => s.status === "done").length;
@@ -56,7 +56,7 @@
     : /\.(png|jpe?g|svg|webp|gif)$/.test(p) ? "image" : /\.(md|txt)$/.test(p) ? "file-text" : "file";
   function renderTree() {
     const tree = $("#tree");
-    if (!S.files.length) { tree.innerHTML = `<div class="row-item t-callout text-3">Empty folder</div>`; return; }
+    if (!S.files.length) { tree.innerHTML = `<div class="insp-empty">${UI.icon("folder", "sm")}<span>No files yet. What the Coder writes shows up here.</span></div>`; return; }
     const hidden = (p) => [...S.collapsed].some((d) => p.startsWith(d + "/"));
     tree.innerHTML = S.files.filter((f) => !hidden(f.path)).map((f) => {
       const depth = f.path.split("/").length - 1, name = f.path.split("/").pop();

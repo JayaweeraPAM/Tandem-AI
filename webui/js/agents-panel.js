@@ -58,7 +58,7 @@
     const el = document.createElement("div");
     el.className = "preset-switch";
     const cur = detectPreset(S.agents);
-    el.innerHTML = `<div class="t-caption text-3 preset-label" id="presetLbl">Preset</div>
+    el.innerHTML = `<div class="t-caption text-3 preset-label" id="presetLbl">Preset${cur ? "" : `<span class="preset-custom" data-tip="Your own mix of models. Pick a preset to replace it">Custom</span>`}</div>
       <div class="segmented sm preset-seg" role="tablist" aria-labelledby="presetLbl" ${cur ? "" : "data-custom"}>
         ${Cfg.presets.map((p) => `<button data-value="${p.id}" aria-selected="${p.id === cur}">${UI.icon(p.icon, "sm")}${esc(p.label)}</button>`).join("")}</div>`;
     const seg = el.querySelector(".segmented");

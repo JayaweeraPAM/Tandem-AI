@@ -9,6 +9,7 @@ and upstream generation stop); preflight errors; session resume; a CLI crash rep
 
 Run: python tests/test_claude_code_integration.py
 """
+import atexit
 import os
 import re
 import socket
@@ -27,6 +28,7 @@ from coding_engine.coordinator import TaskCoordinator  # noqa: E402
 from coding_engine.proxy_manager import manager  # noqa: E402
 
 UP = MockUpstream().start()
+atexit.register(lambda: (manager.stop(), UP.stop()))     # under pytest too: a proxy left on 8082 breaks the next run
 import settings as _settings  # noqa: E402
 _settings.get().set_coding_engine(claude={"planner_spec": False, "fix_rounds": 0})
 WAIT = 240
@@ -63,7 +65,8 @@ def cli_present():
 def port_free():
     s = socket.socket()
     try:
-        return s.connect_ex(("127.0.0.1", 8082)) != 0 or manager.health()["state"] == "running"
+        # never take over a proxy these tests did not start: it belongs to a Tandem that is open on this computer
+        return s.connect_ex(("127.0.0.1", 8082)) != 0 or (manager._proc is not None and manager._proc.poll() is None)
     finally:
         s.close()
 
@@ -217,6 +220,134 @@ def test_fix_round_sends_findings_back_and_reverifies():
     coord, be, rec2, ui2, evs2 = run_task("Create hello.txt", ws2)
     assert rec2.state == "completed_with_issues" and "fix_rounds" not in rec2.metrics
     settings.get().set_coding_engine(claude={"fix_rounds": 2})
+
+
+def test_code_is_shown_while_it_is_being_written():
+    ws = H.workspace("livecode")
+    ui, got = H.FakeUI(ws), []
+    ui.engine_code = lambda **k: got.append((time.time(), k))
+    coord, be, rec, ui, evs = run_task("Create app.py", ws, mode="livecode", ui=ui)
+    assert rec.state == "completed", (rec.state, rec.detail)
+    code = (ws / "app.py").read_text(encoding="utf-8")
+    live = [k for _, k in got if k["state"] == "live" and k["text"]]
+    assert len(live) >= 5 and code.startswith("".join(k["text"] for k in live)), len(live)      # as it was written
+    assert got[-1][1]["state"] == "done" and got[-1][1]["text"] == code and got[-1][1]["path"] == "app.py"
+    assert len({k["key"] for _, k in got}) == 1, "one card per file"
+    assert got[-1][0] - got[0][0] > 1.5                                             # not all at the end
+
+
+def test_subagents_keep_working_after_the_main_turn_and_their_files_land():
+    ws = H.workspace("agents")
+    ui, cards = H.FakeUI(ws), []
+    ui.engine_agent = lambda **a: cards.append(a)
+    keep = (cc_cli.upstream_context, _settings.get().coding_engine()["claude"])
+    cc_cli.upstream_context = lambda *a, **k: 0                    # as with a cloud model
+    _settings.get().set_coding_engine(claude={"completion_rounds": 0, "code_review": False, "route_check": False})
+    try:
+        _, _, rec, ui, evs = run_task("Build a MERN task app: React, Express and MongoDB", ws, mode="agents", ui=ui)
+    finally:
+        cc_cli.upstream_context = keep[0]
+        _settings.get().set_coding_engine(claude=keep[1])
+    assert (ws / "server/app.js").is_file(), ui.logs[-8:]           # was refused: the input had been closed
+    last = {c["name"]: c for c in cards}
+    assert last["backend"]["status"] == "done" and last["backend"]["files"] == 1, last
+    assert last["frontend"]["status"] == "done" and "Wrote" in last["frontend"]["summary"]
+    assert [e["phase"] for e in evs if e["type"] == "cc_agent"].count("ended") == 2
+    assert ".env" in (ws / ".gitignore").read_text()
+
+
+def test_a_server_left_running_does_not_hold_the_task():
+    """The CLI does not exit while a background command runs: a dev server kept a finished build on "Writing"."""
+    import subprocess
+
+    import mock_openai_upstream
+    from coding_engine.claude_code_backend import ClaudeCodeBackend
+    from orchestrator.procs import free_port
+
+    def listening(port):
+        with socket.socket() as s:
+            return s.connect_ex(("127.0.0.1", port)) == 0
+    other = free_port()
+    mine = subprocess.Popen([sys.executable, "-m", "http.server", str(other), "--bind", "127.0.0.1"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)      # not the coder's
+    old = ClaudeCodeBackend.SETTLE_S, ClaudeCodeBackend.SETTLE_MAX_S
+    ClaudeCodeBackend.SETTLE_S, ClaudeCodeBackend.SETTLE_MAX_S = 2.0, 6.0
+    try:
+        for kind in ("background", "detached", "endless"):
+            port = free_port()
+            serve = f"python -m http.server {port} --bind 127.0.0.1"
+            bash = {"background": {"command": serve, "run_in_background": True},
+                    "detached": {"command": f"({serve} >/dev/null 2>&1 &) ; sleep 2"},
+                    "endless": {"command": "python -c 'import time; time.sleep(300)'", "run_in_background": True}}[kind]
+            mock_openai_upstream.SCRIPTS["server"] = [
+                ("Write", {"file_path": "a.txt", "content": "hello there\n"}), ("Bash", {**bash, "description": "serve"})]
+            t0 = time.time()
+            coord, be, rec, ui, evs = run_task("Create a.txt", H.workspace("srv-" + kind), mode="server")
+            assert rec.state == "completed", (kind, rec.state, rec.detail)
+            assert time.time() - t0 < 40, (kind, time.time() - t0)
+            assert not listening(port), kind
+            said = any("Stopped a server" in l for _, l in ui.logs)
+            assert said == (kind != "endless"), (kind, ui.logs[-12:])
+        assert listening(other), "a server of somebody else was stopped"
+    finally:
+        ClaudeCodeBackend.SETTLE_S, ClaudeCodeBackend.SETTLE_MAX_S = old
+        mock_openai_upstream.SCRIPTS.pop("server", None)
+        mine.kill()
+
+
+def test_coder_that_writes_nothing_gets_exactly_one_retry():
+    def retries(n0):
+        texts = {str(m.get("content")) for r in UP.requests[n0:] for m in r["body"].get("messages") or []
+                 if m.get("role") == "user" and "without creating or changing any file" in str(m.get("content"))}
+        return len(texts)
+    ws, n0 = H.workspace("stallonce"), len(UP.requests)
+    coord, be, rec, ui, evs = run_task("Create hello.txt", ws, mode="stall_once")
+    assert rec.state == "completed", (rec.state, rec.detail)
+    assert (ws / "hello.txt").is_file() and rec.metrics["empty_retries"] == 1 and retries(n0) == 1
+    assert any(x[0] == "note" and "asks it once more" in x[1] for x in ui.timeline)
+    ws, n0 = H.workspace("stall"), len(UP.requests)
+    coord, be, rec, ui, evs = run_task("Create hello.txt", ws, mode="stall")
+    assert rec.state == "completed_with_issues" and "again after one retry" in rec.detail, (rec.state, rec.detail)
+    assert retries(n0) == 1 and rec.metrics["empty_retries"] == 1
+    ws = H.workspace("stall-web")                    # a web page: the checklist must not start more rounds either
+    coord, be, rec, ui, evs = run_task("Build a cafe page with plain HTML, CSS.\nPages:\n- Menu\n- About\n", ws,
+                                       mode="stall", goal_type="Web Design")
+    assert rec.state == "completed_with_issues" and "completion_rounds" not in rec.metrics
+    done = [e for e in evs if e["type"] == "validation" and e.get("check") == "completeness"]
+    assert done and not done[-1]["ok"] and done[-1]["output"].startswith("0 of 2 deliverables"), done
+
+
+def test_a_background_command_that_ends_after_the_turn_does_not_stop_the_coder():
+    """npm install ran in the background: the CLI starts a turn when it ends, and Tandem had closed its input, so
+    every write of that turn was refused with "STOP ... wait for the user"."""
+    for mode in ("bgshell", "bgqueued"):                 # it ends after the turn / during the last reply of the turn
+        ws, n0 = H.workspace(mode), len(UP.requests)
+        coord, be, rec, ui, evs = run_task("Create hello.txt", ws, mode=mode)
+        assert rec.state == "completed", (mode, rec.state, rec.detail)
+        assert (ws / "hello.txt").read_text().strip() == "after install", mode
+        assert not any("STOP what you are doing" in str(r["body"]) for r in UP.requests[n0:]), mode
+
+
+def test_a_coder_that_asks_is_told_to_go_on_and_finishes():
+    ws = H.workspace("asker")
+    coord, be, rec, ui, evs = run_task("Create one.txt and two.txt", ws, mode="asker")
+    assert rec.state == "completed" and rec.metrics["go_ons"] == 1, (rec.state, rec.detail, rec.metrics)
+    assert (ws / "one.txt").is_file() and (ws / "two.txt").is_file()
+    assert any(x[0] == "note" and "take its own recommendation" in x[1] for x in ui.timeline)
+
+
+def test_a_busy_model_service_is_waited_out():
+    """The provider answers 503 for longer than the CLI's own retries: the session goes on after a pause."""
+    from coding_engine.claude_code_backend import ClaudeCodeBackend as B
+    real, B.BUSY_WAITS = B.BUSY_WAITS, (1, 1)
+    try:
+        ws = H.workspace("busy")
+        coord, be, rec, ui, evs = run_task("Create one.txt and two.txt", ws, mode="busy")
+    finally:
+        B.BUSY_WAITS = real
+    assert rec.state == "completed" and rec.metrics["busy_waits"] == 1, (rec.state, rec.detail, rec.metrics)
+    assert (ws / "one.txt").is_file() and (ws / "two.txt").is_file()
+    assert any(x[0] == "note" and "model service is busy" in x[1] for x in ui.timeline)
 
 
 def test_made_up_images_are_replaced_after_the_build():

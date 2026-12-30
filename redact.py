@@ -13,9 +13,12 @@ _PATTERNS = [
     re.compile(r"(?i)((?:x-api-key|api[_-]?key|authorization)\s*[\"']?\s*[:=]\s*[\"']?)[A-Za-z0-9._~+/=\-]{6,}"),
     re.compile(r"\b(sk-(?:ant-|or-v1-|proj-)?)[A-Za-z0-9_\-]{8,}"),
     re.compile(r"\b(nvapi-)[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"\b(ak_)[A-Za-z0-9]{16,}"),
     re.compile(r"\b(gsk_)[A-Za-z0-9]{8,}"),
     re.compile(r"\b(AIza)[0-9A-Za-z_\-]{20,}"),
 ]
+_URI_PASSWORD = re.compile(r"((?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|redis)://[^:/\s\"'<>]+:)[^@\s\"'<>{}$]+(?=@)", re.I)
+_PATTERNS.append(_URI_PASSWORD)              # the password inside a database address
 _MASK = "***REDACTED***"
 
 _lock = threading.Lock()

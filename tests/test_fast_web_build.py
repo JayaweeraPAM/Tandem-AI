@@ -280,6 +280,25 @@ def test_kit_merge_creates_styles_and_script_when_the_page_has_none():
     assert (ws / "styles.css").is_file() and (ws / "script.js").is_file()
 
 
+def test_kit_uses_the_file_names_the_user_asked_for():
+    import webkit
+    from coding_engine import spec
+    n = webkit.asset_names
+    assert n("Create index.html, style.css and script.js") == ("style.css", "script.js")
+    assert n("a cafe page", "", ["index.html", "style.css", "main.js"]) == ("style.css", "main.js")   # the Planner's
+    assert n("Use styles.css", "", ["style.css"]) == ("styles.css", "script.js")                      # the user wins
+    assert n("Use Three.js, animate.css and https://cdn.x.com/site.css") == ("styles.css", "script.js")
+    assert n("put it in css/style.css and js/app.js") == ("css/style.css", "js/app.js")
+    ui = SimpleNamespace(image_needs=[], site_content=None)
+    md = spec._kit_markdown(ui, "Web Design", "", SimpleNamespace(steps=[]), {}, _brief(), {}, "style.css", "script.js")
+    assert "styles.css" not in md and 'href="style.css"' in md and "- `style.css`" in md
+    ws = kit_demo(Path(tempfile.mkdtemp()))
+    webkit.merge(ws, css_name="css/style.css", js_name="app.js")
+    html = (ws / "index.html").read_text(encoding="utf-8")
+    assert 'href="css/style.css"' in html and 'src="app.js" defer' in html
+    assert (ws / "css" / "style.css").is_file() and (ws / "app.js").is_file() and not (ws / "styles.css").exists()
+
+
 def test_vision_reads_reasoning_and_gives_up_after_misses():
     import vision
     calls = []

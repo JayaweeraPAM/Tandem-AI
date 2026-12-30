@@ -107,6 +107,7 @@
           ${p.needs_key ? `<span class="badge ${p.has_key ? "ok" : ""}">${p.has_key ? "Key saved" : "No key"}</span>` : `<span class="badge">Local</span>`}
           <button class="switch" role="switch" aria-label="Enable ${UI.esc(p.name)}"></button>${UI.icon("chevron-down", "sm")}</div>
         <div class="prov-edit">
+          ${p.note ? `<div class="t-callout text-2">${UI.esc(p.note)}</div>` : ""}
           <label class="edit-row"><span class="t-callout text-2">Base URL</span><input class="field" data-k="url" value="${UI.esc(p.base_url)}"></label>
           ${p.needs_key ? `<label class="edit-row"><span class="t-callout text-2">API key</span><input class="field" data-k="key" type="password" autocomplete="off" placeholder="${p.has_key ? "•••••••• saved (type to replace)" : "Paste key"}"></label>` : ""}
           <div class="tl-actions">${p.needs_key && p.has_key ? `<button class="btn" data-a="forget">Remove key</button>` : ""}<button class="btn" data-a="test">Test</button><button class="btn primary" data-a="save">Save</button></div>
@@ -182,6 +183,8 @@
         <div class="row-item"><span class="label">Idle limit<span class="sub">Minutes without any output (waiting for your approval does not count)</span></span><input class="field mono ce-num" data-c="idle_timeout_min" type="number" min="1" value="${e.claude.idle_timeout_min}" aria-label="Idle limit in minutes"></div>
         <div class="row-item"><span class="label">Planner writes the build spec first<span class="sub">The Planner model analyses the goal and gives Claude Code the wireframe, files, fonts, colours, images and copy to use</span></span><button class="switch" role="switch" data-c="planner_spec" aria-label="Planner writes the build spec"></button></div>
         <div class="row-item"><span class="label">Fix rounds<span class="sub">How often Tandem sends what its checks found (lint, failing tests) back to Claude Code to fix. 0 = report only</span></span><input class="field mono ce-num" data-c="fix_rounds" type="number" min="0" max="5" value="${e.claude.fix_rounds ?? 2}" aria-label="Fix rounds"></div>
+        <div class="row-item"><span class="label">Reviewer reads finished full-stack apps<span class="sub">Sends the project's code (never .env) to the Reviewer model once; Claude Code fixes what is really wrong</span></span><button class="switch" role="switch" data-c="code_review" aria-label="Reviewer reads finished full-stack apps"></button></div>
+        <div class="row-item"><span class="label">Subagents for full-stack apps<span class="sub">Cloud coders may build the server and the pages at the same time. Uses more requests</span></span><button class="switch" role="switch" data-c="subagents" aria-label="Subagents for full-stack apps"></button></div>
         <div class="row-item"><span class="label">Run the project's tests<span class="sub">Tandem runs them itself after the CLI finishes</span></span><button class="switch" role="switch" data-c="run_tests" aria-label="Run tests"></button></div>
         <div class="row-item"><span class="label">Stop the proxy on exit<span class="sub">Only if this Tandem started it</span></span><button class="switch" role="switch" data-c="stop_proxy_on_exit" aria-label="Stop proxy on exit"></button></div>
       </div>
@@ -217,7 +220,7 @@
       const m = $("#ceMsg"); m.className = "t-callout prov-msg text-2"; m.textContent = "Testing through the proxy…";
       const r = await Bridge.call("upstream_test", true);
       if (r && r.models && r.models.length) $("#ceModels").innerHTML = r.models.map((x) => `<option value="${UI.esc(x)}">`).join("");
-      msg(m, r && r.ok, r ? (r.ok ? `Connected to ${r.provider} (${r.latency_ms} ms)${r.model_found ? ", model found" : ""}${r.tools_accepted ? ", tool calls accepted" : ""}` : r.message) : "Test failed");
+      msg(m, r && r.ok, r ? (r.ok ? `Connected to ${r.provider} (${r.latency_ms} ms)${r.model_found ? ", model found" : r.model_found === false ? ", the model is not on the provider's list but it answered" : ""}${r.tools_accepted ? ", tool calls accepted" : ""}` : r.message) : "Test failed");
     };
     body.querySelectorAll("[data-px]").forEach((b) => (b.onclick = async () => {
       const m = $("#cePxMsg"); m.className = "t-callout prov-msg pad text-2"; m.textContent = "…";
@@ -230,7 +233,7 @@
       const r = await Bridge.call("engine_set", { claude: { [inp.dataset.c]: +inp.value } });
       if (!r || !r.ok) UI.toast((r && r.error) || "Invalid value", "err");
     }));
-    ["run_tests", "stop_proxy_on_exit", "planner_spec"].forEach((k) => UI.switch(body.querySelector(`[data-c="${k}"]`), e.claude[k] !== false, async (v) => {
+    ["run_tests", "stop_proxy_on_exit", "planner_spec", "code_review", "subagents"].forEach((k) => UI.switch(body.querySelector(`[data-c="${k}"]`), e.claude[k] !== false, async (v) => {
       await Bridge.call("engine_set", { claude: { [k]: v } });
     }));
     const rb = $("#ceResume");
@@ -386,6 +389,7 @@
       v("agent", "Agent", "sparkles", 1), v("diff", "Diff", "git-compare", 2), v("visual", "Visual QA", "scan-eye", 3), v("monitor", "Monitor", "activity", 4), v("editor", "Editor", "code-xml", 5), v("terminal", "Terminal", "square-terminal", 6),
       { label: "Accept all changes", icon: "check-check", run: () => Bridge.call("decide_change", "*", true).then(() => { UI.toast("Kept all changes", "ok"); App.emit({ type: "files_changed" }); }) },
       { label: "Toggle sidebar", icon: "panel-left", hint: "Ctrl B", run: () => $(".app").classList.toggle("sidebar-collapsed") },
+      { label: "Toggle plan and files", icon: "panel-right", hint: "Ctrl J", run: () => App.toggleInspector() },
       { label: "Settings", icon: "settings", hint: "Ctrl ,", run: () => App.openSettings("providers") },
       { label: "Change wallpaper", icon: "image", run: () => App.openSettings("appearance") },
       { label: "Open workspace folder", icon: "folder-open", run: () => workspaceAction("open") },

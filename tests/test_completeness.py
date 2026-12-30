@@ -131,7 +131,8 @@ def test_file_map_files_match_other_extensions_and_stubs():
               {"path": "src/utils/date.js", "role": "date helpers"}]           # never written
         miss = c.check(root, c.manifest(_ui(file_map=fm, nav=[]), ""))
         assert miss == ["missing file: src/utils/date.js (date helpers)"], miss
-        assert c.manifest(_ui(file_map=fm, nav=[]), "", kit=True) == []     # a kit build's map is not a contract
+        assert c.manifest(_ui(file_map=fm, nav=[]), "", kit=True)[0]["path"] == "index.html"
+        assert len(c.manifest(_ui(file_map=fm, nav=[]), "", kit=True)) == 1    # a kit build's map is no contract
 
 
 def test_static_site_pages_are_sections():
@@ -142,6 +143,49 @@ def test_static_site_pages_are_sections():
         Path(d, "gallery.html").write_text("<main></main>")
         miss = c.check(d, c.manifest(nav, ""))
         assert miss == ["missing page/section: Contact (no section or page for it)"], miss
+
+
+COFFEE = ("Build a coffee shop website using only HTML5, CSS3, and vanilla JavaScript.\n\nCreate exactly three files:\n"
+          "- index.html\n- style.css\n- script.js\n\nNo React, JSX, Vite, npm, frameworks, or build tools.\n\n"
+          "Navigation:\n- Custom AROMA COFFEE logo.\n- Home, Menu, About, Reviews, Contact.\n"
+          "- Shopping cart with dynamic item count.\n- Order Now button.\n")
+
+
+def test_plain_site_gets_no_react_checklist():
+    items = c.manifest(_ui(nav=["Home", "Menu", "About", "Reviews", "Contact"]), COFFEE, kit=True)
+    assert [i["name"] for i in items if i["kind"] == "page"] == ["Home", "Menu", "About", "Reviews", "Contact"]
+    md = c.markdown(items)
+    for bad in (".jsx", "routed", "Order Now", "One component per file"):
+        assert bad not in md, md
+    assert "`index.html`" in md and "a section of the page" in md
+    react = c.markdown(c.manifest(_ui(), GOAL))
+    assert "pages/Analytics.jsx" in react and "One component per file" in react      # apps keep theirs
+    p = c.completion_prompt(["missing file: index.html"], 6, static=True)
+    assert "npm run build" not in p and "no router" in p
+
+
+def test_nothing_built_is_not_reported_as_present():
+    items = c.manifest(_ui(nav=["Home", "Menu", "About"]), COFFEE, kit=True)
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / ".tandem").mkdir()
+        (Path(d) / ".tandem" / "spec.md").write_text("spec")
+        (Path(d) / "images").mkdir()
+        (Path(d) / "images" / "hero.jpg").write_text("x")
+        (Path(d) / "ATTRIBUTION.md").write_text("credits")
+        miss = c.check(d, items)
+        assert len(miss) == 4 and c.tally(d, items, miss).startswith("0 of 4 deliverables present"), miss
+        old = c.manifest(_ui(nav=["Home", "Menu"]), "")                # no stack known: still nothing there
+        assert len(c.check(d, old)) == 2
+        Path(d, "index.html").write_text("<!doctype html><title>Cafe</title><h1>Cafe</h1><p>Decaf: coming soon</p>")
+        miss = c.check(d, items)
+        assert miss == [] and c.tally(d, items, miss) == \
+            "1 of 1 deliverables present; 3 page section(s) not checked by name"
+
+
+def test_a_program_without_html_is_not_asked_for_pages():
+    with tempfile.TemporaryDirectory() as d:
+        Path(d, "main.py").write_text("print('hi')")
+        assert c.check(d, c.manifest(None, "Write a tkinter app\nScreens:\n- Settings\n- History\n")) == []
 
 
 def test_rounds_stop_when_nothing_improves():
@@ -173,6 +217,51 @@ def test_unrequested_pages_and_empty_feature_folders_are_reported():
         assert any(m.startswith("unrequested page: Pricing") for m in miss), miss
         assert any(m.startswith("empty folder: src/components/team/") for m in miss), miss
         assert len(miss) == 2, miss
+
+
+FILM = ("Build a travel site using React, Vite and CSS3.\n1. Project structure\n- Keep all source files in the root "
+        "folder: index.html, App.jsx, and style.css.\n- No nested component or asset folders.\n4. Navigation\n"
+        "- links to Destinations, Journal, Film Gallery, and About.\n")
+FLAT = [{"path": p, "role": ""} for p in ("package.json", "index.html", "main.jsx", "App.jsx", "style.css")]
+
+
+def test_one_page_react_site_is_checked_by_section():
+    nav = ["Destinations", "Journal", "Film Gallery", "About"]
+    items = c.manifest(_ui(file_map=FLAT, nav=nav), FILM)
+    assert c.is_single(items) and not c.is_static(items)
+    md = c.markdown(items)
+    assert "section **Film Gallery**" in md and 'id="film-gallery"' in md and "pages/" not in md, md
+    assert "no router" in c.completion_prompt(["x"], 5, single=True)
+    pad = "// real code\n" * 30
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        for f in FLAT:
+            (root / f["path"]).write_text(pad)
+        (root / "App.jsx").write_text(pad + "const NAV = [{ id: 'about' }];\nconst A = () => <main><section "
+                                      "id=\"destinations\"/><section id={'journal'}/><FilmGallery /></main>;")
+        miss = c.check(root, items)              # a nav entry alone is not a section
+        assert miss == ["missing page/section: About (no section for it on the page)"], miss
+        (root / "App.jsx").write_text((root / "App.jsx").read_text() + "\nconst B = () => <About />;")
+        assert c.check(root, items) == []
+
+
+def test_only_one_page_plans_are_single():
+    from types import SimpleNamespace as NS
+    nav, goal = ["Journal", "About"], "A React site with Journal and About."
+    brief = {"sections": [{"id": "journal"}, {"id": "about"}]}
+
+    def single(goal=goal, brief=brief, fm=FLAT, steps=()):
+        u = _ui(file_map=fm, nav=nav, steps=list(steps))
+        u.ui_brief = brief
+        return c.is_single(c.manifest(u, goal))
+    assert single()                                                       # the Planner's layout has both sections
+    assert not single(brief={"sections": [{"id": "journal"}]})
+    assert not single(brief=None)
+    assert not single(goal=goal + " Use React Router.")
+    assert not single(goal=goal + " Each has its own route.")
+    assert not single(fm=FLAT + [{"path": "src/pages/About.jsx", "role": ""}])
+    assert not single(steps=["Build About Page"])
+    assert not single(goal=goal + " A single-page app.", brief=None)
 
 
 if __name__ == "__main__":

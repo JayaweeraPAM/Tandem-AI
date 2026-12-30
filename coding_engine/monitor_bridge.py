@@ -15,9 +15,11 @@ Everything runs on the reader thread; bus.emit is thread-safe and the UI drains 
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Dict, Optional
 
+import provider_usage
 from monitor import bus
 
 ROLE = "coder"          # Claude Code is the coding engine: its activity lands in the Coder column
@@ -44,21 +46,33 @@ def _tool_result_text(content) -> str:
 
 
 class MonitorBridge:
-    def __init__(self, task_id: str, ui=None, on_activity=None):
+    def __init__(self, task_id: str, ui=None, on_activity=None, cloud: bool = False,
+                 provider: str = ""):
         self.task_id = task_id
         self.ui = ui
+        self.wait = ("waiting", "waiting for the model") if cloud else ("loading", "loading model to GPU memory")
+        if cloud and provider == "freepi":        # nothing arrives until the whole reply is ready: say so, it is not stuck
+            self.wait = ("waiting", "Freepi sends each reply in one piece; a long file can take 1-4 minutes")
+        self.agents: Dict[str, dict] = {}          # tool_use_id -> a subagent (see _agent_*)
         self.on_activity = on_activity or (lambda kind, detail="": None)
         self.session_id = ""
         self.model = ""
         self.turns = 0
+        self.shells: set = set()                 # background commands still running
+        self.shells_seen = False
         self._call: Optional[dict] = None          # the assistant turn being streamed
         self._tools: Dict[str, dict] = {}          # tool_use_id -> {name, input, t0, kind}
         self._partial = False                      # saw stream_event: turns are built from it
         self.result: Optional[dict] = None
         self.malformed = 0
+        self._switched = None       # (from, to) of the last free-model switch shown
         self.lost_writes = 0        # Write/Edit calls cut off by the output cap since the last one that landed
         self.tool_counts: Dict[str, int] = {}
         self.files_touched: Dict[str, str] = {}    # path -> created | edited
+        self._live: Dict[str, dict] = {}           # code cards still being written: key -> {tool, path, n}
+        self._ended = set()                        # their keys once finished: the proxy is polled, so the last
+        self._early = []                           # pieces can come in after the CLI already ran the call
+        self._code_lock = threading.RLock()        # the CLI reader and the proxy poller both get here
         self.errors = []
         self.upstream_tokens = {"input": 0, "output": 0, "requests": 0, "unreported": 0}
 
@@ -104,7 +118,79 @@ class MonitorBridge:
         elif sub in ("api_retry", "api_error"):
             bus.retry(ROLE, ev.get("attempt", 1), ev.get("max_retries", 0) or 0, "api", ev.get("status") or 0,
                       _short(ev.get("error") or ev.get("message") or "", 300), float(ev.get("retry_delay_ms") or 0) / 1000)
+        elif sub in ("task_started", "task_progress", "task_updated", "task_notification"):
+            self._agent_event(sub, ev)
         # status / ui_invalidate / post_turn_summary: no monitor value
+
+    # ── subagents ────────────────────────────────────────────────────────────────────────────────
+    AGENT_TOOLS = ("Agent", "Task")
+    AGENT_END = {"completed": "done", "failed": "failed", "killed": "stopped", "stopped": "stopped", "cancelled": "stopped"}
+
+    def agents_running(self) -> int:
+        """Subagents still at work in the background: the main agent's turn can end while they write files."""
+        return sum(1 for a in self.agents.values() if a["status"] == "running" and a["background"])
+
+    def _agent_new(self, tid: str, inp: dict) -> dict:
+        a = self.agents.get(tid)
+        if a is None:
+            a = self.agents[tid] = {"id": tid, "task": "", "name": str(inp.get("subagent_type") or "general-purpose"),
+                                    "title": _short(str(inp.get("description") or ""), 120), "status": "running",
+                                    "action": "starting", "steps": [], "tools": 0, "tokens": 0, "files": [],
+                                    "summary": "", "t0": time.time(), "seconds": 0, "background": False}
+            self._agent_show(a, "started")
+        return a
+
+    def _agent_show(self, a: dict, phase: str = "") -> None:
+        a["seconds"] = round(time.time() - a["t0"], 1)
+        self._ui("engine_agent", **{k: a[k] for k in ("id", "name", "title", "status", "action", "tools", "tokens", "seconds",
+                                                      "summary")}, steps=a["steps"][-40:], files=len(a["files"]))
+        if phase:
+            bus.emit("cc_agent", ROLE, source="claude_code", phase=phase, agent=a["name"], title=a["title"],
+                     status=a["status"], tool_uses=a["tools"], tokens=a["tokens"], seconds=a["seconds"],
+                     summary=_short(a["summary"], 600))
+
+    def _agent_end(self, a: dict, status: str, summary: str = "") -> None:
+        if a["status"] != "running":
+            return
+        a.update(status=status, summary=_short(summary.strip(), 1500), action="")
+        self._agent_show(a, "ended")
+
+    def _agent_event(self, sub: str, ev: dict) -> None:
+        tid = ev.get("tool_use_id") or next((k for k, a in self.agents.items() if a["task"] and a["task"] == ev.get("task_id")), "")
+        if sub == "task_started":
+            if ev.get("task_type") == "local_bash" and ev.get("task_id"):
+                self.shells.add(ev["task_id"])
+                self.shells_seen = True
+            if ev.get("task_type") != "local_agent" or not tid:
+                return                                       # a background command is not an agent
+            a = self._agent_new(tid, ev)
+            a["task"], a["background"] = str(ev.get("task_id") or ""), bool(ev.get("is_backgrounded"))
+            return
+        if sub == "task_notification":
+            self.shells.discard(ev.get("task_id"))
+        a = self.agents.get(tid)
+        if a is None:
+            return
+        u = ev.get("usage") or {}
+        a["tokens"] = max(a["tokens"], int(u.get("total_tokens") or 0))
+        a["tools"] = max(a["tools"], int(u.get("tool_uses") or 0))
+        status = str(ev.get("status") or (ev.get("patch") or {}).get("status") or "")
+        if sub == "task_notification" and status in self.AGENT_END:
+            self._agent_end(a, self.AGENT_END[status], str(ev.get("summary") or ""))
+        elif sub == "task_updated" and self.AGENT_END.get(status) in ("failed", "stopped"):
+            self._agent_end(a, self.AGENT_END[status], str((ev.get("patch") or {}).get("error") or ""))
+        elif a["status"] == "running":
+            self._agent_show(a)
+
+    def _agent_step(self, tid: str, name: str, kind: str, what: str) -> None:
+        a = self._agent_new(tid, {})
+        what = self._rel(what) if kind.startswith("file") else _short(what, 100)
+        a["action"] = f"{self.STEP_LABEL.get(kind, name)}: {what}" if what else name
+        a["steps"].append(a["action"])
+        a["tools"] = max(a["tools"], len(a["steps"]))
+        if kind in ("file_write", "file_edit") and what not in a["files"]:
+            a["files"].append(what)
+        self._agent_show(a)
 
     # ── streamed turns (--include-partial-messages) ──────────────────────────────────────────────────────
     def _stream(self, e: dict) -> None:
@@ -120,7 +206,7 @@ class MonitorBridge:
             self._call = {"cid": cid, "t0": time.time(), "ttft": None, "text": "", "thinking": "",
                           "usage": {}, "stop": ""}
             self.on_activity("turn", str(self.turns))
-            self._ui("engine_activity", "loading", f"turn {self.turns} · loading model to GPU memory")
+            self._ui("engine_activity", self.wait[0], f"turn {self.turns} · {self.wait[1]}")
         elif et == "content_block_delta" and self._call:
             d = e.get("delta") or {}
             if self._call["ttft"] is None and d.get("type") in ("text_delta", "thinking_delta", "input_json_delta"):
@@ -176,15 +262,87 @@ class MonitorBridge:
         from .policy import category
         name, inp = b.get("name") or "?", b.get("input") or {}
         kind = category(name)
-        self._tools[b.get("id") or ""] = {"name": name, "input": inp, "t0": time.time(), "kind": kind}
+        self._tools[b.get("id") or ""] = {"name": name, "input": inp, "t0": time.time(), "kind": kind, "parent": parent}
         self.tool_counts[name] = self.tool_counts.get(name, 0) + 1
         bus.tool_start(ROLE, name, inp, raw=_short(inp, 2000), source="claude_code", kind=kind,
-                       tool_use_id=b.get("id"), subagent=bool(parent))
+                       tool_use_id=b.get("id"), subagent=bool(parent),
+                       agent=self.agents[parent]["name"] if parent in self.agents else "")
         what = inp.get("file_path") or inp.get("path") or inp.get("command") or inp.get("pattern") or ""
         if self.ui is not None:
             self.ui.log_tool_call(f"claude_code:{name}", _short(what, 200))
         self.on_activity("tool", f"{name} {_short(what, 80)}")
-        self._timeline_step(name, kind, inp, what)
+        if kind in ("file_write", "file_edit"):
+            with self._code_lock:
+                self._code_done(name, inp, b.get("id") or "")
+        # an agent and what it does live on its own card: two agents' steps in one list read as one confused agent
+        if name in self.AGENT_TOOLS:
+            self._agent_new(b.get("id") or "", inp)
+        elif parent:
+            self._agent_step(parent, name, kind, str(what))
+        else:
+            self._timeline_step(name, kind, inp, what)
+
+    # ── the code itself, while it is being written ───────────────────────────────────────────────
+    def _code(self, key: str, state: str, text: str = "") -> None:
+        c = self._live[key]
+        self._ui("engine_code", key=key, tool=c["tool"], path=self._rel(c["path"]), text=text, state=state)
+
+    def _code_live(self, ev: dict) -> None:
+        """A piece of a file the model is writing (the proxy reports it before the tool call is complete)."""
+        key = f"{ev.get('id')}:{ev.get('call', 0)}"
+        if key in self._ended:
+            return
+        if key not in self._live:
+            here = (str(ev.get("name") or ""), self._rel(ev.get("path") or ""))
+            if here in self._early:
+                self._early.remove(here)
+                self._ended.add(key)
+                return
+            if not here[1] and any(n == here[0] for n, _ in self._early):
+                return                                      # its path is not in yet: the next report tells
+        c = self._live.setdefault(key, {"tool": str(ev.get("name") or ""), "path": "", "n": 0})
+        c["path"] = str(ev.get("path") or c["path"])
+        text, at = ev.get("code") or "", int(ev.get("code_at") or 0)
+        end = at + len(text)
+        if text and at > c["n"]:
+            text = "\n[...]\n" + text                      # a report was missed; the finished call has it all
+        elif at < c["n"]:
+            text = text[c["n"] - at:]                      # read twice (the poll and the last look at the end)
+        c["n"] = max(c["n"], end)
+        self._code(key, "live", text)
+
+    def _code_done(self, name: str, inp: dict, tool_id: str) -> None:
+        """The complete tool call arrived: its text replaces what was streamed."""
+        path = str(inp.get("file_path") or inp.get("notebook_path") or "")
+        same = [k for k, c in self._live.items() if c["tool"] == name]
+        key = next((k for k in same if self._rel(self._live[k]["path"]) == self._rel(path)), None)
+        if key is None:                                     # nothing was streamed for it: show it whole
+            key = tool_id or f"tool:{self.steps_seen()}"
+            self._early.append((name, self._rel(path)))
+        self._live[key] = {"tool": name, "path": path, "n": 0}
+        edits = inp.get("edits") if isinstance(inp.get("edits"), list) else []
+        text = inp.get("content") or inp.get("new_string") or inp.get("new_source") or \
+            "\n\n".join(str(e.get("new_string") or "") for e in edits if isinstance(e, dict))
+        self._code(key, "done", str(text or ""))
+        del self._live[key]
+        self._ended.add(key)
+
+    def _code_cut(self, request_id: str = "", names=None) -> None:
+        """Calls that never became complete (token limit, a dropped connection): say so on their cards."""
+        left = list(names) if names is not None else None
+        for key in reversed(list(self._live)):
+            if request_id and not key.startswith(f"{request_id}:"):
+                continue
+            if left is not None:
+                if self._live[key]["tool"] not in left:
+                    continue
+                left.remove(self._live[key]["tool"])
+            self._code(key, "cut")
+            del self._live[key]
+            self._ended.add(key)
+
+    def steps_seen(self) -> int:
+        return sum(self.tool_counts.values())
 
     def _user(self, ev: dict) -> None:
         m = ev.get("message") or {}
@@ -205,7 +363,12 @@ class MonitorBridge:
                 p = info["input"].get("file_path") or info["input"].get("notebook_path") or ""
                 if p:
                     self.files_touched[p] = "written" if info["kind"] == "file_write" else "edited"
-            self._timeline_result(ok, text)
+            if info["name"] in self.AGENT_TOOLS:
+                a = self.agents.get(tid)
+                if a and (not a["background"] or not ok):    # it ran inside the turn: this is its answer
+                    self._agent_end(a, "done" if ok else "failed", text)
+            elif not info.get("parent"):
+                self._timeline_result(ok, text)
             self.on_activity("tool_done", info["name"])
 
     def _result(self, ev: dict) -> None:
@@ -281,6 +444,9 @@ class MonitorBridge:
         elif ph == "tool":
             name, path = str(ev.get("name") or ""), self._rel(ev.get("path") or "")
             lines = int(ev.get("lines") or 0)
+            if name in ("Write", "Edit", "MultiEdit", "NotebookEdit"):
+                with self._code_lock:
+                    self._code_live(ev)
             if name == "Write":
                 detail = f"writing {path or 'a file'}" + (f" · {lines + 1} lines" if lines else "")
                 self._ui("engine_activity", "coding", f"{turn} · {detail}")
@@ -298,9 +464,18 @@ class MonitorBridge:
         if kind == "progress":
             self.progress(ev)
             return
+        if kind == "model_switched":
+            frm, to = str(ev.get("switched_from") or ""), str(ev.get("upstream_model") or "")
+            if (frm, to) != self._switched:              # the proxy reports every request; say it once
+                self._switched = (frm, to)
+                bus.fallback(ROLE, frm, to, free=True)
+                self._ui("log_terminal", f"Coder: {frm} is down at {ev.get('provider')}; switched to {to} (also free)",
+                         tag="info")
+            return
         if kind == "request_start":
+            self._early.clear()                     # events come in order: nothing late is left to wait for
             # the next model call: from here until its first token the GPU is processing the prompt
-            self._ui("engine_activity", "loading", f"turn {max(1, self.turns)} · loading model to GPU memory")
+            self._ui("engine_activity", self.wait[0], f"turn {max(1, self.turns)} · {self.wait[1]}")
             bus.emit("proxy_request", ROLE, source="proxy", phase="start", request_id=ev.get("id"),
                      upstream_model=ev.get("upstream_model"), provider=ev.get("provider"), stream=ev.get("stream"),
                      n_messages=ev.get("n_messages"), n_tools=ev.get("n_tools"), max_tokens=ev.get("max_tokens"))
@@ -308,6 +483,10 @@ class MonitorBridge:
         if kind != "request_end":
             return
         status = ev.get("status")
+        if status in ("error", "cancelled"):
+            self._code_cut(str(ev.get("id")))
+        elif ev.get("discarded_tool_calls"):
+            self._code_cut(str(ev.get("id")), [str(n) for n in ev["discarded_tool_calls"]])
         bus.emit("proxy_request", ROLE, source="proxy", phase="end", request_id=ev.get("id"), status=status,
                  http_status=ev.get("http_status"), ttft_ms=ev.get("ttft_ms"), duration_ms=ev.get("duration_ms"),
                  error=ev.get("error") or "", stop_reason=ev.get("stop_reason"),
@@ -320,6 +499,7 @@ class MonitorBridge:
         tin, tout = ev.get("input_tokens"), ev.get("output_tokens")
         reported = bool(ev.get("usage_source"))
         self.upstream_tokens["requests"] += 1
+        provider_usage.record(ev.get("provider") or "", status != "error", tin if reported else 0, tout if reported else 0)
         if reported:
             self.upstream_tokens["input"] += int(tin or 0)
             self.upstream_tokens["output"] += int(tout or 0)
@@ -338,6 +518,9 @@ class MonitorBridge:
     def finish(self, ok: bool, reason: str = "") -> None:
         """The process is gone: close what is still open so no card spins forever."""
         self._close_call(ok=False, error=reason or "the Claude Code process ended mid-turn")
+        self._code_cut()
+        for a in self.agents.values():
+            self._agent_end(a, "stopped", "Claude Code ended before this agent reported back")
         for tid, info in list(self._tools.items()):
             bus.tool_call(ROLE, info["name"], info["input"], "(no result: the process ended first)",
                           (time.time() - info["t0"]) * 1000, False, source="claude_code", kind=info["kind"],

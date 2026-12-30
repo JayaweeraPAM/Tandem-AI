@@ -29,10 +29,10 @@
 
 /* cards: glass tiles with a cyan rim on hover */
 .starter, .tl-plan, .tl-ask, .tl-error, .mon-call {
-  background: rgba(22, 16, 10, 0.46); border: 0.5px solid var(--hairline);
+  background: rgba(22, 16, 10, 0.74); border: 0.5px solid var(--hairline);
   -webkit-backdrop-filter: blur(14px) saturate(140%); backdrop-filter: blur(14px) saturate(140%);
 }
-.starter:hover { background: rgba(30, 22, 14, 0.6); border-color: rgba(240, 176, 82, 0.35); box-shadow: var(--glow-soft); }
+.starter:hover { background: rgba(38, 28, 18, 0.86); border-color: rgba(240, 176, 82, 0.35); box-shadow: var(--glow-soft); }
 .ring span { background: #120d08; }
 
 /* ── empty state ─────────────────────────────────────────────────────────── */

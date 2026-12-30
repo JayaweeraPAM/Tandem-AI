@@ -52,15 +52,16 @@ def run(ws, log=None, should_stop=None) -> Tuple[bool, str, str]:
     if not installed(ws):
         if log:
             log("Engine build: installing dependencies (npm install) ...", tag="info")
-        code, out, how = procs.run("npm install", cwd=ws, timeout=TIMEOUT,
-                                   should_stop=should_stop or (lambda: False))
-        if how or code != 0:
-            return False, out, how or ""
+        import npm_install
+        code, out, how = npm_install.install(ws, timeout=TIMEOUT, should_stop=should_stop or (lambda: False),
+                                             log=lambda s: log(s, tag="info") if log else None)
+        if how != "ok" or code != 0:
+            return False, out, "" if how == "ok" else how
     if log:
         log("Engine build: npm run build ...", tag="info")
     code, out, how = procs.run("npm run build", cwd=ws, timeout=TIMEOUT,
                                should_stop=should_stop or (lambda: False))
-    if how:
+    if how != "ok":
         return False, out, how
     return code == 0, out, ""
 

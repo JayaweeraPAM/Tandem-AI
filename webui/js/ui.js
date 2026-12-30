@@ -255,6 +255,43 @@
     el.addEventListener("click", () => { const v = el.getAttribute("aria-checked") !== "true"; el.setAttribute("aria-checked", String(v)); onChange && onChange(v); });
     return { set: (v) => el.setAttribute("aria-checked", String(!!v)) };
   };
+  /* ── auto-scroll: keeps a list at its newest entry ─────────────────────────────────────────────────────
+     Scrolling up pauses it; coming back to the end resumes it. The switch turns it off for good (saved per `key`). */
+  UI.autoscroll = function (box, sw, key) {
+    let want = true, paused = false, top = 0, height = 0, raf = 0;
+    const on = () => want && !paused;
+    const paint = () => {
+      ctl.set(on());
+      sw.dataset.tip = on() ? "Following new messages. Scroll up to pause" : paused ? "Paused because you scrolled. Turn on to jump to the newest" : "Auto-scroll is off";
+      box.style.overflowAnchor = on() ? "none" : "";
+    };
+    const mark = () => { top = box.scrollTop; height = box.scrollHeight; };
+    const start = box.querySelector(".agent-empty");               // the start screen is read from its top
+    const go = () => { raf = 0; if (on() && box.clientHeight && !(start && start.offsetParent)) { box.scrollTop = box.scrollHeight; mark(); } };
+    const queue = () => { if (on() && !raf) raf = requestAnimationFrame(go); };
+    const pause = () => { if (on()) { paused = true; paint(); } };
+    const ctl = UI.switch(sw, true, (v) => {
+      want = v; paused = false; paint(); queue();
+      Bridge.call("pref_get", "autoscroll").then((s) => { let o = {}; try { o = JSON.parse(s || "{}"); } catch (e) { /* start over */ }
+        o[key] = v; return Bridge.call("pref_set", "autoscroll", JSON.stringify(o)); });
+    });
+    box.addEventListener("scroll", () => {
+      if (!box.clientHeight) return;                       // another view is open
+      const up = box.scrollTop < top - 3 && box.scrollHeight >= height, end = box.scrollHeight - box.scrollTop - box.clientHeight < 12;
+      if (up && !end) pause();
+      else if (end && paused) { paused = false; paint(); }
+      mark();
+    }, { passive: true });
+    box.addEventListener("wheel", (e) => { if (e.deltaY < 0 && box.scrollTop > 0 && !e.ctrlKey && !inner(e.target, e.deltaY)) pause(); }, { passive: true });
+    const inner = (el, dy) => { for (; el && el !== box; el = el.parentElement) if (el.scrollTop > 0 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return true; return false; };
+    /* opening something to read it must not be pulled away by the next message */
+    box.addEventListener("click", (e) => { const s = e.target.closest("summary, .tl-more"); if (s && box.scrollHeight > box.clientHeight + 12) pause(); });
+    new MutationObserver(queue).observe(box, { childList: true, subtree: true, characterData: true });
+    new ResizeObserver(queue).observe(box);                // also when its view is opened again
+    Bridge.call("pref_get", "autoscroll").then((s) => { try { if (JSON.parse(s || "{}")[key] === false) { want = false; } } catch (e) { /* on */ } paint(); });
+    paint();
+    return { get on() { return on(); }, poke: queue, start() { if (want) { paused = false; paint(); queue(); } } };
+  };
   UI.slider = function (wrap, fmt, onInput) {
     const input = wrap.querySelector("input"), out = wrap.querySelector("output");
     const upd = () => {

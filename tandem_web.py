@@ -20,6 +20,7 @@ def create(api=None, debug: bool = False):
                                 min_size=(980, 640), frameless=True, easy_drag=False, background_color="#0b0b0e",
                                 text_select=False)
     api.bind_window(win)
+    win.events.maximized += lambda: api._toggle_maximized(win, only_fix=True)      # Win+Up: keep the taskbar free
     return api, win
 
 

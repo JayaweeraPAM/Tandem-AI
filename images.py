@@ -538,7 +538,10 @@ def score(c: Candidate, need: dict, palette: dict) -> float:
 OFF_TOPIC = ("flag", "flags", "logo", "map", "maps", "coat of arms", "emblem", "mascot", "mascots", "poster",
              "diagram", "chart", "stamp", "seal", "screenshot", "document", "signage", "banner", "graffiti",
              "mural", "drawing", "illustration", "painting", "icon", "cartoon", "costume", "cosplay", "protest",
-             "election", "parade", "meeting", "conference", "portrait of", "statue", "plaque", "postcard")
+             "election", "parade", "meeting", "conference", "portrait of", "statue", "plaque", "postcard", "patent", "dpla", "president",
+             "white house", "advertisement", "google chrome", "ubuntu", "windows xp", "scan", "engraving", "lithograph")
+# a year before 1990 in the title: an archive scan, not a photo for a new site
+_ARCHIVE_RX = re.compile(r"\b(?:1[0-8]\d\d|19[0-8]\d)s?\b")
 
 
 def _terms(s: str) -> set:
@@ -576,6 +579,9 @@ def relevance(c: Candidate, query: str) -> tuple:
     text = _cand_text(c)
     q = _terms(query)
     hit = len(q & _terms(text)) / len(q) if q else 0.0
+    title = f"{c.description} {(c.extra or {}).get('title', '')}"
+    if _ARCHIVE_RX.search(title) and not _ARCHIVE_RX.search(query):
+        return hit, True
     off = any(re.search(r"\b" + re.escape(w) + r"\b", text) and w not in query.lower() for w in OFF_TOPIC)
     return hit, off
 

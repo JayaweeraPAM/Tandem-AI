@@ -62,6 +62,12 @@ def _wireframe(ui, goal: str, goal_type: str, hints: str, plan) -> dict:
                   + handoff.ui_text({"sections": ub["sections"]}, "css"))
     prompt = WIREFRAME_PROMPT.format(goal_type=goal_type, goal=goal, steps=steps,
                                      hints=f"CONTEXT FROM THE USER: {hints}\n" if hints else "")
+    if getattr(ui, "design_brief", None):
+        prompt += ("\n\nThis has a user interface: the WIREFRAME draws its SCREENS (landing page and each main app screen), never "
+                   "the files, modules or server.")
+    if getattr(ui, "no_photos", False):
+        prompt += ("\n\nThis is a software product: draw no photos. The hero has a preview of the app's own main screen, the "
+                   "feature cards small drawn interface details, people are initials.")
     data = call_planner(ui, prompt)
     if "error" in data:
         return {"error": str(data.get("error"))[:300]}
@@ -81,7 +87,9 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
     import design_brief
     import handoff
     # a Claude Code web build on the base kit needs a short plan, not CSS in prose (see agent_core.COMPACT_RULES)
-    ui.plan_compact = engine == "claude_code" and agent_core._is_visual(goal_type, goal) and         agent_core.detect_stack(goal, hints) == "static"
+    ui.plan_fast = engine == "claude_code"
+    ui.plan_compact = ui.plan_fast and agent_core._is_visual(goal_type, goal) and (
+        True if agent_core.detect_stack(goal, hints) == "static" else "app")
     try:
         plan, brief = agent_core.generate_plan(ui, goal, goal_type, hints,
                                                getattr(ui, "get_brainstorming_model", lambda: "")())
@@ -90,14 +98,18 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
     except Exception as e:
         return {"ok": False, "error": f"the Planner failed: {type(e).__name__}: {e}"}
     finally:
-        ui.plan_compact = False
+        ui.plan_compact = ui.plan_fast = False
     visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual"))
     log("Planner: drawing the structure (ASCII wireframe) and the acceptance checks")
-    wf = _wireframe(ui, goal, goal_type, hints, plan)
+    ui.plan_fast = engine == "claude_code"
+    try:
+        wf = _wireframe(ui, goal, goal_type, hints, plan)
+    finally:
+        ui.plan_fast = False
     b = getattr(ui, "design_brief", None)
     if visual and b:
         from . import image_fix
-        if not getattr(ui, "image_needs", None):
+        if not getattr(ui, "image_needs", None) and not getattr(ui, "no_photos", False):
             # the Planner named no photos: one per content item (its own title / place) and a hero, so the coder
             # never has to make up an image URL
             ui.image_needs = image_fix.derive_needs(goal, getattr(ui, "site_content", None))
@@ -110,31 +122,49 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
         made = [] if agent_core.detect_stack(goal, hints) == "framework" else             handoff.scaffold_dirs(ui.current_workspace_path, getattr(ui, "file_map", None) or [])
         if made:
             log("Structure: created " + ", ".join(m + "/" for m in made))
-        log("Images: fetching licensed photos for the design")
+        if getattr(ui, "image_needs", None):
+            log("Images: fetching licensed photos for the design")
         try:
             agent_core._fetch_images(ui, limit=16)
         except Exception as e:
             log(f"Images: skipped ({type(e).__name__})")
     img = getattr(ui, "image_result", None) or {}
     kit = False
+    import webkit
+    css_name, js_name = webkit.asset_names(goal, hints, [r.get("path") for r in getattr(ui, "file_map", None) or []]
+                                           + [f for s in plan.steps for f in (s.files or [])])
     # the kit is plain HTML/CSS/JS: a React/Vite/Vue... build brings its own styling (package.json does not exist
     # yet at this point, so the user's words decide)
     if visual and b and engine == "claude_code" and agent_core.detect_stack(goal, hints) != "framework":
         try:
-            import webkit
             if webkit.applies(ui.current_workspace_path):
                 webkit.install(ui.current_workspace_path, b, img)
                 kit = True
-                log("Base kit: ready in .tandem/kit (design tokens + layout + components); merged into styles.css and script.js when the build is done")
+                log("Base kit: ready in .tandem/kit (design tokens + layout + components); merged into "
+                    f"{css_name} and {js_name} when the build is done")
         except Exception as e:
             log(f"Base kit: skipped ({type(e).__name__}: {e})")
     if kit:
-        text = _kit_markdown(ui, goal_type, hints, plan, wf, b, img)
+        text = _kit_markdown(ui, goal_type, hints, plan, wf, b, img, css_name, js_name)
     else:
         text = _full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual)
+    # the deliverables checklist: what Tandem checks after the coder (coding_engine/completeness.py)
+    from . import completeness
+    ui.acceptance_text = wf.get("acceptance", "")
+    deliverables = completeness.manifest(
+        ui, goal, kit=kit, plan=plan, static=agent_core.detect_stack(goal, hints) == "static")
+    ui.deliverables = deliverables
+    # a one-page site planned without src/ (all files in the root) keeps its own stylesheet: the app kit would
+    # bring src/styles/ and "pages in src/pages/", which the request rules out
+    flat = completeness.is_single(deliverables) and not any(
+        str(r.get("path") or "").lstrip("./").startswith("src/") for r in getattr(ui, "file_map", None) or [])
     # an app (React, Vite...): Tandem's design system goes into src/styles/ so every page shares one look
     ui_base = False
-    if visual and engine == "claude_code" and agent_core.detect_stack(goal, hints) == "framework":
+    from . import fullstack
+    full = fullstack.detect(goal, hints, goal_type)
+    if full and full["frontend"] == "static":
+        flat = True                                    # public/ has its own style.css, no src/
+    if visual and not flat and engine == "claude_code" and agent_core.detect_stack(goal, hints) == "framework":
         try:
             import settings as _settings
             on = bool((_settings.get().coding_engine().get("claude") or {}).get("ui_base", True))
@@ -142,7 +172,6 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
             on = True
         if on:
             try:
-                import webkit
                 webkit.install_app(ui.current_workspace_path, b, img)
                 ui_base = True
                 text = text.rstrip() + "\n\n## UI base (src/styles/tandem-ui.css)\n" + webkit.app_contract() + "\n"
@@ -150,11 +179,11 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
                     "builds every page from its classes")
             except Exception as e:
                 log(f"UI base: skipped ({type(e).__name__}: {e})")
-    # the deliverables checklist: what Tandem checks after the coder (coding_engine/completeness.py)
-    from . import completeness
-    ui.acceptance_text = wf.get("acceptance", "")
-    deliverables = completeness.manifest(ui, goal, kit=kit, plan=plan)
-    ui.deliverables = deliverables
+    if full and getattr(ui, "site_content", None):
+        text = text.rstrip() + ("\n\n## Where the content goes\nThe items above (products, dishes, posts...) are records: "
+                                + ("put them in server/seed.js and load them through the API. " if full["db"] else
+                                   "serve them from the API. ")
+                                + "Headings and page text stay in the pages.\n")
     if deliverables:
         text = text.rstrip() + "\n\n" + completeness.markdown(deliverables)
     files = list(dict.fromkeys(f for s in plan.steps for f in (s.files or [])))
@@ -166,6 +195,7 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
     except OSError:
         path = None
     return {"ok": True, "markdown": text, "path": str(path) if path else "", "visual": visual, "kit": kit,
+            "css_name": css_name, "js_name": js_name,
             "deliverables": deliverables,
             "plan_steps": len(plan.steps), "files": files,
             "file_map": len(getattr(ui, "file_map", None) or []), "ui_brief": bool(getattr(ui, "ui_brief", None)), "wireframe": wf.get("wireframe", ""),
@@ -209,15 +239,19 @@ def _full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual) -> str:
             mb = ""
         if mb:
             md.append("## Images (already downloaded into the workspace)\n" + mb + "\n")
+        if getattr(ui, "no_photos", False):
+            from . import product_look
+            md.append(product_look.CODER_RULES)
         content = getattr(ui, "site_content", None)
         if content:
             from . import image_fix
             content = image_fix.attach(content, getattr(ui, "image_needs", None) or [], img)
             import json
             md.append("## Content (use this exact copy; never placeholder text)\n"
-                      "Each item's `image` is its photo, already downloaded: use that path and `image_alt` as is. "
+                      + ("" if getattr(ui, "no_photos", False) else "Each item's `image` is its photo, already downloaded: use that path and `image_alt` as is. "
                       "Never write an image URL that is not in this spec (made-up Unsplash/Pexels ids do not exist "
-                      "and show as broken images).\n```json\n"
+                      "and show as broken images). An item that is a person without an `image` gets their initials in a "
+                      "circle.\n") + "```json\n"
                       + json.dumps(content, ensure_ascii=False, indent=1)[:12000] + "\n```\n")
     if wf.get("acceptance"):
         md.append("## Acceptance checks (verify each before finishing)\n" + wf["acceptance"] + "\n")
@@ -248,7 +282,7 @@ def _image_lines(img: dict, needs) -> str:
     return "\n".join(out)
 
 
-def _kit_markdown(ui, goal_type, hints, plan, wf, b, img) -> str:
+def _kit_markdown(ui, goal_type, hints, plan, wf, b, img, css_name="styles.css", js_name="script.js") -> str:
     """The compact spec for a plain web build on the base kit (~10k chars instead of ~43k): the coder writes
     index.html from the kit's classes, so it needs the structure, the copy and the photos - not CSS in prose."""
     import design_brief
@@ -263,16 +297,19 @@ def _kit_markdown(ui, goal_type, hints, plan, wf, b, img) -> str:
     if wf.get("wireframe"):
         md.append("## Structure (wireframe)\n```\n" + wf["wireframe"][:3500] + "\n```\n")
     md.append("## Files\n- `index.html` - the page, built from the base kit's classes\n"
-              "- `styles.css` - brand touches only (short)\n"
-              "- `script.js` - only if the page needs behaviour the kit does not have\n")
-    md.append("## Base kit\n" + webkit.contract() + "\n")
+              f"- `{css_name}` - brand touches only (short)\n"
+              f"- `{js_name}` - only if the page needs behaviour the kit does not have\n")
+    md.append("## Base kit\n" + webkit.contract(css_name, js_name) + "\n")
     md.append("## Design\n- Fonts: **" + b["fonts"]["display"] + "** (headings) + **" + b["fonts"]["body"]
               + "** (body). Put this in `<head>`:\n```html\n" + design_brief.font_link(b) + "\n```\n"
               "- Colours, fonts, spacing and radius are already tokens in tandem-base.css (contrast checked): "
-              + design_brief.token_names(b, img) + ". Use var(--...) in styles.css.\n")
+              + design_brief.token_names(b, img) + f". Use var(--...) in {css_name}.\n")
     il = _image_lines(img, getattr(ui, "image_needs", None))
     if il:
         md.append("## Images\n" + il + "\n")
+    if getattr(ui, "no_photos", False):
+        from . import product_look
+        md.append(product_look.CODER_RULES)
     content = getattr(ui, "site_content", None)
     if content:
         from . import image_fix

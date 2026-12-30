@@ -14,10 +14,12 @@ import re
 from typing import Tuple
 from urllib.parse import urlparse
 
+import free_models
 from proxy import config as proxy_config
 
 _HOST_RX = re.compile(r"^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0-9-]{1,63}(?<!-))*$")
 _MODEL_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}$")
+MIN_CONTEXT = 64_000        # Claude Code's own instructions and tools need about this much room
 _LOOPBACK = {"localhost", "127.0.0.1", "::1", "0.0.0.0"}
 
 
@@ -105,11 +107,14 @@ def proxy_upstream(up: dict) -> dict:
     adapter = "anthropic" if cfg is not None and cfg.kind == "anthropic" else "openai"
     return {"provider_id": up["provider"], "provider_name": cfg.name if cfg else up["provider"],
             "adapter": adapter, "base_url": base_url(up), "model": up.get("model") or "",
+            # already-fetched list only (no network here): the engine's preflight fetches it
+            "free_models": free_models.substitutes(up["provider"], up.get("model") or "", "coder", MIN_CONTEXT, fetch=False),
             # a local server started with --api-key has a key saved although its preset needs none
             "needs_key": bool(cfg and (cfg.needs_key or _has_key(up["provider"]))),
             "headers": {k: v for k, v in (cfg.headers or {}).items()
                         if not re.search(r"(?i)auth|key|token|secret|cookie", k)} if cfg else {},
-            "timeout": 900, "max_tokens_cap": 32768}
+            # a cloud model may write 64k tokens in one reply; the proxy lowers it when the provider refuses
+            "timeout": 900, "max_tokens_cap": 32768 if cfg is None or cfg.local else 65536}
 
 
 def _has_key(pid: str) -> bool:

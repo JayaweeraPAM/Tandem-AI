@@ -150,7 +150,7 @@ def ask(prompt: str, imgs: List[bytes], max_tokens: int = 1500, mime: str = "ima
             return "", f"{NO_IMAGES}: {msg}"
         bus.end_call(cid, ROLE, False, total_ms=(time.time() - t0) * 1000, error=msg)
         bus.error(ROLE, getattr(e, "kind", "call"), getattr(e, "status", 0), msg)
-        if c.get("auto") and getattr(e, "kind", "") in ("rate_limit", "server", "unavailable") and _next_auto():
+        if c.get("auto") and getattr(e, "kind", "") in ("rate_limit", "server", "unavailable", "model_unavailable") and _next_auto():
             return ask(prompt, imgs, max_tokens, mime, label)          # the next free vision model
         return "", f"vision call failed: {msg}"
     _capable[key] = True

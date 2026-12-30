@@ -6,9 +6,9 @@
   const ROLE_ICON = { planner: "list-checks", coder: "code-xml", reviewer: "shield-check" };
   const STARTERS = [
     ["layout-template", "Landing page", "A one-page site for a coffee roastery with a menu and opening hours", "Web Design"],
+    ["database", "Full-stack app", "A task manager with sign-in, projects and due dates: React, Express and MongoDB, ready for Render", "Full-stack app"],
     ["bug", "Fix a bug", "Find and fix why the form submits twice", "Fix bug"],
     ["refresh-cw", "Refactor", "Split app.py into modules with tests", "Refactor"],
-    ["terminal", "CLI tool", "A Python CLI that renames photos by EXIF date", "Write code"],
   ];
   const S = { goalType: "Write code", init: null, stepEls: {}, curStep: null };
 
@@ -38,6 +38,9 @@
           </div>
         </div>
       </div>`;
+    S.follow = UI.autoscroll($("#agentScroll"), $("#agentFollow"), "agent");
+    const dock = $(".composer-wrap");                      // the timeline ends above whatever floats there
+    new ResizeObserver(() => { $("#agentScroll").style.setProperty("--dock", dock.offsetHeight + "px"); S.follow.poke(); }).observe(dock);
     document.querySelectorAll(".starter").forEach((b) => b.addEventListener("click", () => {
       $("#goal").value = b.dataset.goal; setGoalType(b.dataset.type); autosize(); $("#goal").focus();
     }));
@@ -83,7 +86,7 @@
 
   /* ── live activity: spinning logo + what the engine is doing now, while a run is active ──────────────── */
   const PHASES = {
-    starting: ["Starting", "rocket"], loading: ["Loading model", "cpu"], thinking: ["Thinking", "brain"], writing: ["Writing", "message-square-text"],
+    starting: ["Starting", "rocket"], loading: ["Loading model", "cpu"], waiting: ["Waiting for the model", "cloud"], thinking: ["Thinking", "brain"], writing: ["Writing", "message-square-text"],
     coding: ["Coding", "code-xml"], reading: ["Reading files", "file-search"], running: ["Running a command", "square-terminal"],
     validating: ["Validating", "shield-check"], fixing: ["Fixing what Tandem found", "wrench"], planning: ["Planning", "list-checks"], images: ["Finding photos", "image"], working: ["Working", "sparkles"],
   };
@@ -93,13 +96,13 @@
     if (!A.el || !A.el.isConnected) {
       A.el = document.createElement("div");
       A.el.className = "tl-item tl-activity";
-      A.el.innerHTML = `<div class="act-card mat-thin" role="status" aria-live="polite">
+      A.el.innerHTML = `<div class="act-card mat-thick" role="status" aria-live="polite">
           <span class="act-logo"><span class="act-ring"></span><img src="assets/logo.png" alt="" width="28" height="28"></span>
           <div class="act-body"><div class="act-phase"><span class="act-ic"></span><span class="act-label t-body-strong"></span><span class="act-dots"><i></i><i></i><i></i></span></div>
             <div class="act-detail t-caption text-3"></div></div>
           <span class="act-time t-caption text-3 mono"></span></div>`;
       $("#agentEmpty").hidden = true;
-      $("#timeline").appendChild(A.el);
+      $("#composer").before(A.el);                            // floats over the timeline, above the composer
       A.t0 = Date.now();
       clearInterval(A.timer);
       A.timer = setInterval(() => { if (A.el) { const s = Math.floor((Date.now() - A.t0) / 1000);
@@ -114,7 +117,7 @@
 
   /* live model calls (the cloud Planner, vision checks) under the status card: who, which model, how far */
   const CALL_ROLE = { planner: "Planner", reviewer: "Reviewer", coder: "Coder", vision: "Vision check" };
-  const PROV = { openrouter: "OpenRouter", openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini", groq: "Groq",
+  const PROV = { openrouter: "OpenRouter", orcarouter: "OrcaRouter", freepi: "Freepi", openai: "OpenAI", anthropic: "Anthropic", gemini: "Gemini", groq: "Groq",
                  nvidia: "NVIDIA", deepseek: "DeepSeek", mistral: "Mistral", together: "Together", ollama: "Ollama",
                  llamacpp: "llama.cpp", lmstudio: "LM Studio" };
   const MC = {};                                     // call_id -> {role, model, provider, t0, chars, note, done}
@@ -156,6 +159,11 @@
       const live = Object.values(MC).filter((c) => !c.done && c.role === e.role).pop();
       if (live) live.note = e.kind === "retry" ? `retry ${e.attempt}/${e.of} in ${e.delay} s · ${String(e.message || "").slice(0, 60)}`
         : (e.status == 429 ? "rate limited by the provider" : String(e.message || "error").slice(0, 80));
+    } else if (e.kind === "fallback" && e.free) {
+      const who = CALL_ROLE[e.role] || "Agent", nm = (s) => String(s || "").split("/").pop();
+      add(`<div class="tl-note t-callout">${UI.icon("shuffle", "sm")}<div><b>${UI.esc(who)} switched model.</b> ${UI.esc(nm(e.frm))} is not available right now, so ${UI.esc(nm(e.to))} is used instead. It is free too.</div></div>`);
+      UI.toast(`${who}: ${nm(e.frm)} is down, using ${nm(e.to)}`, "warn", 6000);
+      return;
     } else return;
     renderCalls();
   });
@@ -183,10 +191,107 @@
       b._pending = true;
       requestAnimationFrame(() => { b._pending = false; b.innerHTML = UI.md(rel(b._raw)); });
     }
-    const sc = $("#agentScroll");
-    if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 240) sc.scrollTop = sc.scrollHeight;
   });
   App.on("engine_stream_end", (e) => { const b = ST[e.turn]; if (b) b.parentElement.classList.remove("live"); delete ST[e.turn]; });
+
+  /* the code itself while Claude Code writes it: one card per file. The finished step takes the card over. */
+  const CODE = {};                                  // key -> {el, shown, text, state}
+  const CODE_VERB = { live: ["Writing", "Editing"], done: ["Wrote", "Edited"], cut: ["Cut off", "Cut off"] };
+  let codeRaf = 0;
+  function codeHead(c) {
+    const n = c.text ? c.text.split("\n").length : 0;
+    c.el.querySelector(".code-verb").textContent = CODE_VERB[c.state][c.tool === "Write" ? 0 : 1];
+    c.el.querySelector(".code-file").textContent = c.path || "a file";
+    c.el.querySelector(".code-lines").textContent = c.state === "cut" ? "not saved: the reply ended early" : n ? `${n.toLocaleString()} line${n === 1 ? "" : "s"}` : "";
+  }
+  function codePaint(c) {
+    const pre = c.el.querySelector(".code-text"), box = c.el.querySelector(".code-scroll");
+    const follow = c.state === "live" && box.scrollHeight - box.scrollTop - box.clientHeight < 60;
+    if (c.shown.length <= c.text.length && c.text.startsWith(c.shown) && pre.firstChild) pre.firstChild.data = c.shown;
+    else pre.textContent = c.shown;
+    const n = c.shown ? c.shown.split("\n").length : 0;
+    if (n !== c.n) { c.n = n; c.el.querySelector(".code-nums").textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n"); }
+    if (follow) box.scrollTop = box.scrollHeight;
+  }
+  /* pieces arrive a few times a second; reveal each over about a third of a second so it reads as typing */
+  function codeTick() {
+    codeRaf = 0;
+    let more = false;
+    Object.values(CODE).forEach((c) => {
+      const left = c.text.length - c.shown.length;
+      if (left <= 0) return;
+      c.shown = c.text.slice(0, c.shown.length + Math.max(6, Math.ceil(left / 7)));
+      codePaint(c);
+      if (c.shown.length < c.text.length) more = true;
+    });
+    if (more) codeRaf = requestAnimationFrame(codeTick);
+  }
+  App.on("engine_code", (e) => {
+    let c = CODE[e.key];
+    if (!c || !c.el.isConnected) {
+      if (e.state === "cut") return;
+      const el = add(`<div class="code-card live"><div class="code-head">${UI.icon(e.tool === "Write" ? "file-plus" : "file-pen", "sm")}
+          <span class="code-verb"></span><span class="code-file mono"></span><span class="code-lines"></span>
+          <button class="tl-more code-more" type="button" aria-expanded="false">Expand</button></div>
+          <div class="code-scroll" tabindex="0" aria-label="Code being written"><pre class="code-nums" aria-hidden="true"></pre><pre class="code-text"></pre></div></div>`);
+      c = CODE[e.key] = { el: el.querySelector(".code-card"), item: el, text: "", shown: "", n: 0 };
+      c.el.querySelector(".code-more").addEventListener("click", (ev) => {
+        const open = c.el.classList.toggle("is-open");
+        ev.currentTarget.textContent = open ? "Collapse" : "Expand"; ev.currentTarget.setAttribute("aria-expanded", String(open));
+      });
+    }
+    Object.assign(c, { tool: e.tool, path: rel(e.path) || c.path, state: e.state });
+    if (e.state === "live") {
+      c.text += e.text || "";
+      if (document.documentElement.classList.contains("reduce-motion") || matchMedia("(prefers-reduced-motion: reduce)").matches) { c.shown = c.text; codePaint(c); }
+      else if (!codeRaf) codeRaf = requestAnimationFrame(codeTick);
+    } else {
+      if (e.state === "done") c.text = e.text || c.text;
+      c.shown = c.text; codePaint(c);
+      c.el.classList.remove("live"); c.el.classList.add(e.state);
+      if (e.state === "done") S.code = c;             // the step event that follows takes it over
+      delete CODE[e.key];
+    }
+    codeHead(c);
+  });
+
+  /* ── Claude Code's subagents: one card each, updated in place while the agent works ──────────────────── */
+  const AG = {};                                    // id -> {el, t0, status}
+  const AG_ICON = { backend: "server", frontend: "layout-dashboard", reviewer: "search-check", Explore: "telescope", Plan: "list-checks" };
+  const AG_STATUS = { running: "Working", done: "Done", failed: "Failed", stopped: "Stopped" };
+  let agTimer = 0;
+  const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  function agentTick() {
+    const live = Object.values(AG).filter((a) => a.status === "running" && a.el.isConnected);
+    live.forEach((a) => { a.el.querySelector(".ag-time").textContent = clock((Date.now() - a.t0) / 1000); });
+    if (!live.length) { clearInterval(agTimer); agTimer = 0; }
+  }
+  App.on("engine_agent", (e) => {
+    let a = AG[e.id];
+    if (!a || !a.el.isConnected) {
+      S.group = null;
+      const el = add(`<div class="ag-card"><div class="ag-head"><span class="ag-ic">${UI.icon(AG_ICON[e.name] || "bot", "sm")}</span>
+          <span class="ag-name"></span><span class="ag-title"></span><span class="ag-chip"></span><span class="ag-time mono"></span></div>
+          <div class="ag-action mono"></div>
+          <details class="ag-more"><summary><span class="ag-count"></span></summary><ol class="ag-steps"></ol><div class="ag-sum"></div></details></div>`);
+      a = AG[e.id] = { el: el.querySelector(".ag-card"), t0: Date.now() - (e.seconds || 0) * 1000 };
+    }
+    a.status = e.status;
+    const q = (s) => a.el.querySelector(s), n = e.tools || 0, open = q(".ag-more").open;
+    a.el.dataset.status = e.status;
+    q(".ag-name").textContent = `${e.name} agent`;
+    q(".ag-title").textContent = e.title || "";
+    q(".ag-chip").textContent = AG_STATUS[e.status] || e.status;
+    q(".ag-time").textContent = clock(e.seconds || 0);
+    q(".ag-action").textContent = rel(e.action || ""); q(".ag-action").hidden = !e.action;
+    q(".ag-count").textContent = [`${n} action${n === 1 ? "" : "s"}`, e.files ? `${e.files} file${e.files === 1 ? "" : "s"} written` : "",
+      e.tokens ? `${e.tokens.toLocaleString()} tokens` : ""].filter(Boolean).join(" · ");
+    q(".ag-steps").innerHTML = (e.steps || []).map((s) => `<li class="mono">${UI.esc(rel(s))}</li>`).join("");
+    q(".ag-sum").textContent = rel(e.summary || ""); q(".ag-sum").hidden = !e.summary;
+    if (e.status === "failed" && e.summary) q(".ag-more").open = true;      // say why without a click
+    if (open && e.status === "running") q(".ag-steps").scrollTop = 1e6;
+    if (e.status === "running" && !agTimer) agTimer = setInterval(agentTick, 1000);
+  });
 
   /* ── timeline ───────────────────────────────────────────────────────────── */
   function add(html, cls = "") {
@@ -196,9 +301,6 @@
     el.className = "tl-item " + cls;
     el.innerHTML = html;
     $("#timeline").appendChild(el);
-    if (A.el && A.el.isConnected) $("#timeline").appendChild(A.el);     // the live activity card stays last
-    const sc = $("#agentScroll");
-    if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 200) requestAnimationFrame(() => (sc.scrollTop = sc.scrollHeight));
     return el;
   }
 
@@ -264,7 +366,7 @@
   function step(e) {
     if (S.curStep) S.curStep.classList.remove("live");
     if (isExplore(e)) {
-      const last = $("#timeline").lastElementChild === A.el ? A.el && A.el.previousElementSibling : $("#timeline").lastElementChild;
+      const last = $("#timeline").lastElementChild;
       if (!S.group || S.group.el !== last) {
         const el = add(`<details class="tl-group"><summary>
             <span class="tl-rail tl-rail-group">${UI.icon("file-search", "sm")}</span>
@@ -292,6 +394,13 @@
           ${detail ? `<details class="tl-detail"><summary>Details</summary><pre>${UI.esc(detail)}</pre></details>` : ""}
           <div class="tl-result"></div></div></div>`);
     S.curStep = el.querySelector(".tl-step");
+    if (S.code && /^(write|edit|multiedit|notebookedit)$/i.test(e.tool || "")) {
+      const old = el.querySelector(".tl-detail");      // the card shows the whole text, "Details" only its start
+      if (old) old.remove();
+      el.querySelector(".tl-result").before(S.code.el);
+      S.code.item.remove();
+    }
+    S.code = null;
   }
 
   /* a result: one calm line; anything longer is clamped behind "Show more" (file excerpts, command output) */
@@ -344,7 +453,8 @@
     chip($("#cEngine"), "Engine", opts(e.state.engines), e.state.engine, (v) => Bridge.call("set_option", "engine", v));
   });
   App.on("goal", (e) => {
-    $("#timeline").innerHTML = ""; S.group = null;
+    if (S.follow) S.follow.start();                       // a new run starts at its newest entry again
+    $("#timeline").innerHTML = ""; S.group = null; S.code = null; Object.keys(CODE).forEach((k) => delete CODE[k]); Object.keys(AG).forEach((k) => delete AG[k]);
     add(`<div class="tl-goal"><span class="t-caption text-3">${UI.esc(e.goal_type)}</span><div>${UI.esc(e.text)}</div></div>`);
     const root = wsRoot();
     if (root) add(`<div class="tl-ws" title="${UI.esc(root)}">${UI.icon("folder-open", "sm")}<span class="tl-ws-label">Workspace</span>
@@ -374,11 +484,14 @@
   App.on("engine_result", (e) => {
     const ok = e.verdict === "completed", bad = e.verdict === "failed" || e.verdict === "cancelled";
     const f = e.files || {}, n = (k) => (f[k] || []).length;
+    /* red is for what is wrong; facts and next steps (routes checked, how to go online) stay grey */
+    const list = (rows, cls) => (rows || []).length ? `<ul class="t-callout ${cls}">${rows.map((x) => `<li>${UI.esc(x)}</li>`).join("")}</ul>` : "";
     const tests = (e.tests || []).length ? e.tests.map((t) => `${UI.esc(t.label)}: ${t.ok ? "passed" : "FAILED"}`).join(" · ") : "the project declares no tests";
     add(`<div class="card ${bad ? "tl-error" : ""}">${UI.icon(ok ? "circle-check" : bad ? "circle-x" : "circle-alert", "sm")}<div>
       <div class="t-body-strong" style="font:var(--t-body-strong)">Claude Code task ${UI.esc(String(e.verdict).replace(/_/g, " "))}</div>
       <div class="t-callout text-2">${n("created")} created · ${n("modified")} modified · ${n("deleted")} deleted · tests: ${tests}</div>
-      ${(e.reasons || []).concat(e.issues || []).length ? `<ul class="t-callout ${ok ? "text-2" : "err-text"}">${(e.reasons || []).concat(e.issues || []).map((x) => `<li>${UI.esc(x)}</li>`).join("")}</ul>` : ""}
+      ${list(bad ? (e.reasons || []).concat(e.issues || []) : e.issues, "err-text")}
+      ${list((bad ? [] : e.reasons || []).concat(e.notes || []), "text-2")}
       ${e.summary ? `<details><summary class="t-caption text-3">Claude Code's summary</summary><pre>${UI.esc(e.summary)}</pre></details>` : ""}
     </div></div>`);
   });

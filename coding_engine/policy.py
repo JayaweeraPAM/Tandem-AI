@@ -111,6 +111,28 @@ def outside_paths_in_command(ws: str, cmd: str, allowed=()) -> list:
     return out
 
 
+_ENV_FILE = re.compile(r"(?i)^\.env(?:\.(?!example$|sample$|template$|dist$)[\w.-]+)?$")
+_ENV_WORD = re.compile(r"(?i)(?<![\w.])\.env(?!\.(?:example|sample|template|dist)\b)(?:\.\w+)*(?![\w])")
+# commands that name .env without showing what is in it
+_ENV_OK = re.compile(r"(?i)^\s*(?:(?:!|if|then|do)\s+)*(?:ls|test|\[+|rm|git\s+(?:check-ignore|rm|status|ls-files)|"
+                     r"node(?:mon)?\s(?!(?:.*\s)?-(?:e|p|pe|-eval|-print)\b)|npx\s|npm\s|docker\s|touch)")
+ENV_REASON = ("Tandem keeps .env private: its values never go to a model. Read variables through process.env in the "
+              "config file and list the names in .env.example; Tandem creates .env from them, and the user fills in "
+              "the values.")
+
+
+def reads_env(cmd: str) -> bool:
+    """A command that could print or change .env. `ls .env`, `node --env-file=.env x.js`, `echo .env >> .gitignore`
+    are fine."""
+    text = re.sub(r"(?i)\b(?:echo|printf)\b[^|;&\n]*>>?\s*[\"']?\.(?:git|docker)ignore\b", " ", cmd or "")
+    text = re.sub(r"(?is)<<-?\s*(['\"]?)(\w+)\1.*?^\2\s*$", " ", text, flags=re.M)      # a file written inline
+    for part in re.split(r"\|\|?|&&?|;|\n", text):
+        if _ENV_WORD.search(part) and not _ENV_OK.match(part) and not re.search(
+                r"(?i)\bgrep\b[^|]*\.(?:git|docker)ignore\b", part):
+            return True
+    return False
+
+
 def _in_roots(raw: str, roots) -> bool:
     return any(resolve_in(r, raw) is not None for r in roots)
 
@@ -136,6 +158,8 @@ def pre_tool(ws: str, tool: str, inp: dict, auto: bool = False, read_roots=()) -
                     continue                                    # reading the bundled skill
                 return "deny", (f"{raw} is outside the project workspace ({ws}); Tandem confines coding tasks "
                                 f"to the workspace")
+            if _ENV_FILE.match(p.name):
+                return "deny", ENV_REASON
             verdict, why = permissions.decide(ws, tandem_tool(tool), {"path": rel(ws, p)})
             if verdict == "deny":
                 return "deny", why
@@ -154,6 +178,8 @@ def pre_tool(ws: str, tool: str, inp: dict, auto: bool = False, read_roots=()) -
         verdict, why = permissions.decide(ws, "run_command", {"command": cmd})
         if verdict == "deny":
             return "deny", why
+        if reads_env(cmd):
+            return "deny", ENV_REASON
         outside = outside_paths_in_command(ws, cmd, read_roots)
         if outside:
             why = f"the command names paths outside the workspace: {', '.join(outside[:3])}"

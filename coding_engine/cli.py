@@ -32,6 +32,7 @@ TOOLS = ("Bash", "Read", "Edit", "Write", "MultiEdit", "Glob", "Grep", "LS", "No
          "Task", "TaskStop", "Skill")
 # Web Design builds: no subagents (each would hit the same local model and evict its prompt cache).
 VISUAL_TOOLS = tuple(t for t in TOOLS if t not in ("Task", "TaskStop", "NotebookEdit"))
+SOLO_TOOLS = tuple(t for t in TOOLS if t not in ("Task", "TaskStop"))      # a full-stack build on a local model
 DISALLOWED = ("WebFetch", "WebSearch", "CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger",
               "EnterWorktree", "ExitWorktree", "SendMessage", "Workflow")
 
@@ -114,6 +115,8 @@ def detect(refresh: bool = False) -> dict:
     have = {f for f in REQUIRED_FLAGS + OPTIONAL_FLAGS if re.search(re.escape(f) + r"\b", help_text)}
     if "--print" not in have and re.search(r"-p, --print", help_text):
         have.add("--print")
+    if re.search(r"--agents <json-or-file>", help_text):        # older versions take only JSON on the command line
+        have.add("--agents")
     missing = [f for f in REQUIRED_FLAGS if f not in have]
     res["flags"] = sorted(have)
     if missing:
@@ -139,7 +142,9 @@ def write_settings(cfg_dir: Path) -> Path:
     import json
     s = {"permissions": {"defaultMode": "default",
                          "deny": ["Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.config/gcloud/**)",
-                                  "Read(**/.env)", "Read(**/.env.*)", "Read(~/.claude/**)",
+                                  "Read(**/.env)", "Read(**/.env.local)", "Read(**/.env.*.local)",
+                                  "Read(**/.env.development)", "Read(**/.env.production)", "Read(**/.env.test)",
+                                  "Read(~/.claude/**)",
                                   "Edit(~/.claude/**)", "WebFetch", "WebSearch"]},
          "includeCoAuthoredBy": False, "cleanupPeriodDays": 30}
     # Keep this file to keys the CLI knows: in --print mode a settings file that fails validation is
@@ -234,7 +239,8 @@ def validate_model(model: str) -> str:
 
 
 def build_argv(exe: str, model: str, session_id: str, resume: bool = False, flags=(),
-               append_prompt_file: Optional[Path] = None, tools=TOOLS) -> List[str]:
+               append_prompt_file: Optional[Path] = None, tools=TOOLS,
+               agents_file: Optional[Path] = None) -> List[str]:
     model = validate_model(model)
     uuid.UUID(session_id)                                   # raises on anything that is not a UUID
     argv = [exe, "--print", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -248,6 +254,8 @@ def build_argv(exe: str, model: str, session_id: str, resume: bool = False, flag
     argv += ["--resume", session_id] if resume else ["--session-id", session_id]
     if append_prompt_file is not None and "--append-system-prompt-file" in flags:
         argv += ["--append-system-prompt-file", str(append_prompt_file)]
+    if agents_file is not None and "--agents" in flags:
+        argv += ["--agents", str(agents_file)]
     return argv
 
 
@@ -278,6 +286,33 @@ def upstream_context(timeout: float = 3.0) -> int:
         return DEFAULT_LOCAL_CTX
     except Exception:
         return 0
+
+
+# (context window, longest reply) of cloud models whose provider does not report the window
+CLOUD_MODELS = ((re.compile(r"deepseek-v4", re.I), 1_000_000), (re.compile(r"nemotron-3\.5", re.I), 1_000_000))
+CLOUD_WINDOW = 400_000        # room for a whole build without compacting; beyond it every turn gets slow and dear
+
+
+def cloud_context(provider: str, model: str) -> int:
+    """The window to budget for with a cloud model, 0 when unknown (Claude Code then assumes 200k). A smaller model
+    would overflow long before Claude Code thinks it has to compact; a larger one compacts for no reason."""
+    ctx = 0
+    try:
+        import free_models
+        ctx = next((int(m.get("context") or 0) for m in free_models._models(provider, True) if m.get("id") == model), 0)
+    except Exception:
+        pass
+    ctx = ctx or next((n for rx, n in CLOUD_MODELS if rx.search(model or "")), 0)
+    return min(ctx, CLOUD_WINDOW)
+
+
+def cloud_env(ctx: int) -> Dict[str, str]:
+    if not ctx:
+        return {}
+    # reasoning counts as output: 32k can end in the middle of a large file
+    out = 64_000 if ctx >= 256_000 else max(8192, min(32_000, ctx // 4))
+    return {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(ctx), "CLAUDE_CODE_MAX_CONTEXT_TOKENS": str(ctx),
+            "CLAUDE_CODE_MAX_OUTPUT_TOKENS": str(out)}
 
 
 def context_env(ctx: int) -> Dict[str, str]:

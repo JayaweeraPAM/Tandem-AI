@@ -61,7 +61,7 @@
       const x = s[c], measured = x.measured;
       return `<div class="vq-score ${scoreCls(measured ? x.value : null)}">
         <div class="vq-num">${measured && x.value != null ? x.value : "–"}</div>
-        <div class="t-body-strong">${UI.esc(c)}</div>
+        <div class="t-body-strong vq-cat">${UI.esc(c)}</div>
         <div class="t-caption text-3">${measured ? `${(x.checks || 0) - (x.failed || 0)}/${x.checks || 0} checks` : "not measured"}</div>
       </div>`;
     }).join("");

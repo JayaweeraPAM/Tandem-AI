@@ -19,6 +19,8 @@
       <div class="sb-section">
         <div class="group"><button class="row-item clickable sb-row" id="memRow">${UI.icon("brain")}
           <span class="label">Memory</span><span class="text-3 t-callout" id="memCount">0 sessions</span>${UI.icon("chevron-right", "sm")}</button></div>
+        <div class="group sb-follow"><label class="row-item sb-row">${UI.icon("chevrons-down")}
+          <span class="label">Auto-scroll</span><button class="switch" id="agentFollow" aria-label="Auto-scroll on the Agent page"></button></label></div>
       </div>
       <div class="sb-foot">
         <button class="chip sb-wschip" id="wsChip"></button>
@@ -42,7 +44,7 @@
     const ring = (label, v, color, opts = {}) => {
       const idle = opts.idle && v === 0;
       const na = v == null;
-      const cap = na ? (noGpu && opts.gpu ? "No GPU" : "No data") : idle ? "Idle" : (opts.detail || "");
+      const cap = na ? (noGpu && opts.gpu ? "No NVIDIA" : "No data") : idle ? "Idle" : (opts.detail || "");
       const say = na ? `${label}: ${noGpu && opts.gpu ? "no GPU telemetry" : "no data"}`
         : `${label}: ${v} percent${idle ? ", idle" : ""}${opts.detail ? ", " + opts.detail : ""}`;
       const tone = na ? "" : v >= 90 ? " hot" : v >= 75 ? " warm" : "";
@@ -53,8 +55,8 @@
         <span class="perf-cap">${UI.esc(cap) || "&nbsp;"}</span></span>`;
     };
     const vramGb = p.vram_total_gb ? (p.vram != null ? `${(p.vram_total_gb * p.vram / 100).toFixed(1)} of ${p.vram_total_gb} GB` : `${p.vram_total_gb} GB`) : "";
-    $("#perfCard").innerHTML = ring("CPU", p.cpu, "var(--blue)") + ring("GPU", p.gpu, "var(--purple)", { idle: true, gpu: true }) +
-      ring("VRAM", p.vram, "var(--orange)", { gpu: true, detail: vramGb }) + ring("RAM", p.ram, "var(--teal)");
+    $("#perfCard").innerHTML = ring("CPU", p.cpu, "var(--blue)", { detail: p.cpu_cores ? `${p.cpu_cores} threads` : "" }) + ring("GPU", p.gpu, "var(--purple)", { idle: true, gpu: true }) +
+      ring("VRAM", p.vram, "var(--orange)", { gpu: true, detail: vramGb }) + ring("RAM", p.ram, "var(--teal)", { detail: p.ram_text || "" });
     if (window.AgentsPanel) AgentsPanel.setHardware(p.vram_total_gb || null);      // the detected total feeds the fit logic
   }
   function openPerf() {

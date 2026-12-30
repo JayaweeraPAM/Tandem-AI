@@ -55,87 +55,130 @@
   }
 
   /* ══ Model Monitor ═══════════════════════════════════════════════════ */
-  const M = { calls: {}, state: {}, tokens: {} };
+  const C = window.MonChat, short = C.short;
+  const M = { calls: {}, tools: {}, step: {}, fail: {} };
+  const ROLES = ["planner", "coder", "reviewer"];
   function monShell() {
-    view("monitor").innerHTML = `<div class="mon-cols">${["planner", "coder", "reviewer"].map((r) => `
-      <div class="pane mon-col mat-thin" data-role="${r}"><div class="pane-head"><span class="dot ${r}"></span>
-        <span class="t-headline" style="font:var(--t-headline)">${NAMES[r]}</span><span class="badge mon-state" id="st-${r}">idle</span>
-        <span class="sp"></span><span class="t-caption text-3" id="tk-${r}">0 tokens</span></div>
-        <div class="mon-feed" id="feed-${r}"><div class="view-hint">${UI.icon("activity")}<span>Waiting for ${NAMES[r]}</span></div></div></div>`).join("")}</div>`;
+    view("monitor").innerHTML = `<div class="mon-cols">${ROLES.map((r) => `
+      <div class="pane mon-col mat-thin" data-role="${r}"><div class="pane-head"><span class="mch-face ${r}">${UI.icon(C.FACE[r], "sm")}</span>
+        <div class="mon-who"><span><b>${NAMES[r]}</b><span class="badge mon-state" id="st-${r}">idle</span></span><span class="t-caption text-3" id="tk-${r}">0 tokens</span></div>
+        <span class="sp"></span><button class="btn icon-btn mon-more" data-role="${r}" aria-pressed="false" aria-label="Technical details" data-tip="Show technical details">${UI.icon("terminal", "sm")}</button>
+        <label class="mon-follow"><span>Auto-scroll</span><button class="switch sm" id="fl-${r}" aria-label="Auto-scroll for ${NAMES[r]}"></button></label></div>
+        <div class="mon-feed" id="feed-${r}"><div class="view-hint">${UI.icon("message-square")}<span>Waiting for ${NAMES[r]}</span></div></div></div>`).join("")}</div>`;
+    ROLES.forEach((r) => UI.autoscroll($("#feed-" + r), $("#fl-" + r), "monitor_" + r));
+    view("monitor").querySelectorAll(".mon-more").forEach((b) => (b.onclick = () => {
+      const on = $("#feed-" + b.dataset.role).classList.toggle("tech");
+      b.setAttribute("aria-pressed", String(on)); b.dataset.tip = on ? "Hide technical details" : "Show technical details";
+    }));
   }
-  const short = (s, n = 140) => { s = String(s ?? ""); return s.length > n ? s.slice(0, n) + "…" : s; };
   function monAdd(role, html, cls = "") {
     const feed = $("#feed-" + role); if (!feed) return null;
     const hint = feed.querySelector(".view-hint"); if (hint) hint.remove();
-    const stick = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 60;
     const el = document.createElement("div"); el.className = "mon-ev " + cls; el.innerHTML = html; feed.appendChild(el);
-    while (feed.children.length > 300) feed.firstChild.remove();
-    if (stick) feed.scrollTop = feed.scrollHeight;
+    while (feed.children.length > 600) feed.firstChild.remove();
     return el;
   }
-  const roles = (r) => (r ? [r] : ["planner", "coder", "reviewer"]).filter((x) => NAMES[x]);
+  const roles = (r) => (r ? [r] : ROLES).filter((x) => NAMES[x]);
+
+  /* one reply: drawn at most four times a second while it streams */
+  function paint(c, live) {
+    clearTimeout(c.timer); c.timer = 0;
+    const q = (s) => c.el.querySelector(s), r = c.text.trim() ? C.reply(c.text, live) : { html: "", json: false };
+    if (c.think) { q(".mch-think").hidden = false; q(".mch-think pre").textContent = c.think; }
+    const body = q(".mch-body"), open = [...body.querySelectorAll("details")].map((d) => d.open);
+    body.innerHTML = r.html;
+    if (live) body.querySelectorAll("details").forEach((d, i) => { if (open[i]) d.open = true; });
+    body.hidden = !r.html;
+    q(".mch-raw").hidden = !r.json; q("pre.raw").textContent = r.json ? c.text : "";
+  }
+  function callStart(e) {
+    const el = monAdd(e.role, `<span class="mch-face ${e.role}">${UI.icon(C.FACE[e.role], "sm")}</span><div class="mch-msg">
+        <div class="mch-h"><b title="${UI.esc(e.model)}">${UI.esc(C.model(e.model))}</b>${e.attempt > 1 ? `<span class="mch-chip">Attempt ${UI.esc(e.attempt)}</span>` : ""}${e.fallback ? `<span class="mch-chip">Fallback</span>` : ""}<time>${C.clock(e.t)}</time></div>
+        ${e.prompt ? `<details class="mch-sec mch-ask"><summary>${UI.icon("chevron-right", "sm")}<span>What it was asked</span>${e.tokens_est ? `<i>~${C.num(e.tokens_est)} tokens</i>` : ""}</summary><div class="mch-sec-b"><pre class="mch-code">${UI.esc(e.prompt)}</pre></div></details>` : ""}
+        <details class="mch-sec mch-think" hidden><summary>${UI.icon("chevron-right", "sm")}<span>Thinking</span></summary><div class="mch-sec-b"><pre class="mch-code"></pre></div></details>
+        <div class="mch-body" hidden></div><pre class="mch-code raw" hidden></pre>
+        <div class="mch-foot"><span class="mch-end"><span class="mch-typing"><i></i><i></i><i></i></span>Writing</span><button class="mch-raw" type="button" aria-pressed="false" hidden>${UI.icon("braces", "sm")}Raw</button></div></div>`, "mch-row live" + (e.agent === "claude_code" ? " cli" : ""));
+    if (!el) return;
+    el.querySelector(".mch-raw").onclick = (ev) => {
+      const on = el.classList.toggle("show-raw"); ev.currentTarget.setAttribute("aria-pressed", String(on)); el.querySelector("pre.raw").hidden = !on;
+    };
+    M.calls[e.call_id] = { el, text: "", think: "", timer: 0 };
+  }
+  function callEnd(e) {
+    let c = M.calls[e.call_id];
+    if (!c) { callStart({ ...e, model: e.model || NAMES[e.role], prompt: "" }); c = M.calls[e.call_id]; if (!c) return; }
+    c.text = e.text || c.text; c.think = e.thinking || c.think;
+    paint(c, false);
+    delete M.calls[e.call_id];
+    c.el.classList.remove("live"); c.el.classList.add(e.ok ? "ok" : "fail");
+    if (e.ok && !c.text.trim()) c.el.classList.add("quiet");      // it only used tools: the rows below say what it did
+    M.fail[e.role] = e.ok ? "" : String(e.error || "");
+    const bits = [e.tokens_in || e.tokens_out ? `<span title="Tokens read and written${e.counted === false ? ". Relayed by Claude Code, counted once" : ""}">${C.num(e.tokens_in)} in · ${C.num(e.tokens_out)} out</span>` : "",
+      e.total_ms > 99 ? `<span${e.ttft_ms ? ` title="First word after ${C.secs(e.ttft_ms)}"` : ""}>${C.secs(e.total_ms)}</span>` : ""].filter(Boolean);
+    c.el.querySelector(".mch-end").innerHTML = (e.ok ? UI.icon("check", "sm") : `${UI.icon("circle-x", "sm")}<span class="err-text">${UI.esc(short(e.error || "Failed", 300))}</span>`) + bits.join("");
+  }
+  const toolKey = (e) => e.tool_use_id || "";
   function monEvent(e) {
     const t = e.type;
     if (t === "chunk") {
       const c = M.calls[e.call_id]; if (!c) return;
-      c.out.textContent += e.text || ""; if (e.thinking) c.think.textContent += e.thinking;
-      if (e.thinking) c.think.parentElement.hidden = false;
-      const f = $("#feed-" + e.role); if (f && f.scrollHeight - f.scrollTop - f.clientHeight < 80) f.scrollTop = f.scrollHeight;
+      c.text += e.text || ""; c.think += e.thinking || "";
+      if (!c.timer) c.timer = setTimeout(() => paint(c, true), 250);
       return;
     }
     if (t === "state") return;
-    if (t === "step") { roles(e.role).forEach((r) => monAdd(r, `${UI.icon("flag", "sm")}<span>${UI.esc(e.step || e.step_id)}</span>`, "mon-step")); return; }
-    if (t === "call_start") {
-      const el = monAdd(e.role, `<div class="mon-h">${e.agent === "claude_code" ? SRC.cli : ""}${UI.icon("arrow-up-right", "sm")}<span class="t-body-strong">${UI.esc(e.model)}</span>
-        <span class="t-caption text-3">~${(e.tokens_est || 0).toLocaleString()} tokens in${e.attempt > 1 ? ` · attempt ${e.attempt}` : ""}${e.fallback ? " · fallback" : ""}</span></div>
-        <details><summary class="t-caption text-3">Prompt</summary><pre>${UI.esc(e.prompt)}</pre></details>
-        <details hidden><summary class="t-caption text-3">Thinking</summary><pre class="think"></pre></details>
-        <pre class="out"></pre><div class="mon-end t-caption text-3"><span class="spinner"></span> Streaming…</div>`, "mon-call");
-      if (el) M.calls[e.call_id] = { el, out: el.querySelector(".out"), think: el.querySelector(".think") };
+    if (t === "step") {
+      const name = String(e.step || e.step_id || "");
+      roles(e.role).forEach((r) => { if (M.step[r] !== name) { M.step[r] = name; monAdd(r, `<span>${UI.esc(name)}</span>`, "mon-step"); } });
       return;
     }
-    if (t === "call_end") {
-      const c = M.calls[e.call_id];
-      const meta = `${e.ok ? "" : "Failed · "}${(e.tokens_in || 0).toLocaleString()} in · ${(e.tokens_out || 0).toLocaleString()} out${e.counted === false ? " (relayed by the CLI; counted once from the upstream)" : ""} · ${((e.total_ms || 0) / 1000).toFixed(1)} s${e.ttft_ms ? ` · first token ${(e.ttft_ms / 1000).toFixed(1)} s` : ""}`;
-      if (c) {
-        if (!c.out.textContent && e.text) c.out.textContent = e.text;
-        c.el.querySelector(".mon-end").innerHTML = `${UI.icon(e.ok ? "check" : "x", "sm")}<span>${UI.esc(meta)}</span>${e.error ? `<span class="err-text">${UI.esc(short(e.error, 300))}</span>` : ""}`;
-        c.el.classList.add(e.ok ? "ok" : "fail"); delete M.calls[e.call_id];
-      } else monAdd(e.role, `<div class="mon-h">${UI.icon(e.ok ? "check" : "x", "sm")}<span>${UI.esc(meta)}</span></div>`);
+    if (t === "call_start") return callStart(e);
+    if (t === "call_end") return callEnd(e);
+    if (t === "tool_start") {
+      if (e.source !== "claude_code" || !toolKey(e)) return;
+      const el = monAdd(e.role, C.tool(e, true), "mon-tool"); if (el) M.tools[toolKey(e)] = el;
       return;
     }
+    if (t === "tool_call") {
+      const el = M.tools[toolKey(e)]; delete M.tools[toolKey(e)];
+      if (el && el.isConnected) { const open = el.querySelector("details").open; el.innerHTML = C.tool(e, false); el.querySelector("details").open = open; }
+      else monAdd(e.role, C.tool(e, false), "mon-tool");
+      return;
+    }
+    if (t === "error" && e.message && (M.fail[e.role] || "").includes(e.message)) return;      // the reply above already shows it
+    const say = (ic, text, cls = "") => `${UI.icon(ic, "sm")}<span class="${cls}">${text}</span>`, x = UI.esc;
     const line = {
-      tool_call: () => `${e.source === "claude_code" ? SRC.cli : ""}${UI.icon(e.ok ? (TOOL_ICON[e.kind] || "wrench") : "x", "sm")}<span class="mono">${UI.esc(e.name)}</span><span class="text-3">${UI.esc(short(typeof e.args === "string" ? e.args : JSON.stringify(e.args), 90))} · ${e.duration_ms} ms</span>`,
-      parse: () => `${UI.icon("scan-text", "sm")}<span>Parsed as ${UI.esc(e.outcome)}${e.path ? " · " + UI.esc(e.path) : ""}</span>`,
-      guard: () => `${UI.icon("shield-alert", "sm")}<span>Blocked (${UI.esc(e.kind)}) ${UI.esc(e.path)}: ${UI.esc(short(e.reason))}</span>`,
-      retry: () => `${UI.icon("rotate-ccw", "sm")}<span>Retry ${e.attempt}/${e.of} in ${e.delay} s · ${UI.esc(short(e.message))}</span>`,
-      error: () => `${UI.icon("circle-alert", "sm")}<span class="err-text">${UI.esc(short(e.message, 300))}</span>`,
-      fallback: () => `${UI.icon("shuffle", "sm")}<span>Fell back from ${UI.esc(e.frm)} to ${UI.esc(e.to)}</span>`,
-      handoff: () => `${UI.icon("arrow-right-left", "sm")}<span>${UI.esc(NAMES[e.frm] || e.frm)} → ${UI.esc(NAMES[e.to] || e.to)}: ${UI.esc(e.handoff_title)}</span>`,
-      escalation: () => `${UI.icon("triangle-alert", "sm")}<span>Escalated to ${UI.esc(NAMES[e.to] || e.to)}: ${UI.esc(short(e.reason))}</span>`,
-      /* Local Coding Engine: Claude Code CLI / proxy / upstream, each labelled with its source */
-      tool_start: () => e.source === "claude_code" ? `${SRC.cli}${UI.icon(TOOL_ICON[e.kind] || "wrench", "sm")}<span class="mono">${UI.esc(e.name)}</span><span class="text-3">${UI.esc(short(toolWhat(e.args), 110))}</span>` : "",
+      parse: () => ["tech", say("scan-text", `Parsed as ${x(e.outcome)}${e.path ? " · " + x(e.path) : ""}`)],
+      guard: () => ["bad", say("shield-alert", `Blocked (${x(e.kind)}) ${x(e.path)}: ${x(short(e.reason))}`)],
+      retry: () => ["warn", say("rotate-ccw", `Trying again (${x(e.attempt)} of ${x(e.of)})${e.delay ? ` in ${x(e.delay)} s` : ""} · ${x(short(e.message))}`)],
+      error: () => ["bad", say("circle-alert", x(short(e.message, 300)))],
+      fallback: () => ["warn", say("shuffle", `Switched from ${x(e.frm)} to ${x(e.to)}`)],
+      handoff: () => ["", say("arrow-right-left", `${x(NAMES[e.frm] || e.frm)} → ${x(NAMES[e.to] || e.to)}: ${x(e.handoff_title)}`)],
+      escalation: () => ["warn", say("triangle-alert", `Escalated to ${x(NAMES[e.to] || e.to)}: ${x(short(e.reason))}`)],
+      /* Claude Code CLI / proxy / upstream, each labelled with its source under "technical details" */
       cc_session: () => e.phase === "started"
-        ? `${SRC.cli}${UI.icon("terminal", "sm")}<span>Session ${UI.esc(String(e.session_id).slice(0, 8))} started · ${UI.esc(e.model)} · Claude Code ${UI.esc(e.version)} · ${(e.tools || []).length} tools · ${UI.esc(e.permission_mode)} permissions</span>`
-        : `${SRC.cli}${UI.icon(e.verdict === "completed" ? "circle-check" : e.verdict === "failed" ? "circle-x" : "circle-alert", "sm")}<span class="${e.verdict === "failed" ? "err-text" : ""}">Task ${UI.esc(String(e.verdict).replace(/_/g, " "))} · ${(e.files && e.files.created || []).length} created, ${(e.files && e.files.modified || []).length} modified · ${UI.esc(short([...(e.reasons || []), ...(e.issues || [])].join("; "), 260))}</span>`,
-      cc_result: () => `${SRC.cli}${UI.icon(e.is_error ? "circle-x" : "flag", "sm")}<span class="${e.is_error ? "err-text" : ""}">CLI finished: ${UI.esc(e.subtype)} · ${e.num_turns ?? "?"} turns · ${((e.duration_ms || 0) / 1000).toFixed(1)} s (model ${((e.duration_api_ms || 0) / 1000).toFixed(1)} s)${e.errors && e.errors.length ? " · " + UI.esc(short(e.errors.join("; "), 200)) : ""}</span>`,
-      cc_permission: () => `${SRC.cli}${UI.icon(e.decision === "deny" ? "shield-x" : e.decision === "ask" ? "shield-question" : "shield-check", "sm")}<span class="${e.decision === "deny" ? "err-text" : ""}">${UI.esc(e.tool)}: ${UI.esc(e.decision)}${e.reason ? " · " + UI.esc(short(e.reason, 200)) : ""}</span>`,
-      cc_stderr: () => `${SRC.cli}${UI.icon("message-square-warning", "sm")}<span class="text-3 mono">${UI.esc(short(e.text, 240))}</span>`,
-      cc_malformed: () => `${SRC.cli}${UI.icon("file-warning", "sm")}<span class="err-text">Unreadable CLI event skipped: ${UI.esc(short(e.error, 160))}</span>`,
-      cc_note: () => `${SRC.cli}${UI.icon("info", "sm")}<span>${UI.esc(e.text)}</span>`,
+        ? ["tech", SRC.cli + say("terminal", `Session ${x(String(e.session_id).slice(0, 8))} started · ${x(e.model)} · Claude Code ${x(e.version)} · ${(e.tools || []).length} tools · ${x(e.permission_mode)} permissions`)]
+        : [e.verdict === "completed" ? "good" : e.verdict === "failed" ? "bad" : "warn", say(e.verdict === "completed" ? "circle-check" : e.verdict === "failed" ? "circle-x" : "circle-alert",
+          `Task ${x(String(e.verdict).replace(/_/g, " "))} · ${(e.files && e.files.created || []).length} files created, ${(e.files && e.files.modified || []).length} changed${[...(e.verdict === "failed" ? e.reasons || [] : []), ...(e.issues || [])].length ? " · " + x(short([...(e.verdict === "failed" ? e.reasons || [] : []), ...(e.issues || [])].join("; "), 260)) : ""}`)],
+      cc_result: () => [e.is_error ? "bad" : "tech", (e.is_error ? "" : SRC.cli) + say(e.is_error ? "circle-x" : "flag", e.is_error ? `Turn failed: ${x(short((e.errors || []).join("; ") || e.result || e.subtype, 260))}`
+        : `Turn finished · ${e.num_turns ?? "?"} turns · ${C.secs(e.duration_ms)}`)],
+      cc_permission: () => e.decision === "allow" ? ["tech", SRC.cli + say("shield-check", `${x(e.tool)} allowed${e.reason ? " · " + x(short(e.reason, 200)) : ""}`)]
+        : [e.decision === "deny" ? "bad" : "warn", say(e.decision === "deny" ? "shield-x" : "shield-question", `${x(e.tool)} ${e.decision === "deny" ? "refused" : "needs your OK"}${e.reason ? " · " + x(short(e.reason, 200)) : ""}`)],
+      cc_stderr: () => ["tech", SRC.cli + say("message-square-warning", x(short(e.text, 240)), "mono")],
+      cc_malformed: () => ["tech", SRC.cli + say("file-warning", `Unreadable CLI event skipped: ${x(short(e.error, 160))}`)],
+      cc_agent: () => [e.status === "failed" ? "bad" : "", say("bot", `${x(e.agent)} agent ${e.phase === "started" ? "started" : x(e.status)}${e.title ? " · " + x(e.title) : ""}${e.phase === "ended" ? ` · ${x(e.tool_uses)} actions · ${C.num(e.tokens)} tokens · ${Math.round(e.seconds)} s` : ""}`)],
+      cc_note: () => ["", say("info", x(e.text))],
       proxy_request: () => e.phase === "start"
-        ? `${SRC.proxy}${UI.icon("arrow-right-left", "sm")}<span>Request → ${UI.esc(e.provider)} · ${UI.esc(e.upstream_model)} · ${e.n_messages} messages, ${e.n_tools} tools${e.stream ? " · streaming" : ""}</span>`
-        : `${SRC.proxy}${UI.icon(e.status === "ok" ? "check" : "x", "sm")}<span class="${e.status === "error" ? "err-text" : ""}">${UI.esc(e.status)}${e.http_status ? " (HTTP " + e.http_status + ")" : ""} · ${((e.duration_ms || 0) / 1000).toFixed(1)} s${e.ttft_ms != null ? ` · first token ${(e.ttft_ms / 1000).toFixed(1)} s` : ""}${(e.tool_calls || []).length ? " · tool calls: " + UI.esc(e.tool_calls.join(", ")) : ""}${e.error ? " · " + UI.esc(short(e.error, 220)) : ""}</span>`,
-      upstream_usage: () => `${SRC.upstream}${UI.icon("cpu", "sm")}<span>${UI.esc(e.model)} · ${e.input_tokens != null ? `${(e.input_tokens || 0).toLocaleString()} in · ${(e.output_tokens || 0).toLocaleString()} out` : "tokens not reported by the server"}${e.reasoning_chars ? ` · ${e.reasoning_chars.toLocaleString()} chars of reasoning` : ""}</span>`,
-      validation: () => `${UI.icon(e.ok ? "test-tube" : "test-tube-diagonal", "sm")}<span class="${e.ok ? "" : "err-text"}">Tandem ran ${UI.esc(e.check)}: ${e.ok ? "passed" : "failed"}</span>`,
+        ? ["tech", SRC.proxy + say("arrow-right-left", `Request → ${x(e.provider)} · ${x(e.upstream_model)} · ${x(e.n_messages)} messages, ${x(e.n_tools)} tools${e.stream ? " · streaming" : ""}`)]
+        : [e.status === "error" ? "bad" : "tech", (e.status === "error" ? "" : SRC.proxy) + say(e.status === "ok" ? "check" : "x", `${e.status === "error" ? "Request failed" : x(e.status)}${e.http_status ? " (HTTP " + x(e.http_status) + ")" : ""} · ${C.secs(e.duration_ms)}${(e.tool_calls || []).length ? " · tool calls: " + x(e.tool_calls.join(", ")) : ""}${e.error ? " · " + x(short(e.error, 220)) : ""}`)],
+      upstream_usage: () => ["tech", SRC.upstream + say("cpu", `${x(e.model)} · ${e.input_tokens != null ? `${C.num(e.input_tokens)} in · ${C.num(e.output_tokens)} out` : "tokens not reported by the server"}${e.reasoning_chars ? ` · ${C.num(e.reasoning_chars)} chars of reasoning` : ""}`)],
+      validation: () => [e.ok ? "good" : "warn", say(e.ok ? "circle-check" : "circle-alert", `Tandem checked ${x(e.check)}: ${e.ok ? "passed" : "needs work"}${!e.ok && e.output ? " · " + x(short(e.output, 180)) : ""}`)],
     }[t];
-    if (line) { const html = line(); if (html) roles(e.role).forEach((r) => monAdd(r, html, "mon-line " + t)); }
+    if (line) { const [cls, html] = line(); roles(e.role).forEach((r) => monAdd(r, html, "mon-line " + cls)); }
   }
   const SRC = { cli: `<span class="badge src-cli" title="Claude Code CLI event">CLI</span>`,
                 proxy: `<span class="badge src-proxy" title="Tandem proxy (127.0.0.1:8082)">Proxy</span>`,
                 upstream: `<span class="badge src-up" title="Reported by the model server">Upstream</span>` };
-  const TOOL_ICON = { file_read: "file-text", file_write: "file-plus", file_edit: "file-pen", search: "search", command: "square-terminal", task: "list-checks" };
-  const toolWhat = (a) => { a = a || {}; return a.file_path || a.notebook_path || a.command || a.pattern || a.path || a.description || JSON.stringify(a); };
   async function pollMonitor() {
     const r = await Bridge.call("monitor");
     if (r) {
@@ -154,7 +197,8 @@
   const E = { path: "", saved: "", dirty: false };
   function edShell() {
     view("editor").innerHTML = `<div class="pane editor-pane mat-thin"><div class="pane-head" id="edHead"><span class="t-callout text-3">No file open</span></div>
-      <div class="editor-body"><pre class="gutter" id="edGutter" aria-hidden="true"></pre>
+      <div class="view-hint" id="edHint">${UI.icon("file-code")}<span>Choose a file in the Files list to read or edit it</span></div>
+      <div class="editor-body" hidden><pre class="gutter" id="edGutter" aria-hidden="true"></pre>
       <textarea id="edText" spellcheck="false" wrap="off" aria-label="File contents" disabled></textarea></div></div>`;
     const ta = $("#edText");
     ta.addEventListener("input", () => { setDirty(ta.value !== E.saved); gutter(); });
@@ -176,7 +220,7 @@
     const r = await Bridge.call("read_file", path);
     if (!r || !r.ok) { UI.toast((r && r.error) || "Could not open the file", "err"); return; }
     Object.assign(E, { path, saved: r.text, dirty: false });
-    const ta = $("#edText"); ta.disabled = false; ta.value = r.text; gutter(); head();
+    const ta = $("#edText"); ta.disabled = false; $("#edHint").hidden = true; view("editor").querySelector(".editor-body").hidden = false; ta.value = r.text; gutter(); head();
     if (!quiet) App.showView("editor");
     (App.handlers.file_selected || []).forEach((f) => f({ path }));
   };
@@ -192,7 +236,7 @@
     view("terminal").innerHTML = `<div class="pane term-pane mat-thin"><div class="pane-head">
         <nav class="segmented sm" id="termFilter"><button data-value="all" aria-selected="true">All</button><button data-value="agent">Agent</button><button data-value="shell">Shell</button></nav>
         <span class="sp"></span><button class="btn icon-btn" id="termClear" data-tip="Clear" aria-label="Clear">${UI.icon("trash-2", "sm")}</button></div>
-      <div class="term-out" id="termOut" data-filter="all"></div>
+      <div class="term-out" id="termOut" data-filter="all" data-empty="Commands you run and what the agent does are listed here"></div>
       <div class="term-in"><span class="mono text-3">›</span><input id="termIn" class="mono" placeholder="Run a command in the workspace…" spellcheck="false" aria-label="Command">
         <button class="btn" id="termStop" hidden>Stop</button></div></div>`;
     UI.segmented($("#termFilter"), (v) => ($("#termOut").dataset.filter = v));

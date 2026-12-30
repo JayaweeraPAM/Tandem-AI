@@ -489,6 +489,10 @@ _VISUAL_WORDS = ("website", "web site", "webpage", "web page", "landing", "site"
 def _is_visual(goal_type: str, goal: str) -> bool:
     if goal_type == "Web Design":
         return True
+    from coding_engine import fullstack
+    full = fullstack.detect(goal, "", goal_type)
+    if full:
+        return full["frontend"] != "none"
     low = (goal or "").lower()
     return any(w in low for w in _VISUAL_WORDS)
 
@@ -580,6 +584,9 @@ _FRAMEWORK_RX = re.compile(r"\b(react|vite|next\.?js|vue|svelte|angular|npm|node
 def detect_stack(goal: str, context_hints: str = "") -> str:
     """'static' | 'framework' | 'unspecified', from what the user actually said."""
     text = f"{goal or ''}\n{context_hints or ''}"
+    from coding_engine import fullstack
+    if fullstack.detect(goal, context_hints):        # a server needs npm, also behind a plain HTML page
+        return "framework"
     if _STATIC_RX.search(text):
         return "static"
     if _FRAMEWORK_RX.search(text):
@@ -682,7 +689,7 @@ def _planner_content(ui, goal: str, plan, design: str) -> dict:
     bus.set_step("content", "Content", "planning")
     try:
         data = call_role("planner", design_brief.content_prompt(goal, files, design),
-                         notify=ui.log_terminal, stop=lambda: ui._stop_requested)
+                         notify=ui.log_terminal, stop=lambda: ui._stop_requested, **_planner_speed(ui))
     except Exception as e:                      # a content call is an improvement, never a reason to fail the run
         ui.log_terminal(f"Content call failed ({e}); the Coder writes the copy", tag="info")
         return {}
@@ -704,7 +711,7 @@ def _planner_content(ui, goal: str, plan, design: str) -> dict:
 
 def parse_plan_reply(text: str, ctx: dict) -> Plan:
     data = extract_json(text)
-    plan = Plan.from_data(data)
+    plan = Plan.from_data(data, shared_files=bool(ctx.get("shared_files")))
     plan.design_brief_raw = data.get("design_brief")
     plan.image_needs_raw = data.get("image_needs")
     plan.content_raw = data.get("content") if isinstance(data.get("content"), dict) else None
@@ -739,6 +746,16 @@ COMPACT_RULES = (
     "display font). Keep content, design_brief, image_needs, file_map and ui_brief as specified.\n\n")
 
 
+# The same for an app (React, Express...): there is no page kit, but Claude Code still gets the whole spec at once.
+# Without this a task manager came back as 21 steps and 25k characters.
+APP_COMPACT_RULES = (
+    "COMPACT PLAN: one capable coding engine reads this whole plan at once and writes all the code. Give 4-8 steps, "
+    "each a complete layer or feature (server and models, API routes, pages...), never one step per file. Every step "
+    "still has all its fields; \"instruction\" is one to three plain sentences, and the API CONTRACT where one is asked "
+    "for. Never CSS, JS, HTML or code of any kind in a step. design_brief stays required with the exact fonts and "
+    "palette hex values. In file_map give each file once, with a purpose of at most 10 words.\n\n")
+
+
 def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str,
                       design_block: str = "", ctx: dict = None) -> str:
     ctx = ctx or {}
@@ -750,6 +767,8 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
     playbook = PLAYBOOKS.get(goal_type, "")
     hints = f"\nExtra context from the user: {context_hints}" if context_hints else ""
     size_hint = _settings.get().planning_hint()
+    from coding_engine import fullstack, product_look
+    full = fullstack.detect(goal, context_hints, goal_type)
     hint_line = (f"SIZE HINT for this plan (a hint for how big this kind of job usually is, "
                  f"NOT a limit): {size_hint}\n\n" if size_hint else "")
     return (
@@ -758,7 +777,8 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         "write_file, read_file, run_command and a real browser. You do not write code here.\n\n"
         f"{PLANNING_RULES}\n"
         f"{STATIC_RULES if detect_stack(goal, context_hints) == 'static' else ''}"
-        f"{COMPACT_RULES if getattr(ui_delegate, 'plan_compact', False) else ''}"
+        f"{ {'app': APP_COMPACT_RULES, True: COMPACT_RULES}.get(getattr(ui_delegate, 'plan_compact', False), '')}"
+        f"{fullstack.planner_rules(full) if full else ''}"
         f"{hint_line}"
         f"TASK ({goal_type}): {goal}{hints}\n\n"
         f"{agent_tools.project_instructions(ui_delegate.current_workspace_path)}"
@@ -768,19 +788,28 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         f"{design_text}"
         f"{design_brief.PLANNER_BLOCK if ctx.get('visual') else ''}"
         f"{handoff.PLANNER_BLOCK if ctx.get('visual') else ''}"
+        f"{product_look.PLANNER_RULES if ctx.get('visual') and product_look.is_software(goal, goal_type) else ''}"
         f"Working directory: {ui_delegate.current_workspace_path}\n"
         f"Working directory contents:\n"
         f"{workspace_tree(ui_delegate.current_workspace_path)}\n\n"
         "Reply with ONE raw JSON object and nothing else (no prose, no code fences), "
         "exactly this shape:\n" + PLAN_SCHEMA
+        + ("\nThe same object must ALSO have these top-level keys, as specified above: design_brief, content, "
+           "image_needs, file_map, ui_brief." if ctx.get("visual") and getattr(ui_delegate, "plan_compact", False) else "")
     )
+
+
+def _planner_speed(ui) -> dict:
+    """A Claude Code build uses the plan as a brief, and the coder does its own reasoning. A free reasoning model spent
+    3-4 minutes thinking per Planner call, so there it answers directly."""
+    return {"think": False} if getattr(ui, "plan_fast", False) else {}
 
 
 def call_planner(ui_delegate, prompt: str) -> dict:
     """One Planner call, counted against the run's Planner-call budget."""
     ui_delegate.planner_calls = getattr(ui_delegate, "planner_calls", 0) + 1
     data = call_role("planner", prompt, notify=ui_delegate.log_terminal,
-                     stop=lambda: ui_delegate._stop_requested)
+                     stop=lambda: ui_delegate._stop_requested, **_planner_speed(ui_delegate))
     eff_count(ui_delegate, "planner", data)
     if "error" not in data:
         ui_delegate._increment_tokens(data.get("eval_count", 0) or 0)
@@ -843,6 +872,7 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
         # Optional skill: when absent, the built-in quality bar is used silently.
     ui_delegate.design_system = design
     ctx = design_context(goal_type, goal, context_hints)
+    ctx["shared_files"] = bool(getattr(ui_delegate, "plan_fast", False))
     ui_delegate.design_ctx = ctx
     prompt = build_plan_prompt(ui_delegate, goal, goal_type, context_hints,
                                design_intel.format_for_prompt(design), ctx)
@@ -854,7 +884,9 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
     ui_delegate.design_brief, ui_delegate.image_needs, ui_delegate.image_result = None, [], None
     ui_delegate.site_content = None
     ui_delegate.file_map, ui_delegate.ui_brief = [], None
+    ui_delegate.no_photos = False
     if ctx.get("visual"):
+        from coding_engine import product_look
         content = getattr(plan, "content_raw", None) or _planner_content(ui_delegate, goal, plan, design or "")
         # what the Planner leaves out of the brief comes from the UI/UX Pro Max design system for THIS build
         b, needs, notes = design_brief.validate(getattr(plan, "design_brief_raw", None),
@@ -867,6 +899,11 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
             needs = image_fix.fill_item_needs(goal, content, needs, limit=design_brief.MAX_NEEDS)
             if len(needs) > before:
                 notes.append(f"{len(needs) - before} image need(s) added for content items the Planner gave no photo")
+        needs = product_look.without_people(needs, content)
+        if product_look.is_software(goal, goal_type):
+            ui_delegate.no_photos, needs = True, []
+            notes += product_look.refine(b, design or "", f"{goal} {context_hints or ''}")
+            notes.append("software product: drawn previews of the app instead of stock photos")
         ui_delegate.design_brief, ui_delegate.image_needs = b, needs
         fm, fm_notes = handoff.validate_file_map(getattr(plan, "file_map_raw", None), plan,
                                                  static=detect_stack(goal, context_hints) == "static")

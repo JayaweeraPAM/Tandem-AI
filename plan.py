@@ -89,9 +89,12 @@ class Plan:
 
     # -- construction -----------------------------------------------------
     @classmethod
-    def from_data(cls, data: dict) -> "Plan":
+    def from_data(cls, data: dict, shared_files: bool = False) -> "Plan":
         """Validate the Planner's creation reply. Raises PlanError with a message
-        precise enough to hand back to the model for its one retry."""
+        precise enough to hand back to the model for its one retry.
+
+        `shared_files`: one coder with the whole spec in view builds everything (Claude Code), so a file named in
+        two steps is normal (server/app.js mounts each new route) and is noted in the later step, not refused."""
         raw = data.get("steps")
         if not isinstance(raw, list) or not raw:
             raise PlanError('"steps" must be a non-empty array')
@@ -127,7 +130,10 @@ class Plan:
         if not reasoning:
             raise PlanError('"reasoning" is required (2-3 sentences)')
         plan = cls(steps, comp, reasoning)
-        plan.check_integrity()
+        if shared_files:
+            plan.note_shared_files()
+        else:
+            plan.check_integrity()
         return plan
 
     @classmethod
@@ -181,6 +187,16 @@ class Plan:
                 seen.setdefault(f, st)
         if probs:
             raise PlanError("; ".join(probs[:3]))
+
+    def note_shared_files(self) -> None:
+        first = {}
+        for st in self.steps:
+            again = [f for f in st.files if f in first]
+            if again and not self.APPEND_RX.search(st.title + " " + st.instruction):
+                st.instruction = st.instruction.rstrip() + " (Update " + ", ".join(
+                    f"{f} from step {first[f]}" for f in again) + "; keep what is already there.)"
+            for f in st.files:
+                first.setdefault(f, st.id)
 
     def open_steps(self) -> List[Step]:
         return [s for s in self.steps if s.status in OPEN_STATUSES]

@@ -26,9 +26,9 @@ html {
   --warning: color-mix(in srgb, rgb(245 158 11) 88%, var(--text) 12%);
   --danger: color-mix(in srgb, rgb(239 68 68) 88%, var(--text) 12%);
   --info: color-mix(in srgb, rgb(56 189 248) 85%, var(--text) 15%);
-  --shadow-sm: 0 1px 2px color-mix(in srgb, var(--bg) 60%, transparent);
-  --shadow: 0 1px 2px color-mix(in srgb, var(--bg) 50%, transparent), 0 8px 24px color-mix(in srgb, var(--bg) 35%, transparent);
-  --shadow-lg: 0 24px 64px color-mix(in srgb, var(--bg) 60%, transparent);
+  --shadow-sm: 0 1px 2px rgb(8 15 25 / .06);
+  --shadow: 0 1px 2px rgb(8 15 25 / .05), 0 8px 24px rgb(8 15 25 / .07);
+  --shadow-lg: 0 24px 56px rgb(8 15 25 / .16);
   --radius-sm: calc(var(--radius) * .66);
   --sidebar-w: 248px;
   --topbar-h: 60px;
@@ -168,9 +168,9 @@ img, svg { display: block; max-width: 100%; }
 .badge .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .badge-neutral { background: var(--surface-2); color: var(--muted); }
 .badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-.badge-success, .priority-low { background: color-mix(in srgb, var(--success) 14%, transparent); color: var(--success); border-color: transparent; }
-.badge-warning, .priority-medium { background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); border-color: transparent; }
-.badge-danger, .priority-high, .priority-urgent { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); border-color: transparent; }
+.badge-success, .priority-low { background: color-mix(in srgb, var(--success) 14%, transparent); color: color-mix(in srgb, var(--success) 50%, var(--text)); border-color: transparent; }
+.badge-warning, .priority-medium { background: color-mix(in srgb, var(--warning) 14%, transparent); color: color-mix(in srgb, var(--warning) 50%, var(--text)); border-color: transparent; }
+.badge-danger, .priority-high, .priority-urgent { background: color-mix(in srgb, var(--danger) 14%, transparent); color: color-mix(in srgb, var(--danger) 50%, var(--text)); border-color: transparent; }
 .badge-info { background: color-mix(in srgb, var(--info) 14%, transparent); color: var(--info); border-color: transparent; }
 .priority-low, .priority-medium, .priority-high, .priority-urgent { display: inline-flex; align-items: center; height: 22px;
   padding: 0 8px; border-radius: var(--radius-pill); font-size: 12px; font-weight: 600; text-transform: capitalize; }
@@ -211,7 +211,7 @@ img, svg { display: block; max-width: 100%; }
 .setting-row:last-child { border-bottom: 0; }
 
 /* tabs, segmented, dropdown --------------------------------------------------------------------- */
-.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); overflow-x: auto; overflow-y: hidden; }
 .tab { position: relative; height: 38px; padding: 0 12px; border: 0; background: transparent; color: var(--muted);
   font-weight: 600; cursor: pointer; white-space: nowrap; }
 .tab:hover { color: var(--text); }

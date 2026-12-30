@@ -9,7 +9,7 @@
         workspace: "C:\\Users\\you\\Documents\\AI Agent Builds\\build-20261117-152039",
         workspace_name: "build-20261117-152039",
         agents: MOCK.agentList(),
-        goal_types: ["Write code", "Fix bug", "Refactor", "Research", "Web Design"],
+        goal_types: ["Write code", "Fix bug", "Refactor", "Research", "Web Design", "Full-stack app"],
         tiers: { simple: "Simple", normal: "Normal", premium: "Premium", custom: "Custom" }, tier: "premium",
         run_modes: { review: "Review plan then run", auto: "Auto-run" }, run_mode: "auto",
         engines: { solo: "Solo", trio: "Trio", team: "Team" }, engine: "trio", running: false,
@@ -58,6 +58,20 @@
     async pick_gguf() { return { ok: true, path: "C:/models/Qwen2.5-Coder-7B-Q4_K_M.gguf", name: "Qwen2.5-Coder-7B-Q4_K_M.gguf" }; },
     async providers() { return [{ id: "llamacpp", name: "llama.cpp", local: true, kind: "openai" }, { id: "ollama", name: "Ollama", local: true, kind: "ollama" },
       { id: "openrouter", name: "OpenRouter", local: false, kind: "openai" }, { id: "groq", name: "Groq", local: false, kind: "openai" }]; },
+    async provider_usage() {
+      const b = (r, i, o, e = 0) => ({ requests: r, errors: e, tokens_in: i, tokens_out: o, estimated: 0 }), z = b(0, 0, 0);
+      const u = (k) => (k ? { today: b(12 * k, 41200 * k, 9800 * k), week: b(48 * k, 182000 * k, 40100 * k, 1), month: b(190 * k, 760000 * k, 151000 * k, 3), total: b(420 * k, 1900000 * k, 380000 * k, 5) } : { today: z, week: z, month: z, total: z });
+      const p = (id, name, o = {}) => ({ id, name, local: false, enabled: true, needs_key: true, has_key: true, status: "ok", usage: u(0), limits: {}, has_account: false, ...o });
+      const off = { enabled: false, has_key: false, status: "" }, reset = Date.now() / 1000 + 2400;
+      return [p("ollama", "Ollama", { local: true, needs_key: false, has_key: false, usage: u(2) }), p("openrouter", "OpenRouter", { usage: u(1), has_account: true }),
+        p("orcarouter", "OrcaRouter", { has_account: true }), p("groq", "Groq", { usage: u(3), limits: { requests: { limit: 1000, remaining: 130, reset_at: reset } } }),
+        p("gemini", "Google Gemini", { has_key: false, status: "" }), p("anthropic", "Anthropic", off), p("openai", "OpenAI", off), p("deepseek", "DeepSeek", off), p("mistral", "Mistral", off), p("together", "Together", off)];
+    },
+    async provider_account(id) {
+      await new Promise((r) => setTimeout(r, 300));
+      return id === "openrouter" ? { ok: true, usage_monthly: 0, credits: { total: 0, used: 0 }, free_requests: { used: 12, limit: 50 } }
+        : { ok: true, balances: [{ label: "Wallet", amount: 12.4, currency: "USD" }] };
+    },
     async models_info(pid) {
       await new Promise((r) => setTimeout(r, 250));
       const q = new URLSearchParams(location.search);
@@ -83,7 +97,7 @@
       return { ok: true, agents: this.agentList() };
     },
     async use_recommended_coder() { this._roles.coder = { provider: "ollama", model: "qwen2.5-coder:7b-instruct-q4_K_M" }; return { ok: true, agents: this.agentList() }; },
-    async perf() { return { cpu: 14, gpu: new URLSearchParams(location.search).get("nogpu") ? null : 62, vram: new URLSearchParams(location.search).get("nogpu") ? null : 71, ram: 44, vram_text: "5.7 / 8 GB", vram_total_gb: new URLSearchParams(location.search).get("nogpu") ? null : 8, gpu_temp: 61, cpu_temp: null, power: 112.4 }; },
+    async perf() { return { cpu: 14, cpu_cores: 16, ram_text: "14.0 of 32 GB", gpu: new URLSearchParams(location.search).get("nogpu") ? null : 62, vram: new URLSearchParams(location.search).get("nogpu") ? null : 71, ram: 44, vram_text: "5.7 / 8 GB", vram_total_gb: new URLSearchParams(location.search).get("nogpu") ? null : 8, gpu_temp: 61, cpu_temp: null, power: 112.4 }; },
     async files() { return [{ path: "assets", dir: true }, { path: "assets/hero.webp", size: 81234 }, { path: "css", dir: true }, { path: "css/style.css", size: 5120 },
       { path: "index.html", size: 4210 }, { path: "app.js", size: 1530 }, { path: "README.md", size: 300 }]; },
     async changes() { return [{ path: "css/style.css", added: 6, removed: 2, status: "pending" }, { path: "index.html", added: 41, removed: 0, status: "pending", new: true },
@@ -103,13 +117,16 @@
       return { state: { planner: "idle", coder: "streaming", reviewer: "idle" }, tokens: { planner: 3120, coder: 9840, reviewer: 1210 }, events: [
         { type: "step", role: "", step: "Step 2 · Style it" },
         { type: "call_start", role: "planner", call_id: 1, model: "openai/gpt-oss-120b", tokens_est: 2100, prompt: "Plan the build…" },
-        { type: "call_end", role: "planner", call_id: 1, ok: true, text: "{\"steps\": [3 steps]}", tokens_in: 2100, tokens_out: 1020, total_ms: 4200, ttft_ms: 600 },
+        { type: "call_end", role: "planner", call_id: 1, ok: true, text: JSON.stringify({ complexity: "medium", reasoning: "A single page with a menu and a booking form.", steps: [
+            { id: "s1", title: "Page structure", files: ["index.html"], instruction: "Write the **header**, menu and booking form." },
+            { id: "s2", title: "Style it", files: ["css/style.css", "app.js"], instruction: "Warm palette, large photos." }], design_brief: { mood: "Warm and calm", palette: ["#1a1410", "#f0b052"] } }), tokens_in: 2100, tokens_out: 1020, total_ms: 4200, ttft_ms: 600 },
         { type: "call_start", role: "coder", call_id: 2, model: "gpt-oss:20b", tokens_est: 3400, prompt: "Write css/style.css…" },
         { type: "chunk", role: "coder", call_id: 2, text: ":root {\n  --surface: #1a1410;\n  --text: #f4ede4;\n}\n.hero {\n  min-height: 72vh;" },
         { type: "tool_call", role: "coder", name: "write_file", args: { path: "index.html" }, duration_ms: 12, ok: true },
+        { type: "tool_start", role: "coder", name: "Bash", tool_use_id: "t2", source: "claude_code", args: { command: "npm test", description: "Run the tests" } },
         { type: "parse", role: "coder", outcome: "block", path: "index.html" },
         { type: "call_start", role: "reviewer", call_id: 3, model: "nemotron-3.5", tokens_est: 900, prompt: "Review index.html…" },
-        { type: "call_end", role: "reviewer", call_id: 3, ok: true, text: "{\"ok\": true, \"issues\": []}", tokens_in: 900, tokens_out: 310, total_ms: 2100 }] };
+        { type: "call_end", role: "reviewer", call_id: 3, ok: true, text: JSON.stringify({ problems: [{ file: "index.html", quote: "<img src=hero.webp>", problem: "The hero photo has no alternative text.", fix: "Add an alt text that describes the photo." }] }), tokens_in: 900, tokens_out: 310, total_ms: 2100 }] };
     },
     async engine_get() {
       return { backend: "claude_code", backends: { builtin: "Built-in Agent", claude_code: "Claude Code CLI" }, endpoint: "http://127.0.0.1:8082/v1",
@@ -117,7 +134,7 @@
         proxy: { state: "running", pid: 4120, managed: true, totals: { requests: 42, errors: 1 } },
         upstream: { provider: "llamacpp", host: "192.168.1.20", port: 9931, model: "qwen3-coder" }, upstream_url: "http://192.168.1.20:9931/v1",
         credential: "not needed", providers: [{ id: "llamacpp", name: "llama.cpp" }, { id: "lmstudio", name: "LM Studio" }, { id: "openai", name: "OpenAI" }],
-        claude: { timeout_min: 60, idle_timeout_min: 15, run_tests: true, stop_proxy_on_exit: true }, task: null, orphans: [] };
+        claude: { timeout_min: 60, idle_timeout_min: 15, run_tests: true, stop_proxy_on_exit: true, planner_spec: true, code_review: true, subagents: true }, task: null, orphans: [] };
     },
     async engine_set() { return { ok: true, engine: await this.engine_get() }; },
     async engine_provider_defaults() { return { host: "127.0.0.1", port: 9931 }; },
