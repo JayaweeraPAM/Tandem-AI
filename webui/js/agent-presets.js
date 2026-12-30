@@ -1,6 +1,7 @@
 /* Presets and recommendations for the Agents panel. Everything you may want to tune is in this one object.
 
    presets[].roles[role]:  { kind: "local" | "cloud" }  -> the first enabled provider of that kind in providerOrder,
+                           { kind, provider, model }    -> exactly that model
                            "same"                       -> Reviewer only: use the Planner's model.
    free: true              -> only free models (OpenRouter ":free"), the best first by freeRanking[role].
    The model for a role is the first available one that matches modelPrefs[role] (and fits VRAM for local
@@ -8,8 +9,12 @@
    recommended[role]: patterns for the "Recommended" section at the top of the model picker. */
 window.AgentConfig = {
   presets: [
-    { id: "local", label: "Local only", icon: "hard-drive", roles: { planner: { kind: "local" }, coder: { kind: "local" }, reviewer: "same" } },
-    { id: "cloud", label: "Cloud only", icon: "cloud", roles: { planner: { kind: "cloud", free: true }, coder: { kind: "cloud", free: true }, reviewer: "same" } },
+    { id: "default", label: "Default", icon: "star", roles: {      // exact models: the same as DEFAULT_MODELS in settings.py
+      planner: { kind: "cloud", provider: "openrouter", model: "nvidia/nemotron-3.5-lightning:free" },
+      coder: { kind: "cloud", provider: "freepi", model: "deepseek-v4.1-flash" },
+      reviewer: { kind: "cloud", provider: "openrouter", model: "nvidia/nemotron-3.5-super-vl:free" } } },
+    { id: "local", label: "Local", icon: "hard-drive", roles: { planner: { kind: "local" }, coder: { kind: "local" }, reviewer: "same" } },
+    { id: "cloud", label: "Cloud", icon: "cloud", roles: { planner: { kind: "cloud", free: true }, coder: { kind: "cloud", free: true }, reviewer: "same" } },
     { id: "hybrid", label: "Hybrid", icon: "layers", roles: { planner: { kind: "cloud", free: true }, coder: { kind: "local" }, reviewer: "same" } },
   ],
   providerOrder: {

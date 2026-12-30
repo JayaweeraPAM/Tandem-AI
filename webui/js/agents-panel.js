@@ -50,7 +50,10 @@
     const [pl, co, rv] = ["planner", "coder", "reviewer"].map((r) => agents.find((a) => a.role === r));
     if (!pl || !co || !rv) return "";
     const kind = (a) => (a.local ? "local" : "cloud");
-    const hit = Cfg.presets.find((p) => kind(pl) === p.roles.planner.kind && kind(co) === p.roles.coder.kind &&
+    const exact = Cfg.presets.find((p) => [pl, co, rv].every((a) => { const r = p.roles[a.role];
+      return r.model && !a.same_as_planner && a.provider === r.provider && a.model === r.model; }));
+    if (exact) return exact.id;
+    const hit = Cfg.presets.find((p) => !p.roles.coder.model && kind(pl) === p.roles.planner.kind && kind(co) === p.roles.coder.kind &&
       (p.roles.reviewer === "same" ? rv.same_as_planner : kind(rv) === p.roles.reviewer.kind));
     return hit ? hit.id : "";
   }
@@ -78,6 +81,12 @@
       for (const role of ["planner", "coder", "reviewer"]) {
         const rule = preset.roles[role];
         if (rule === "same") { applyResult(await Bridge.call("set_role", role, "", "", true)); continue; }
+        if (rule.model) {
+          const p = provs.find((x) => x.id === rule.provider);
+          if (!p) { UI.toast(`Enable ${rule.provider === "freepi" ? "Freepi" : "OpenRouter"} in Settings > Providers to use the default ${NAMES[role]}.`, "warn", 6000); continue; }
+          applyResult(await Bridge.call("set_role", role, rule.provider, rule.model));
+          continue;
+        }
         const prov = pick(rule.kind);
         if (!prov) { UI.toast(`No enabled ${rule.kind} provider for the ${NAMES[role]}. Enable one in Settings > Providers.`, "warn", 6000); continue; }
         const res = await modelsFor(prov.id, prov.local, true);

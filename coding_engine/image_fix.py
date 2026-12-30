@@ -229,6 +229,15 @@ def _http_status(url: str, timeout: float = 8.0) -> Optional[int]:
         return None
 
 
+#: a poster_path / backdrop_path of The Movie Database, e.g. /9gk7adHYeDvHkCSEqAvQNLV5Uge.jpg
+_TMDB_PATH = re.compile(r"^/[A-Za-z0-9]{20,32}\.(?:jpg|png|svg)$")
+
+
+def _uses_tmdb(ws: Path) -> bool:
+    from .completeness import _read, _source_files
+    return any("image.tmdb.org" in _read(f) for f in _source_files(ws))
+
+
 def broken_refs(ws, refs: Optional[List[dict]] = None, allowed: tuple = (),
                 status: Optional[Callable[[str], Optional[int]]] = None,
                 fallback_art: bool = False) -> List[dict]:
@@ -239,8 +248,14 @@ def broken_refs(ws, refs: Optional[List[dict]] = None, allowed: tuple = (),
     ws = Path(ws)
     refs = find_refs(ws) if refs is None else refs
     out, remote = [], {}
+    from .completeness import project_root
+    root = project_root(ws)
+    tmdb = any(_TMDB_PATH.match(r["url"]) for r in refs) and _uses_tmdb(ws)
     for r in refs:
         u = r["url"]
+        if tmdb and _TMDB_PATH.match(u):                     # poster_path: the code puts TMDB's address in front
+            remote.setdefault("https://image.tmdb.org/t/p/w92" + u, []).append(dict(r, cdn=True))
+            continue
         if not r["remote"]:
             clean = u.split("?")[0].split("#")[0]
             p = (r["file"].parent / clean.lstrip("/"))
@@ -248,6 +263,8 @@ def broken_refs(ws, refs: Optional[List[dict]] = None, allowed: tuple = (),
                 p = ws / clean.lstrip("./").lstrip("/")
             if not p.is_file():                              # Vite serves public/images/x.jpg as /images/x.jpg
                 p = ws / "public" / clean.lstrip("./").lstrip("/")
+            if not p.is_file() and root != ws:               # the app is in a subfolder of the workspace
+                p = root / "public" / clean.lstrip("./").lstrip("/")
             if fallback_art and p.is_file() and images.is_fallback_art(p):
                 out.append(dict(r, why="generated stand-in art, not a photo", fallback=True))
                 continue
@@ -281,8 +298,12 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
         bad = broken_refs(ws, allowed=allowed, status=status, fallback_art=True)
     except Exception as e:
         return {"replaced": [], "findings": [], "changed": [], "error": f"{type(e).__name__}: {e}"}
+    # a stock photo is no film poster: a wrong TMDB path is reported, never replaced
+    cdn = [f"{r['file'].relative_to(ws).as_posix()}: TMDB has no image {r['url']}; use the film's real path, or null "
+           "so the page shows its own fallback" for r in bad if r.get("cdn")]
+    bad = [r for r in bad if not r.get("cdn")]
     if not bad:
-        return {"replaced": [], "findings": [], "changed": []}
+        return {"replaced": [], "findings": cdn, "changed": []}
     topic = goal_topic(goal)
     needs, by_url = [], {}
     for r in bad:
@@ -316,7 +337,9 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
         return {"replaced": [], "changed": [], "findings": [f"{r['file'].name}: image {r['url'][:100]} - {r['why']}"
                                                           for r in bad], "error": f"{type(e).__name__}: {e}"}
     got = res.get("images") or {}
-    replaced, findings, changed = [], [], set()
+    replaced, findings, changed = [], list(cdn), set()
+    from .completeness import is_next, project_root
+    served = is_next(project_root(ws))                # Next.js: pictures are addresses, not relative paths
     edits: Dict[Path, List[tuple]] = {}
     for r in bad:
         img = got.get(by_url.get(r["url"], ""))
@@ -328,7 +351,9 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
                             "no licensed photo was found to replace it")
             continue
         src = img.src
-        if not img.src.startswith(("http", "//")) and r["file"].parent != ws:     # relative to the referencing file
+        if served and not img.src.startswith(("http", "//")):
+            src = "/" + img.src
+        elif not img.src.startswith(("http", "//")) and r["file"].parent != ws:     # relative to the referencing file
             src = Path(*([".."] * len(r["file"].parent.relative_to(ws).parts)), img.src).as_posix()
         edits.setdefault(r["file"], []).append((r["url"], src))
         replaced.append({"file": r["file"].relative_to(ws).as_posix(), "old": r["url"], "new": src,

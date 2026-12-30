@@ -41,9 +41,9 @@ try:
     s.import_from(exp)
 
     # the migrated role defaults
-    assert s.role("planner")["model"] == "gpt-oss:120b-cloud"
-    assert s.role("coder")["model"] == "qwen2.5-coder:14b"
-    assert s.role("planner")["provider"] == s.role("coder")["provider"] == "ollama"
+    assert s.role("planner")["model"] == "nvidia/nemotron-3.5-lightning:free"
+    assert s.role("coder")["model"] == "deepseek-v4.1-flash"
+    assert s.role("planner")["provider"] == "openrouter" and s.role("coder")["provider"] == "freepi"
     print("secure storage tests passed")
 finally:
     secrets_store.delete_key(PID)

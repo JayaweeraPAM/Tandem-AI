@@ -24,11 +24,13 @@ import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .completeness import CODE_EXT, SKIP_DIRS, _source_files, project_root
+from .completeness import CODE_EXT, SKIP_DIRS, _source_files, is_next, next_pages, project_root
 
 MAX_ROUTES = 20
 BLANK_CHARS = 30
@@ -47,6 +49,9 @@ def find_routes(root) -> List[str]:
     """Paths the app can show: <Route path>, { path: '...' } route objects and nav links to="/...".
     Relative child paths hang off "/"; catch-alls and :params are skipped."""
     root = Path(root)
+    if is_next(root):                       # /movie/[id] is opened later, through the first link that matches it
+        pages = [r for r in next_pages(root) if "[" not in r]
+        return (["/"] + sorted(r for r in pages if r != "/"))[:MAX_ROUTES]
     found: List[str] = ["/"]
     for f in _source_files(root):
         if f.suffix not in CODE_EXT or f.relative_to(root).parts[0] in ("server", "backend", "api"):
@@ -69,10 +74,24 @@ def find_routes(root) -> List[str]:
     return found[:MAX_ROUTES]
 
 
+def _dynamic_routes(root: Path) -> Dict[str, "re.Pattern"]:
+    """{'/movie/[id]': pattern of a real address} for a Next.js project."""
+    if not is_next(root):
+        return {}
+    out = {}
+    for r in next_pages(root):
+        if "[" not in r:
+            continue
+        rx = "".join("(?:/.+)?" if s.startswith("[[...") else "/.+" if s.startswith("[...") else
+                     "/[^/]+" if s.startswith("[") else "/" + re.escape(s) for s in r.split("/") if s)
+        out[r] = re.compile(rx + "$")
+    return out
+
+
 # ── dev server ──────────────────────────────────────────────────────────────────────────────────────────
-def _vite_bin(root: Path) -> Optional[Path]:
+def _vite_bin(root: Path, tool: str = "vite") -> Optional[Path]:
     b = root / "node_modules" / ".bin"
-    for name in (("vite.cmd", "vite") if os.name == "nt" else ("vite",)):
+    for name in ((tool + ".cmd", tool) if os.name == "nt" else (tool,)):
         if (b / name).is_file():
             return b / name
     return None
@@ -100,8 +119,36 @@ def _kill_tree(proc) -> None:
             pass
 
 
+def _start_next(root: Path, timeout: float = 120.0):
+    """`next dev` for a Next.js project (its first page is compiled on request, so it gets longer)."""
+    exe = _vite_bin(root, "next")
+    if exe is None:
+        return None, "no node_modules/.bin/next (the dependencies are not installed)"
+    import tempfile
+    flags = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    port = _free_port()
+    with tempfile.TemporaryFile() as errf:
+        try:
+            proc = subprocess.Popen([str(exe), "dev", "-H", "127.0.0.1", "-p", str(port)], cwd=str(root),
+                                    stdout=errf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    creationflags=flags, shell=False, env={**os.environ, "NEXT_TELEMETRY_DISABLED": "1"})
+        except OSError as e:
+            return None, f"could not start next: {e}"
+        url = f"http://127.0.0.1:{port}"
+        res = _wait_up(proc, url, timeout, "next", 30)
+        if res is True:
+            return proc, url
+        _kill_tree(proc)
+        errf.seek(0)
+        err = re.sub(r"\x1b\[[0-9;]*m", "", errf.read().decode("utf-8", "replace"))
+    line = next((l.strip() for l in err.splitlines() if re.search(r"(?i)error|another", l)), err.strip()[-200:])
+    return None, f"{res}: {line[:200]}" if line else str(res)
+
+
 def start_dev_server(root: Path, timeout: float = 60.0):
     """(process, base_url) or (None, reason)."""
+    if is_next(root):
+        return _start_next(root)
     vite = _vite_bin(root)
     if vite is None:
         return None, "no node_modules/.bin/vite (the dependencies are not installed, or this is not a Vite app)"
@@ -139,19 +186,23 @@ def start_dev_server(root: Path, timeout: float = 60.0):
 start_dev_server.left_running = ""
 
 
-def _wait_up(proc, url: str, timeout: float):
+def _wait_up(proc, url: str, timeout: float, tool: str = "vite", per_try: float = 3):
     """True once the server answers; else why not."""
     t0 = time.time()
     while time.time() - t0 < timeout:
         if proc.poll() is not None:
-            return f"vite exited with code {proc.returncode}"
+            return f"{tool} exited with code {proc.returncode}"
         try:
-            with urllib.request.urlopen(url + "/", timeout=3) as r:
+            with urllib.request.urlopen(url + "/", timeout=per_try) as r:
                 if r.status == 200:
                     return True
+        except urllib.error.HTTPError:
+            if tool == "next":              # it is up and its first page fails: the browser check says why
+                return True
+            time.sleep(0.5)
         except Exception:
             time.sleep(0.5)
-    return f"vite did not answer within {int(timeout)} s"
+    return f"{tool} did not answer within {int(timeout)} s"
 
 
 # ── browser ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -184,8 +235,13 @@ JS_STATE = """() => {
     const r = overlay.shadowRoot;
     overlayText = ((r && (r.querySelector('.message') || r.querySelector('pre'))) || overlay).textContent || 'error';
   }
+  for (const p of document.querySelectorAll('nextjs-portal')) {
+    const d = p.shadowRoot && p.shadowRoot.querySelector('[data-nextjs-dialog]');
+    if (d) overlayText = ((d.querySelector('#nextjs__container_errors_desc') || d).textContent || 'error');
+  }
   const root = document.querySelector('#root') || document.body;
-  return {overlay: overlayText.trim().slice(0, 300), text: (root.innerText || '').trim().length,
+  return {links: [...document.querySelectorAll('a[href^="/"]')].map(a => a.getAttribute('href').split(/[?#]/)[0]),
+          overlay: overlayText.trim().slice(0, 300), text: (root.innerText || '').trim().length,
           sw: document.documentElement.scrollWidth, iw: innerWidth};
 }"""
 
@@ -195,12 +251,14 @@ def _slug(route: str) -> str:
 
 
 def public_images(ws) -> int:
-    """Tandem's photos live in images/, and Vite's build copies only public/: <img src="/images/x.jpg"> works in
+    """Tandem's photos live in images/, and Vite's build copies only public/ (Next.js serves nothing else at all): <img src="/images/x.jpg"> works in
     development and is missing on the host. Moves them to public/images/ (same address); copies them instead when
     code imports them by relative path. Returns how many."""
     root = project_root(ws)
     src = root / "images"
-    if not src.is_dir() or not any((root / f"vite.config.{e}").is_file() for e in ("js", "ts", "mjs")):
+    if not src.is_dir():                    # the app was made in a subfolder; the photos are beside it
+        src = Path(ws) / "images"
+    if not src.is_dir() or not (is_next(root) or any((root / f"vite.config.{e}").is_file() for e in ("js", "ts", "mjs"))):
         return 0
     rel_ref = re.compile(r"""["'(]\.{1,2}/[^"')]*images/""")
     keep = any(rel_ref.search(_read(f)) for f in _source_files(root))
@@ -242,6 +300,8 @@ def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True,
         events.append(("server", "", 0, f"a dev server was left running ({start_dev_server.left_running}); stop "
                                          f"every server you start before you finish"))
     bad_routes = set()
+    dynamic = _dynamic_routes(root)
+    tool = "Next.js" if is_next(root) else "Vite"
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
@@ -274,11 +334,25 @@ def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True,
                             page.close()
                             continue
                         crashed = False
+                        for pat in [k for k, rx in dynamic.items() if len(routes) < MAX_ROUTES]:
+                            hit = next((x for x in st.get("links") or [] if dynamic[pat].match(x)), "")
+                            if hit:                         # one real address of /movie/[id]
+                                del dynamic[pat]
+                                if hit not in routes:
+                                    routes.append(hit)
                         for kind, msg, stack in errs:
                             first = msg.splitlines()[0] if msg else ""
                             if kind == "http":
                                 status, u = (first.split(" ", 1) + [""])[:2]
                                 path = "/" + u.split("//", 1)[-1].split("/", 1)[-1].split("?")[0]
+                                if path == route:
+                                    events.append(("crash", route, w, f"does not open: the server answers HTTP {status}"))
+                                    crashed = True
+                                    continue
+                                if path == "/_next/image":              # next/image: name the picture itself
+                                    pic = urllib.parse.parse_qs(urllib.parse.urlsplit(u).query).get("url", [path])[0]
+                                    events.append(("http", "", 0, f"the image {pic[:120]} does not load (HTTP {status})"))
+                                    continue
                                 if path.startswith("/api/"):
                                     # signed out (401), no database yet (503): normal here, the page must cope
                                     if api and status in ("404", "500"):
@@ -301,7 +375,7 @@ def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True,
                             events.append(("crash", route, w, f"crashed: {first[:200]}" + (f" at {ref}" if ref else "")))
                             crashed = True
                         if st.get("overlay"):
-                            events.append(("crash", route, w, f"Vite shows a build error: {st['overlay']}"))
+                            events.append(("crash", route, w, f"{tool} shows an error: {st['overlay']}"))
                             crashed = True
                         if st.get("text", 0) < BLANK_CHARS and not crashed:
                             events.append(("blank", route, w, "renders a blank page (#root has almost no text)"))

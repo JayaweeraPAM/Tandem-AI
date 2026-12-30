@@ -51,6 +51,9 @@ SYSTEM_RULES = """You are running inside Tandem AI as its coding engine.
   a new subfolder named after the app. Do not run scaffolders (`npm create vite`, `create-react-app`, `npx
   degit`...): they make that subfolder or refuse a non-empty folder. Write package.json, vite.config.js,
   index.html and src/main.jsx yourself (a few short files), then install. images/ is already at the root.
+- Next.js (only when the request names it): the same rule, package.json and src/app/ go directly in the workspace.
+  Refer to the photos as /images/<file> (Tandem moves images/ to public/images/). The build and every page must
+  work with no keys set: a missing key gives a clear message or labelled sample data, never a crash.
 - Build EVERYTHING the request and the spec's "Deliverables checklist" name; Tandem checks every line afterwards
   and sends back what is missing. Order: data and state, then the layout and the router with a route for EVERY
   page (each pointing at a real page file), then the pages one by one, polish last. One component per file, each
@@ -1264,9 +1267,9 @@ class ClaudeCodeBackend(ExecutionBackend):
                 rec.round_timeout_min = int(cfg.get("completion_timeout_min") or 30)
                 self._ui(rec, "engine_activity", "fixing", f"code review: {len(found)} point(s)")
                 return self._run(rec, rec.session_id, fix_round + 1, fullstack.review_prompt(found))
-        if rstat.get("routes"):
+        if rstat.get("routes") and not rstat.get("skipped"):
             rec.metrics["routes"] = {"ok": rstat.get("ok_routes", 0), "total": len(rstat["routes"])}
-        missing = issues                                   # what is still open goes on the result card
+        missing = server + missing + routes                # what is still open goes on the result card
         verdict = validation.validate(ws, spec.goal_type, result, exit_code, changes, tests, findings, cancelled)
         if nothing and getattr(rec, "empty_retries", 0):
             verdict["issues"].insert(0, "the Coder stopped without writing any file, and again after one retry: "
@@ -1295,7 +1298,13 @@ class ClaudeCodeBackend(ExecutionBackend):
             more = [f"and {len(missing) - 12} more"] if len(missing) > 12 else []
             verdict["issues"] = missing[:12] + more + verdict["issues"]
         notes = verdict["notes"] = []                      # facts and next steps: never shown as problems
-        if rstat.get("routes"):
+        if style:                                          # tidier code, not a fault in the app
+            names = list(dict.fromkeys(Path(s.split()[1]).name for s in style))
+            notes.append(f"style suggestion: {len(names)} file(s) could use more of the shared design classes ("
+                         + ", ".join(names[:4]) + (", ..." if len(names) > 4 else "") + ")")
+        if rstat.get("skipped"):
+            notes.append(f"the pages were not opened in a browser: {rstat['skipped']}")
+        elif rstat.get("routes"):
             n_ok, n_all = rstat.get("ok_routes", 0), len(rstat["routes"])
             line = f"routes: {n_ok} of {n_all} load in the browser"
             (notes if n_ok == n_all else verdict["issues"]).insert(0, line)

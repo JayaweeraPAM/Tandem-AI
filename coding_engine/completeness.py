@@ -28,7 +28,8 @@ MIN_PAGE_BYTES = 250
 MIN_FILE_BYTES = 120
 # words a nav item may use for a page whose file has another common name
 ALIASES = {"overview": ["dashboard", "home", "overview"], "home": ["home", "dashboard", "landing"],
-           "dashboard": ["dashboard", "overview", "home"]}
+           "dashboard": ["dashboard", "overview", "home"],
+           "authentication": ["auth", "login", "signin", "register", "signup"]}
 _NOT_PAGES = {"logout", "log out", "sign out", "signout", "login", "sign in", "help", "docs", "github", "search"}
 
 
@@ -309,6 +310,53 @@ def project_root(ws) -> Path:
     return subs[0] if len(subs) == 1 else front[0] if len(front) == 1 else ws
 
 
+def is_next(root) -> bool:
+    """A Next.js project: its routes are folders (app/movies/page.tsx), there is no router file."""
+    root = Path(root)
+    if any((root / f"next.config.{e}").is_file() for e in ("js", "mjs", "ts", "cjs")):
+        return True
+    return bool(re.search(r'"next"\s*:', _read(root / "package.json")))
+
+
+def next_pages(root) -> Dict[str, Path]:
+    """{'/movies': page file, '/movie/[id]': ...} of the App Router and the Pages Router."""
+    root = Path(root)
+    out: Dict[str, Path] = {}
+    for base in (root / "src" / "app", root / "app", root / "src" / "pages", root / "pages"):
+        if not base.is_dir():
+            continue
+        router = base.name == "app"
+        for f in sorted(base.rglob("*")):
+            rel = f.relative_to(base)
+            if f.suffix not in CODE_EXT or not f.is_file() or (rel.parts[0] == "api"):
+                continue
+            if router:
+                if f.stem != "page":
+                    continue
+                parts = rel.parts[:-1]
+                if any(x.startswith(("@", "_", "(.")) for x in parts):       # slots, private folders, intercepts
+                    continue
+                parts = [x for x in parts if not x.startswith("(")]          # (group) is not in the address
+            else:
+                if f.stem.startswith("_") or f.stem in ("404", "500"):
+                    continue
+                parts = list(rel.parts[:-1]) + ([] if f.stem == "index" else [f.stem])
+            out.setdefault("/" + "/".join(parts), f)
+    return out
+
+
+def _next_page(name: str, pages: Dict[str, Path]) -> Optional[Path]:
+    keys = _page_keys(name)
+    if _norm(name) in ("home", "homepage", "landing", "landingpage") and "/" in pages:
+        return pages["/"]
+    for k in keys:
+        same = {k, k + "s", k[:-1] if k.endswith("s") and len(k) > 3 else k}
+        for route, f in pages.items():
+            if any(_norm(x) in same for x in route.split("/") if x):
+                return f
+    return pages.get("/") if "home" in keys else None
+
+
 def _source_files(root: Path) -> List[Path]:
     out = []
     stack = [root]
@@ -355,7 +403,8 @@ def stub_reason(p: Path, page: bool = False) -> str:
 
 def _find_file(root: Path, rel: str, files: List[Path]) -> Optional[Path]:
     if "*" in rel:                                   # "server/**/*.test.js": any file of that pattern
-        return next((f for f in root.glob(rel.replace("\\", "/").lstrip("/")) if f.is_file()
+        pat = rel.replace("\\", "/").lstrip("/").replace("[", "[[]")            # app/[id]/ is a folder name
+        return next((f for p in (pat, "src/" + pat) for f in root.glob(p) if f.is_file()
                      and not any(x in SKIP_DIRS for x in f.relative_to(root).parts)), None)
     exact = root / rel
     if exact.is_file():
@@ -448,6 +497,7 @@ def check(ws, items: List[dict]) -> List[str]:
     files = _source_files(root)
     framework = (root / "package.json").is_file()
     nothing = _nothing_built(root)
+    routes = next_pages(root) if framework and is_next(root) else None      # Next.js: the folder is the route
     out = []
     for it in items:
         kind = it["kind"]
@@ -477,7 +527,11 @@ def check(ws, items: List[dict]) -> List[str]:
                 if not _has_section(it["name"], files):
                     out.append(f"missing page/section: {it['name']} (no section for it on the page)")
                 continue
-            f = _page_file(it["name"], files)
+            f = _next_page(it["name"], routes) if routes is not None else _page_file(it["name"], files)
+            if f is None and routes is not None:
+                out.append(f"missing page: {it['name']} (no route folder with a page file for it, e.g. "
+                           f"app/{_slug(it['name'])}/page.tsx)")
+                continue
             if f is None:
                 out.append(f"missing page: {it['name']} (no pages/{_pascal(it['name'])}.jsx or similar)")
                 continue
@@ -485,7 +539,7 @@ def check(ws, items: List[dict]) -> List[str]:
             why = stub_reason(f, page=True)
             if why:
                 out.append(f"unfinished page: {it['name']} in {rel} ({why})")
-            elif not _reachable(f, files):
+            elif routes is None and not _reachable(f, files):
                 out.append(f"unreachable page: {it['name']} ({rel} is not imported by the router or layout)")
         elif kind == "dir":
             d = root / it["path"]
@@ -493,7 +547,7 @@ def check(ws, items: List[dict]) -> List[str]:
                     and not stub_reason(f)]
             if not real:
                 out.append(f"empty folder: {it['path']}/ (the request lists it; put its real code there)")
-        elif kind == "scope" and framework:
+        elif kind == "scope" and framework and routes is None:
             out += _unrequested(root, files, it.get("pages") or [])
     if framework:
         listed = {Path(it["path"]).as_posix() for it in items if it["kind"] == "dir"}
@@ -562,7 +616,7 @@ def nothing_written_prompt(items: List[dict], files: List[str], visual: bool = F
 _ASK_RX = re.compile(
     r"\b(?:how would you like|would you like me to|do you want|which (?:one |option |way |of these )?(?:do|would|should) (?:you|i)|"
     r"should i\b|shall i\b|want me to|let me know (?:which|how|what|whether|if you(?:'d| would) (?:like|prefer) me to)|"
-    r"tell me (?:which|how|what|if|whether|to)|(?:before|until) (?:i|you) (?:start|keep|go on|continue|carry on|proceed|confirm|decide)|"
+    r"tell me (?:which|how|what|if|when|whether|to)|(?:before|until) (?:i|you) (?:start|keep|go on|continue|carry on|proceed|confirm|decide)|"
     r"need(?:s)? your (?:call|go-ahead|decision|input|approval|answer)|waiting for (?:you|your)|i(?:'ll| will) wait|"
     r"(?:one|a|quick) (?:scope |quick )?(?:question|check) (?:before|for you)|paused as|stopped,? as you)", re.I)
 _OPTION_RX = re.compile(r"^\s*(?:[-*]\s*)?\**\(?(?:[A-D]|[1-4])[.):]?\)?\**\s*[.):\u2013\u2014-]?\s*\S", re.M)

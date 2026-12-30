@@ -6,6 +6,7 @@ top) and the coder only writes index.html from the kit's classes, plus a small s
 """
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 from typing import List, Optional
@@ -221,7 +222,7 @@ def install_app(ws, brief: Optional[dict] = None, image_result: Optional[dict] =
 
 def wire_app(ws) -> List[str]:
     """After the coder: main.jsx imports the design system first (before any other stylesheet). Returns notes."""
-    from coding_engine.completeness import project_root
+    from coding_engine.completeness import is_next, project_root
     root = project_root(ws)
     if not (root / APP_TARGET).is_file():
         return []
@@ -240,4 +241,17 @@ def wire_app(ws) -> List[str]:
         lines.insert(at, APP_IMPORT + "\n")
         entry.write_text("".join(lines), encoding="utf-8")
         return [f"imported {APP_TARGET} in src/{name}"]
+    if is_next(root):                              # Next.js: the root layout is the entry
+        for d in (root / "src" / "app", root / "app"):
+            layout = next((d / f"layout.{e}" for e in ("tsx", "jsx", "js") if (d / f"layout.{e}").is_file()), None)
+            if layout is None:
+                continue
+            if any("tandem-ui.css" in f.read_text(encoding="utf-8", errors="replace") for f in [layout, *d.glob("*.css")]):
+                return []
+            rel = Path(os.path.relpath(root / APP_TARGET, d)).as_posix()
+            text = layout.read_text(encoding="utf-8", errors="replace")
+            m = re.match(r"\s*['\"]use \w+['\"];?[ \t]*\n", text)         # a directive stays the first line
+            at = m.end() if m else 0
+            layout.write_text(text[:at] + f'import "{rel}";\n' + text[at:], encoding="utf-8")
+            return [f"imported {APP_TARGET} in {layout.relative_to(root).as_posix()}"]
     return []

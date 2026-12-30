@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Dict, List
 
 import paths
-from config import BRAINSTORMING_MODEL_NAME, CODING_MODEL_NAME, NUM_CTX
+from config import NUM_CTX
 from providers import PRESETS, ProviderConfig
 
 log = logging.getLogger("tandem.settings")
@@ -32,6 +32,10 @@ def _default_role(provider, model, timeout, **kw):
     r.update(kw)
     return r
 
+
+DEFAULT_MODELS = {"planner": ("openrouter", "nvidia/nemotron-3.5-lightning:free"),
+                  "coder": ("freepi", "deepseek-v4.1-flash"),
+                  "reviewer": ("openrouter", "nvidia/nemotron-3.5-super-vl:free")}
 
 DEFAULT_SAFETY = {"max_steps": 60, "max_planner_calls": 25, "max_runtime_min": 45,
                   "max_consecutive_failures": 4}
@@ -79,10 +83,10 @@ def default_settings() -> dict:
         "version": VERSION,
         "providers": {},        # id -> overrides + custom providers + models cache
         "roles": {
-            # Migrated defaults: the previously hard-coded selections, both on Ollama.
-            "planner": _default_role("ollama", BRAINSTORMING_MODEL_NAME, 240),
-            "coder": _default_role("ollama", CODING_MODEL_NAME, 240),
-            "reviewer": _default_role("ollama", "", 240, use_planner=True),
+            # A new install starts on these; webui/js/agent-presets.js offers the same three as "Default".
+            # They need an OpenRouter and a Freepi key (Settings > Providers) before the first build.
+            role: _default_role(pid, model, 240, use_planner=False)
+            for role, (pid, model) in DEFAULT_MODELS.items()
         },
         "ollama": {"keep_alive": "30m"},
         # Tiers only HINT the Planner at a plan size; they are never limits.
