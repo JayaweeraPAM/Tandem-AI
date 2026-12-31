@@ -169,8 +169,10 @@ def single_page(ui, goal: str, plan, pages: List[str]) -> bool:
     return bool(named) and all(_norm(p) in ids for p in named)
 
 
-def manifest(ui, goal: str = "", kit: bool = False, plan=None, static: bool = False) -> List[dict]:
-    """static: a plain HTML/CSS/JS site (always so for a kit build): pages are sections or .html files."""
+def manifest(ui, goal: str = "", kit: bool = False, plan=None, static: bool = False,
+             stack: Optional[dict] = None) -> List[dict]:
+    """stack: the framework the user named (stack.wanted).
+    static: a plain HTML/CSS/JS site (always so for a kit build): pages are sections or .html files."""
     static = static or kit
     items: List[dict] = []
     seen = set()
@@ -180,7 +182,8 @@ def manifest(ui, goal: str = "", kit: bool = False, plan=None, static: bool = Fa
         if key in seen or not _norm(name) or (kind == "page" and _CONTROL_RX.search(name)):
             return
         seen.add(key)
-        items.append({"kind": kind, "name": name, "path": path, "why": why, **({"static": True} if static else {})})
+        items.append({"kind": kind, "name": name, "path": path, "why": why, **({"static": True} if static else {}),
+                      **({"stack": stack["id"], "stack_name": stack["name"]} if stack else {})})
 
     goal = goal or ""
     grounded = bool(goal.strip())               # without the request text (tests, old callers) trust the plan
@@ -248,6 +251,9 @@ def markdown(items: List[dict]) -> str:
              "component per file)." if single else
              "Work down this list. Do not finish while a line is missing, a stub, or (pages) not reachable from the "
              "app's navigation/router. One component per file, each under ~250 lines.", ""]
+    named = next((it for it in items if it.get("stack")), None)
+    if named and not static:
+        lines.append(f"- [ ] built with **{named['stack_name']}**, as the user asked (Tandem checks this first)")
     for it in items:
         if it["kind"] == "page" and static:
             lines.append(f"- [ ] **{it['name']}** - a section of the page (or its own .html file when the request "
@@ -257,6 +263,12 @@ def markdown(items: List[dict]) -> str:
                          "linked from the navigation")
         elif it["kind"] == "scope" and (static or single):
             lines.append("- [ ] no other pages or nav items than the ones above (the request names no others)")
+        elif it["kind"] == "page" and it.get("stack") == "next":
+            home = _slug(it["name"]) in ("home", "homepage", "landing", "landing-page")
+            where = "src/app/page.tsx" if home else f"src/app/{_slug(it['name'])}/page.tsx"
+            lines.append(f"- [ ] page **{it['name']}** - its own route folder (e.g. {where}), linked from the navigation")
+        elif it["kind"] == "page" and it.get("stack"):
+            lines.append(f"- [ ] page **{it['name']}** - its own route and page file, linked from the navigation")
         elif it["kind"] == "page":
             lines.append(f"- [ ] page **{it['name']}** - its own component (e.g. pages/{_pascal(it['name'])}"
                          f".jsx), routed and linked from the navigation")

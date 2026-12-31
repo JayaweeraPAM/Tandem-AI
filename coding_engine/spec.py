@@ -99,6 +99,13 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
         return {"ok": False, "error": f"the Planner failed: {type(e).__name__}: {e}"}
     finally:
         ui.plan_compact = ui.plan_fast = False
+    from . import stack
+    st = stack.wanted(goal, hints, goal_type)
+    renamed = stack.tidy_plan(st, goal, plan, getattr(ui, "file_map", None))
+    if renamed:
+        log(f"Plan: {len(renamed)} path(s) corrected for {st['name']} ("
+            + ", ".join(f"{a} -> {b or 'left out'}" for a, b in list(renamed.items())[:4])
+            + (", ..." if len(renamed) > 4 else "") + ")")
     visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual"))
     log("Planner: drawing the structure (ASCII wireframe) and the acceptance checks")
     ui.plan_fast = engine == "claude_code"
@@ -147,12 +154,12 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
     if kit:
         text = _kit_markdown(ui, goal_type, hints, plan, wf, b, img, css_name, js_name)
     else:
-        text = _full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual)
+        text = stack.rename_in(_full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual), renamed)
     # the deliverables checklist: what Tandem checks after the coder (coding_engine/completeness.py)
     from . import completeness
     ui.acceptance_text = wf.get("acceptance", "")
     deliverables = completeness.manifest(
-        ui, goal, kit=kit, plan=plan, static=agent_core.detect_stack(goal, hints) == "static")
+        ui, goal, kit=kit, plan=plan, static=agent_core.detect_stack(goal, hints) == "static", stack=st)
     ui.deliverables = deliverables
     # a one-page site planned without src/ (all files in the root) keeps its own stylesheet: the app kit would
     # bring src/styles/ and "pages in src/pages/", which the request rules out
@@ -174,7 +181,7 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
             try:
                 webkit.install_app(ui.current_workspace_path, b, img)
                 ui_base = True
-                text = text.rstrip() + "\n\n## UI base (src/styles/tandem-ui.css)\n" + webkit.app_contract() + "\n"
+                text = text.rstrip() + "\n\n## UI base (src/styles/tandem-ui.css)\n" + webkit.app_contract(st) + "\n"
                 log("UI base: src/styles/tandem-ui.css installed (design tokens + app components); the coder "
                     "builds every page from its classes")
             except Exception as e:

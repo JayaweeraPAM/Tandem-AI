@@ -128,6 +128,10 @@
 .ag-steps { margin: 6px 0 0; padding: 0 0 0 28px; max-height: 180px; overflow: auto; font-size: 12px; line-height: 18px; color: var(--text-2); }
 .ag-sum { margin-top: 6px; font: var(--t-callout); color: var(--text-2); white-space: pre-wrap; }
 .tl-goal { align-self: flex-end; margin-left: 20%; padding: var(--s-3) var(--s-4); border-radius: var(--r-panel); background: var(--accent-soft); font: var(--t-body); color: var(--text-1); }
+/* a long prompt keeps its line breaks and scrolls inside a small box; its scrollbar is always visible */
+.tl-goal { min-width: 0; padding-right: var(--s-2); }
+.tl-goal-text { max-height: 168px; overflow-y: auto; margin-top: 4px; padding-right: var(--s-2); white-space: pre-wrap; overflow-wrap: anywhere; border-radius: 4px;
+  scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .34) transparent; }
 .tl-item:has(.tl-goal) { display: flex; justify-content: flex-end; }
 .tl-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tl-plan, .tl-ask, .tl-error { display: flex; flex-direction: column; gap: var(--s-2); padding: var(--s-4); }

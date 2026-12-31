@@ -15,7 +15,7 @@
    modals, toasts, empty states. See the build spec's "UI base" section for the markup. */
 
 /* derived tokens (on html, not :root: the engine owns :root) ------------------------------------- */
-html {
+html, .on-photo {
   --surface-2: color-mix(in srgb, var(--surface) 88%, var(--text) 12%);
   --surface-3: color-mix(in srgb, var(--surface) 80%, var(--text) 20%);
   --hover: color-mix(in srgb, var(--text) 6%, transparent);
@@ -52,6 +52,10 @@ img, svg { display: block; max-width: 100%; }
 .small { font-size: 12px; }
 .mono { font-family: ui-monospace, 'SF Mono', Consolas, monospace; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* a centred column for pages without the app shell (public sites, marketing pages) */
+.container { width: 100%; max-width: var(--container); margin-inline: auto; padding-inline: var(--space-3); }
+@media (max-width: 768px) { .container { padding-inline: var(--space-2); } }
 
 /* app shell ------------------------------------------------------------------------------------- */
 .app { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100vh; }

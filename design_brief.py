@@ -201,6 +201,10 @@ def validate(brief, needs, design_system: str = "", content: dict = None) -> tup
     table = _fix_contrast(pal, notes)
     # both themes, always: a light/dark toggle then switches between two complete, contrast-checked palettes
     mode, alt_mode, alt = alt_palette(pal)
+    # the accent is also used for small text (ratings, labels, links): champagne gold reads on black, not on white
+    for under in ("bg", "surface"):
+        if images.contrast(images.hex_rgb(alt["accent"]), images.hex_rgb(alt[under])) < 4.5:
+            alt["accent"] = _fix(alt["accent"], alt[under], 4.5)
     _fix_contrast(alt, notes, f"{alt_mode} theme: ")
     b["palette"], b["fonts"], b["contrast"] = pal, fonts, table
     b["mode"], b["alt_mode"], b["palette_alt"] = mode, alt_mode, alt
@@ -270,7 +274,9 @@ def theme_css(brief: dict) -> str:
             f':root[data-theme="{mode}"] {{\n  color-scheme: {mode};\n{var(brief["palette"])}\n}}\n'
             f':root[data-theme="{alt_mode}"] {{\n  color-scheme: {alt_mode};\n{var(alt)}\n}}\n'
             f"@media (prefers-color-scheme: {alt_mode}) {{\n  :root:not([data-theme]) {{\n    color-scheme: {alt_mode};\n"
-            + "\n".join("  " + ln for ln in var(alt).split("\n")) + "\n  }\n}")
+            + "\n".join("  " + ln for ln in var(alt).split("\n")) + "\n  }\n}\n"
+            # text over a photo: the photo and its --overlay-* do not change with the theme, so neither do the colours
+            f".on-photo {{\n  color-scheme: {mode};\n{var(brief['palette'])}\n  color: var(--text);\n}}")
 
 
 THEME_JS = ("THEME (light/dark): the engine defines BOTH palettes. The toggle only sets the attribute on <html>: "
@@ -294,6 +300,8 @@ COMPONENT_VALUES = """COMPONENT VALUES (exact):
   border 1px solid var(--border); hover transform translateY(-4px) over 200ms.
 - hero, when the page has one: generous height (min 56vh), the display font large, a short supporting line, one primary CTA;
   with a hero photo: the <img> fills it (object-fit cover) under a ::before gradient using var(--overlay-hero) so text stays readable.
+- text over a photo (hero, image cards, a backdrop): put class "on-photo" on that element. It keeps the colours that match the photo in
+  BOTH themes; without it the light/dark toggle turns the text unreadable.
 - surfaces: cards and panels use var(--surface) with a soft layered shadow (0 1px 2px + 0 12px 32px, low alpha), never a flat
   block of colour; the page background is var(--bg).
 - modal / overlay (if any): a fixed backdrop rgba(0,0,0,.55) with backdrop-filter blur(6px); the panel max-width var(--measure)+4rem,

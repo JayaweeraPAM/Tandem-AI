@@ -17,6 +17,8 @@ Classes:
   + `<main>`. Below 1024px the sidebar is a drawer: toggle `.is-open` on `.sidebar` and `.scrim`.
 - Page: `.page` > `.page-header` (h1, `.page-subtitle`, `.page-actions`) then `.toolbar`, `.grid-2/3/4`
   (`.span-2`), `.stack`, `.row`, `.row-between`, `.divider`.
+- Public pages without the sidebar shell: `.container` centres the content and keeps the side margins.
+- Text over a photo (hero, image tile, backdrop): `.on-photo` on that element, so it stays readable in both themes.
 - Cards: `.card` (`.is-interactive`), `.card-header` `.card-title` `.card-subtitle` `.card-footer`;
   stats: `.card.stat-card` > `.stat-label` (`.stat-icon`) `.stat-value` `.stat-delta.up|.down`; `.chart`.
 - Buttons: `.btn` + `.btn-primary|-secondary|-ghost|-danger`, sizes `.btn-sm|-lg`, `.btn-icon`, `.btn-block`.

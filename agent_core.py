@@ -585,8 +585,9 @@ def detect_stack(goal: str, context_hints: str = "") -> str:
     """'static' | 'framework' | 'unspecified', from what the user actually said."""
     text = f"{goal or ''}\n{context_hints or ''}"
     from coding_engine import fullstack
-    if fullstack.detect(goal, context_hints):        # a server needs npm, also behind a plain HTML page
-        return "framework"
+    from coding_engine import stack
+    if fullstack.detect(goal, context_hints) or stack.wanted(goal, context_hints):
+        return "framework"                           # a server needs npm, also behind a plain HTML page
     if _STATIC_RX.search(text):
         return "static"
     if _FRAMEWORK_RX.search(text):
@@ -767,7 +768,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
     playbook = PLAYBOOKS.get(goal_type, "")
     hints = f"\nExtra context from the user: {context_hints}" if context_hints else ""
     size_hint = _settings.get().planning_hint()
-    from coding_engine import fullstack, product_look
+    from coding_engine import fullstack, product_look, stack
     full = fullstack.detect(goal, context_hints, goal_type)
     hint_line = (f"SIZE HINT for this plan (a hint for how big this kind of job usually is, "
                  f"NOT a limit): {size_hint}\n\n" if size_hint else "")
@@ -779,6 +780,7 @@ def build_plan_prompt(ui_delegate, goal: str, goal_type: str, context_hints: str
         f"{STATIC_RULES if detect_stack(goal, context_hints) == 'static' else ''}"
         f"{ {'app': APP_COMPACT_RULES, True: COMPACT_RULES}.get(getattr(ui_delegate, 'plan_compact', False), '')}"
         f"{fullstack.planner_rules(full) if full else ''}"
+        f"{stack.planner_rules(stack.wanted(goal, context_hints, goal_type))}"
         f"{hint_line}"
         f"TASK ({goal_type}): {goal}{hints}\n\n"
         f"{agent_tools.project_instructions(ui_delegate.current_workspace_path)}"

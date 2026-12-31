@@ -455,7 +455,7 @@
   App.on("goal", (e) => {
     if (S.follow) S.follow.start();                       // a new run starts at its newest entry again
     $("#timeline").innerHTML = ""; S.group = null; S.code = null; Object.keys(CODE).forEach((k) => delete CODE[k]); Object.keys(AG).forEach((k) => delete AG[k]);
-    add(`<div class="tl-goal"><span class="t-caption text-3">${UI.esc(e.goal_type)}</span><div>${UI.esc(e.text)}</div></div>`);
+    add(`<div class="tl-goal"><span class="t-caption text-3">${UI.esc(e.goal_type)}</span><div class="tl-goal-text" tabindex="0" role="region" aria-label="Your prompt">${UI.esc(String(e.text || "").trim())}</div></div>`);
     const root = wsRoot();
     if (root) add(`<div class="tl-ws" title="${UI.esc(root)}">${UI.icon("folder-open", "sm")}<span class="tl-ws-label">Workspace</span>
       <span class="mono tl-ws-path">${UI.esc(root)}</span><span class="tl-ws-hint">paths below are relative to this folder</span></div>`, "tl-ws-item");

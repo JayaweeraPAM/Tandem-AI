@@ -27,7 +27,7 @@ from typing import Dict, Optional
 
 from . import cli as cc_cli
 from . import config as ce_config
-from . import fullstack, policy, validation
+from . import fullstack, policy, stack, validation
 from .base import BackendError, ExecutionBackend, TaskRecord, TaskSpec
 from .monitor_bridge import MonitorBridge
 from .process import RUN_MARK, ClaudeProcess, DuplicateTask, finite_work, kill_tree, stop_servers
@@ -421,6 +421,13 @@ class ClaudeCodeBackend(ExecutionBackend):
             rec.empty_retries, rec.denied, rec.resumed = 0, 0, bool(resume_session)
             rec.go_ons, rec.still_missing = 0, []
             rec.busy_waits = 0
+            # the framework the user named (Next.js, Vue...): its own rules, refused when the coder starts another one
+            rec.stack = (stack.wanted_in_followup(spec.goal) if resume_session else
+                         stack.wanted(spec.goal, spec.hints, spec.goal_type))
+            rec.stack_rounds, rec.stack_gate = 0, {"denials": 0}
+            if rec.stack:
+                self._ui(rec, "log_terminal", f"Technology: {rec.stack['name']}"
+                         + (" with MongoDB" if rec.stack["mongo"] else "") + " (named in the request)", tag="info")
             rec.skill_gate = {"on": bool(skill_dir) and visual and wanted and not resume_session, "loaded": False,
                               "denials": 0}
         rules = SYSTEM_RULES
@@ -435,6 +442,9 @@ class ClaudeCodeBackend(ExecutionBackend):
         elif getattr(rec, "visual", False):
             rules += VISUAL_RULES + (KIT_RULES.replace(
                 "styles.css", getattr(rec, "css_name", "styles.css")) if getattr(rec, "kit", False) else "")
+        wanted_stack = getattr(rec, "stack", None)
+        if wanted_stack:
+            rules = stack.adapt_rules(rules, wanted_stack) + stack.coder_rules(wanted_stack)
         if cloud:
             rules += ("\n- Every reply is a slow round trip to a cloud service. Put independent tool calls together in one "
                       "reply: write 3-5 related files at once, and read all the files you need at once.")
@@ -784,6 +794,21 @@ class ClaudeCodeBackend(ExecutionBackend):
                      output=msg[-1500:])
         return [f"image: {f}" for f in rep.get("findings") or []]
 
+    def _wrong_stack(self, rec, ws) -> list:
+        """What the project is built with, when that is not what the user asked for. Never raises."""
+        from monitor import bus
+        st = getattr(rec, "stack", None)
+        if not st:
+            return []
+        try:
+            found = stack.findings(ws, st)
+        except Exception as e:
+            log.debug("technology check failed: %s", e)
+            return []
+        bus.emit("validation", "coder", source="tandem", check=f"technology: {st['name']}", ok=not found,
+                 output="\n".join(found)[:1500])
+        return found
+
     def _completeness(self, rec, ws, spec):
         """(missing, items): the deliverables checklist against the workspace. Never raises."""
         from monitor import bus
@@ -793,7 +818,8 @@ class ClaudeCodeBackend(ExecutionBackend):
             if items is None:                         # no spec: at least the folders the user listed
                 import agent_core
                 items = rec.manifest = completeness.manifest(
-                    None, spec.goal, static=agent_core.detect_stack(spec.goal, spec.hints) == "static")
+                    None, spec.goal, static=agent_core.detect_stack(spec.goal, spec.hints) == "static",
+                    stack=getattr(rec, "stack", None))
             if not items:
                 return [], []
             missing = completeness.check(ws, items)
@@ -943,6 +969,14 @@ class ClaudeCodeBackend(ExecutionBackend):
             decision, reason = policy.pre_tool(ws, tool, tin, pol.get("auto", False), pol.get("read_roots", ()))
             if decision == "deny":
                 rec.denied = getattr(rec, "denied", 0) + 1
+            if decision != "deny":
+                why = stack.gate(getattr(rec, "stack", None), getattr(rec, "stack_gate", None), tool, tin)
+                if why:
+                    decision, reason = "deny", why
+                    rec.metrics["stack_denials"] = rec.stack_gate["denials"]
+                    self._ui(rec, "log_terminal", why.split(" Do not switch")[0], tag="error")
+                    self._ui(rec, "engine_note", f"Tandem stopped the Coder from switching to another technology: the "
+                                                 f"request asks for {rec.stack['name']}.")
             if decision != "deny":
                 gate = getattr(rec, "skill_gate", None)
                 was_loaded = bool(gate and gate.get("loaded"))
@@ -1178,6 +1212,21 @@ class ClaudeCodeBackend(ExecutionBackend):
                 from . import completeness
                 return self._run(rec, rec.session_id, fix_round + 1, completeness.busy_prompt())
             cancelled = cancelled or bool(rec.cancel_requested)
+        # before anything else is measured: is this the technology the user asked for? A finished Vite site with
+        # "22 of 45 files missing" once got the missing Next.js files added, which nothing ever ran.
+        wrong = [] if cancelled or nothing else self._wrong_stack(rec, ws)
+        if (wrong and (cli_ok or getattr(rec, "timeout_reason", "")) and rec.session_id
+                and rec.stack_rounds < stack.MAX_ROUNDS and not getattr(spec.ui, "_stop_requested", False)):
+            rec.stack_rounds += 1
+            rec.metrics["stack_rounds"] = rec.stack_rounds
+            rec.timeout_reason = ""
+            rec.round_timeout_min = int(cfg.get("completion_timeout_min") or 30)
+            note = (f"Wrong technology: the request asks for {rec.stack['name']}. Tandem sends the Coder back to convert "
+                    f"the project (round {rec.stack_rounds} of {stack.MAX_ROUNDS}).")
+            self._ui(rec, "log_terminal", note + "\n" + "\n".join(f"  • {w}" for w in wrong), tag="error")
+            self._ui(rec, "engine_note", note)
+            self._ui(rec, "engine_activity", "fixing", f"converting the project to {rec.stack['name']}")
+            return self._run(rec, rec.session_id, fix_round + 1, stack.fix_prompt(rec.stack, wrong))
         if cli_ok and not cancelled and self._go_on(rec, ws, spec, result, fix_round):
             from . import completeness
             return self._run(rec, rec.session_id, fix_round + 1, completeness.go_on_prompt(rec.still_missing))
@@ -1231,7 +1280,9 @@ class ClaudeCodeBackend(ExecutionBackend):
         server = self._full_checks(rec, ws, spec) if not cancelled and not nothing else []
         missing, items = self._completeness(rec, ws, spec) if not cancelled else ([], [])
         routes, style, rstat = self._app_checks(rec, ws, spec, cfg) if not cancelled else ([], [], {})
-        issues = server + missing + routes + style
+        # still the wrong technology: its missing files would only be added beside the app, unconnected
+        todo = [] if wrong else missing
+        issues = server + todo + routes + style
         done_c = int(getattr(rec, "completion_rounds", 0) or 0)
         prev_c = getattr(rec, "completion_prev", None)
         max_c = int(cfg.get("completion_rounds", 3) or 0)
@@ -1243,7 +1294,7 @@ class ClaudeCodeBackend(ExecutionBackend):
             rec.timeout_reason = ""
             rec.round_timeout_min = int(cfg.get("completion_timeout_min") or 30)
             what = ", ".join(x for x in (f"{len(server)} server" if server else "",
-                                         f"{len(missing)} checklist" if missing else "",
+                                         f"{len(todo)} checklist" if todo else "",
                                          f"{len(routes)} browser" if routes else "",
                                          f"{len(style)} design" if style else "") if x)
             note = (f"App check: {len(issues)} problem(s) ({what}); Claude Code fixes them "
@@ -1252,10 +1303,10 @@ class ClaudeCodeBackend(ExecutionBackend):
             self._ui(rec, "engine_note", note)
             self._ui(rec, "engine_activity", "fixing", f"round {done_c + 1}: {len(issues)} problem(s) in the app")
             rec.metrics.setdefault("completion_rounds", []).append(
-                {"round": done_c + 1, "missing": len(missing), "routes": len(routes), "design": len(style)})
-            prompt = (completeness.app_round_prompt(missing, routes, style, len(items), server) if (routes or style or server)
+                {"round": done_c + 1, "missing": len(todo), "routes": len(routes), "design": len(style)})
+            prompt = (completeness.app_round_prompt(todo, routes, style, len(items), server) if (routes or style or server)
                       else completeness.completion_prompt(
-                          missing, len(items), completeness.is_static(items)
+                          todo, len(items), completeness.is_static(items)
                           and not (completeness.project_root(ws) / "package.json").is_file(),
                           single=completeness.is_single(items)))
             return self._run(rec, rec.session_id, fix_round + 1, prompt)
@@ -1269,7 +1320,7 @@ class ClaudeCodeBackend(ExecutionBackend):
                 return self._run(rec, rec.session_id, fix_round + 1, fullstack.review_prompt(found))
         if rstat.get("routes") and not rstat.get("skipped"):
             rec.metrics["routes"] = {"ok": rstat.get("ok_routes", 0), "total": len(rstat["routes"])}
-        missing = server + missing + routes                # what is still open goes on the result card
+        missing = wrong + server + missing + routes        # what is still open goes on the result card
         verdict = validation.validate(ws, spec.goal_type, result, exit_code, changes, tests, findings, cancelled)
         if nothing and getattr(rec, "empty_retries", 0):
             verdict["issues"].insert(0, "the Coder stopped without writing any file, and again after one retry: "
@@ -1315,7 +1366,7 @@ class ClaudeCodeBackend(ExecutionBackend):
         # the UI/UX review round and the completion rounds are not issue rounds
         used = (fix_round - int(getattr(rec, "review_rounds", 0)) - int(getattr(rec, "completion_rounds", 0) or 0)
                 - int(getattr(rec, "empty_retries", 0)) - int(getattr(rec, "go_ons", 0) or 0)
-                - int(getattr(rec, "busy_waits", 0) or 0)
+                - int(getattr(rec, "busy_waits", 0) or 0) - int(getattr(rec, "stack_rounds", 0) or 0)
                 - int(getattr(rec, "review_fixes", 0) or 0))
         if (verdict["verdict"] == "completed_with_issues" and verdict.get("cli_ok") and not cancelled
                 and used < max_rounds and (verdict.get("findings") or [t for t in tests if not t.get("ok")])

@@ -174,8 +174,50 @@ def _files(ws: Path, max_files: int = 200) -> List[Path]:
     return out
 
 
+def _own_object(text: str, pos: int, reach: int = 6000) -> str:
+    """The fields of the data object the reference at pos belongs to ({title: 'Dune', ..., poster: '<here>'}),
+    nested objects and lists blanked; '' when the reference is not an object's value."""
+    if not re.search(r"""[\w"']\s*:\s*["'`]$""", text[max(0, pos - 40):pos]):
+        return ""
+    depth, start = 0, -1
+    for i in range(pos - 1, max(-1, pos - reach), -1):
+        if text[i] in "}]":
+            depth += 1
+        elif text[i] in "{[":
+            if depth == 0:
+                start = i + 1 if text[i] == "{" else -1
+                break
+            depth -= 1
+    if start < 0:
+        return ""
+    out, depth = [], 0
+    for ch in text[start:pos + reach]:
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+            if depth < 0:
+                return "".join(out)
+        elif depth == 0:
+            out.append(ch)
+    return ""
+
+
+_POSTER_KEY = re.compile(r"""\b(?:poster|backdrop)\w*["']?\s*:\s*["'`]$""", re.I)
+_FILM_KEY = re.compile(r"""\b(?:director|runtime|release_?date|tmdb_?id|imdb_?id)["']?\s*:""", re.I)
+
+
+def _is_film_poster(text: str, pos: int) -> bool:
+    return bool(_POSTER_KEY.search(text[max(0, pos - 40):pos]) and _FILM_KEY.search(_own_object(text, pos)))
+
+
 def _context_query(text: str, pos: int) -> str:
     """What the image shows, from the markup / data right before (or around) the reference."""
+    own = _own_object(text, pos)                     # an item's own title, never the next item's
+    for k in CONTEXT_KEYS:
+        m = re.search(r"""\b%s["']?\s*:\s*(["'`])((?:(?!\1)[^<>\n]){2,120})\1""" % k, own, re.I)
+        if m and not _is_remote_image(m.group(2)) and "${" not in m.group(2):
+            return m.group(2)
     window = text[max(0, pos - 600):pos + 300]
     rel = min(600, pos)
     best, best_d = "", 10 ** 9
@@ -212,7 +254,8 @@ def find_refs(ws) -> List[dict]:
                 if key in seen:
                     continue
                 seen.add(key)
-                refs.append({"file": f, "url": url, "remote": remote, "query": _context_query(text, m.start(1))})
+                refs.append({"file": f, "url": url, "remote": remote, "query": _context_query(text, m.start(1)),
+                             "film": _is_film_poster(text, m.start(1))})
     return refs
 
 
@@ -301,7 +344,10 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
     # a stock photo is no film poster: a wrong TMDB path is reported, never replaced
     cdn = [f"{r['file'].relative_to(ws).as_posix()}: TMDB has no image {r['url']}; use the film's real path, or null "
            "so the page shows its own fallback" for r in bad if r.get("cdn")]
-    bad = [r for r in bad if not r.get("cdn")]
+    cdn += [f"{r['file'].relative_to(ws).as_posix()}: {r['url']} is no poster of {r['query'] or 'this film'} ({r['why']}); "
+            "use the film's real TMDB poster path, or null so the page shows its own fallback"
+            for r in bad if r.get("film") and not r.get("cdn")]
+    bad = [r for r in bad if not r.get("cdn") and not r.get("film")]
     if not bad:
         return {"replaced": [], "findings": cdn, "changed": []}
     topic = goal_topic(goal)

@@ -202,8 +202,29 @@ APP_TARGET = "src/styles/tandem-ui.css"
 APP_IMPORT = "import './styles/tandem-ui.css';"
 
 
-def app_contract() -> str:
-    return (HERE / "app-contract.md").read_text(encoding="utf-8")
+def app_contract(stack: Optional[dict] = None) -> str:
+    """stack: the framework the user named (coding_engine.stack.wanted); None = React on Vite, as the file is written."""
+    text = (HERE / "app-contract.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+    if not stack:
+        return text
+    if stack["id"] != "next":
+        entry = "src/main.js" if stack["id"] in ("vue", "svelte") else "the app's root layout or entry file"
+        return (f"This project uses {stack['name']}: the classes below are the same, the JSX samples show the markup only "
+                f"(write it as {stack['name']} templates).\n\n"
+                + text.replace("`src/main.jsx`: `import './styles/tandem-ui.css';`", entry if " " in entry else f"`{entry}`")
+                .replace("KanbanColumn.jsx", "KanbanColumn").replace("pages in\n  `src/pages/` stay", "pages\n  stay")
+                .replace("in JSX or CSS", "in templates or CSS"))
+    for old, new in (("`src/main.jsx`: `import './styles/tandem-ui.css';`",
+                      "`src/app/layout.tsx`: `import '../styles/tandem-ui.css';`"),
+                     ("KanbanColumn.jsx", "KanbanColumn.tsx"),
+                     ("pages in\n  `src/pages/` stay", "pages\n  (`src/app/<route>/page.tsx`) stay"),
+                     ("Shell (layouts/AppLayout.jsx):", "Shell (src/components/layout/AppShell.tsx; starts with 'use client', "
+                      "the layout passes the page as children;\n`path` is usePathname() from next/navigation, Link is next/link):"),
+                     ("<NavLink key={n.to} to={n.to} className={({isActive}) => `nav-item ${isActive ? 'is-active' : ''}`}>",
+                      "<Link key={n.href} href={n.href} className={`nav-item ${path === n.href ? 'is-active' : ''}`}>"),
+                     ("</NavLink>", "</Link>"), ("<Outlet />", "{children}")):
+        text = text.replace(old, new)
+    return text
 
 
 def install_app(ws, brief: Optional[dict] = None, image_result: Optional[dict] = None) -> str:
