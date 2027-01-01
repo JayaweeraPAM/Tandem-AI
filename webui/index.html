@@ -78,7 +78,7 @@ window.TANDEM_V = "?v=" + Date.now();
 /* Same cache-busting as the stylesheets above. async = false keeps them running in this order, which they
    rely on: ui.js and bridge.js define the globals the rest use. */
 var srcs = ["js/ui.js", "js/bridge.js", "js/app.js", "js/model-utils.js", "js/agent-presets.js", "js/model-combobox.js", "js/agents-panel.js",
-  "js/sidebar.js", "js/agent.js", "js/inspector.js", "js/monitor-chat.js", "js/views.js", "js/visualqa.js", "js/settings.js",
+  "js/images-panel.js", "js/sidebar.js", "js/agent.js", "js/inspector.js", "js/monitor-chat.js", "js/views.js", "js/visualqa.js", "js/settings.js",
   "js/account.js", "js/provider-usage.js"];
 /* app.js boots on this event, i.e. only after EVERY script has registered its handlers (otherwise the first
    "init" could fire before sidebar.js / agent.js were listening and leave the panels empty). */

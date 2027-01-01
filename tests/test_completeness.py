@@ -40,6 +40,10 @@ def _ui(file_map=None, nav=NAV, steps=(), acceptance=""):
 def _app(root: Path, pages, routed=None, stubs=(), hooks=True):
     (root / "src" / "pages").mkdir(parents=True)
     (root / "package.json").write_text('{"name": "app", "scripts": {"build": "vite build"}}')
+    (root / "src" / "context").mkdir()
+    (root / "src" / "context" / "AppContext.jsx").write_text(
+        "import { createContext, useContext } from 'react';\nconst Ctx = createContext({ tasks: [] });\n"
+        "export const AppProvider = Ctx.Provider;\nexport function useApp() { return useContext(Ctx); }\n")
     for p in pages:
         body = "export default function %s() { return <h1>Coming soon</h1>; }\n" % p if p in stubs else \
             PAGE.format(name=p, lower=p.lower())

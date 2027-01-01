@@ -16,6 +16,12 @@ _REAL_THINGS = re.compile(r"(?i)\b(?:shop|store|e-?commerce|caf[eé]|coffee|rest
                           r"trip|real estate|property|properties|rental|portfolio|photograph\w*|photos?|images?|pictures?|gallery|blog|"
                           r"magazine|news|fashion|clothing|gym|fitness|salon|florist|flowers?|wedding|museum|movies?|music|cars?|"
                           r"pets?|products?|marketplace|clinic|dental)\b")
+# "an inventory management system" is software although it is full of the word "products"
+_SYSTEM = re.compile(r"(?i)\b(?:management|tracking|billing|admin(?:istration)?|point[- ]of[- ]sale) (?:(?:web|saas) ?)*"
+                     r"(?:system|software|platform|app(?:lication)?|tool|dashboard)\b|\bsaas (?:[\w-]+ )?(?:dashboard|platform|app(?:lication)?|"
+                     r"product|interface|tool)\b|\badmin (?:panel|dashboard)\b")
+_STOREFRONT = re.compile(r"(?i)\be-?commerce\b|\bstorefront\b|\bonline (?:shop|store)\b|\bmarketplace\b|\bshopping\b|\bstock photos?\b|"
+                         r"\b(?:photo|image) gallery\b|\breal photos?\b")
 _COLOUR = re.compile(r"(?i)#[0-9a-f]{3,6}\b|\b(?:red|orange|amber|yellow|gold|green|teal|blue|navy|indigo|purple|violet|pink|magenta|"
                      r"brown|beige|cream|black|white|gr[ae]y|monochrome|pastel|neon|colou?r(?:s|ful)?|palette)\b")
 
@@ -45,6 +51,8 @@ CODER_RULES = (
 
 def is_software(goal: str, goal_type: str = "") -> bool:
     text = goal or ""
+    if _SYSTEM.search(text) and not _STOREFRONT.search(text):
+        return True
     return bool(_SOFTWARE.search(text)) and not _REAL_THINGS.search(text)
 
 

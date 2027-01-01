@@ -159,6 +159,19 @@
           prov("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", { enabled: false }), prov("anthropic", "Anthropic", "https://api.anthropic.com", { enabled: false })] };
     },
     async set_provider() { return { ok: true }; }, async set_design() { return { ok: true }; },
+    _img: { source: "", check: { provider: "", model: "" } },
+    async image_settings() {
+      const c = this._img.check, p = (await this.providers()).find((x) => x.id === c.provider);
+      return { source: this._img.source, sources: [["pexels", "Pexels", 1, 1], ["unsplash", "Unsplash", 1, 0], ["pixabay", "Pixabay", 1, 0], ["flickr", "Flickr", 1, 0], ["openverse", "Openverse", 0, 0], ["commons", "Wikimedia Commons", 0, 0]]
+        .map(([id, name, k, h]) => ({ id, name, needs_key: !!k, has_key: !!h, enabled: true })), check: { ...c, provider_name: p ? p.name : "", online: true, auto_model: "" } };
+    },
+    async set_image_source(id) {
+      if (["unsplash", "pixabay", "flickr"].includes(id)) return { ok: false, needs_key: true, error: "This source needs an API key first. Add it in Settings > Design." };
+      this._img.source = id; return { ok: true, images: await this.image_settings() };
+    },
+    async set_image_check(provider, model) { this._img.check = { provider, model }; return { ok: true, images: await this.image_settings() }; },
+    async image_models(pid) { return { ...(await this.models_info(pid)), filtered: true }; },
+    async test_image_check() { await new Promise((r) => setTimeout(r, 400)); return { ok: true, message: "OK: Burnt orange", images: await this.image_settings() }; },
     async set_image_provider() { return { ok: true }; }, async set_image_key() { return { ok: true }; },
     async test_image_provider() { return { ok: true, message: "OK: 3 results" }; }, async open_image_key_page() { return { ok: true }; }, async set_command_mode() { return { ok: true }; }, async instructions_file() { return { ok: true, path: "TANDEM.md" }; },
     async permissions_get() { return { mode: "ask", workspace: "build", rules: [

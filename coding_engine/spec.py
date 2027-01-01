@@ -106,6 +106,13 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
         log(f"Plan: {len(renamed)} path(s) corrected for {st['name']} ("
             + ", ".join(f"{a} -> {b or 'left out'}" for a, b in list(renamed.items())[:4])
             + (", ..." if len(renamed) > 4 else "") + ")")
+    from . import completeness
+    noted = completeness.tidy_paths(plan, getattr(ui, "file_map", None))
+    if noted:
+        log(f"Plan: {len(noted)} path(s) cleaned (" + ", ".join(list(noted)[:3]) + ")")
+    sub = "" if st and st["id"] not in ("vue", "svelte") else completeness.planned_front(
+        [r.get("path") for r in getattr(ui, "file_map", None) or []] + [f for s in plan.steps for f in (s.files or [])],
+        goal)
     visual = bool((getattr(ui, "design_ctx", None) or {}).get("visual"))
     log("Planner: drawing the structure (ASCII wireframe) and the acceptance checks")
     ui.plan_fast = engine == "claude_code"
@@ -156,7 +163,6 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
     else:
         text = stack.rename_in(_full_markdown(ui, goal, goal_type, hints, plan, wf, b, img, visual), renamed)
     # the deliverables checklist: what Tandem checks after the coder (coding_engine/completeness.py)
-    from . import completeness
     ui.acceptance_text = wf.get("acceptance", "")
     deliverables = completeness.manifest(
         ui, goal, kit=kit, plan=plan, static=agent_core.detect_stack(goal, hints) == "static", stack=st)
@@ -179,16 +185,17 @@ def build(ui, goal: str, goal_type: str, hints: str = "", log=lambda s: None, en
             on = True
         if on:
             try:
-                webkit.install_app(ui.current_workspace_path, b, img)
+                webkit.install_app(ui.current_workspace_path, b, img, sub)
                 ui_base = True
-                text = text.rstrip() + "\n\n## UI base (src/styles/tandem-ui.css)\n" + webkit.app_contract(st) + "\n"
-                log("UI base: src/styles/tandem-ui.css installed (design tokens + app components); the coder "
+                text = text.rstrip() + f"\n\n## UI base ({sub + '/' if sub else ''}src/styles/tandem-ui.css)\n" + \
+                    webkit.app_contract(st, sub) + "\n"
+                log(f"UI base: {sub + '/' if sub else ''}src/styles/tandem-ui.css installed (design tokens + app components); the coder "
                     "builds every page from its classes")
             except Exception as e:
                 log(f"UI base: skipped ({type(e).__name__}: {e})")
     if full and getattr(ui, "site_content", None):
         text = text.rstrip() + ("\n\n## Where the content goes\nThe items above (products, dishes, posts...) are records: "
-                                + ("put them in server/seed.js and load them through the API. " if full["db"] else
+                                + ("put them in " + (full.get("server_dir") or "server") + "/seed.js and load them through the API. " if full["db"] else
                                    "serve them from the API. ")
                                 + "Headings and page text stay in the pages.\n")
     if deliverables:

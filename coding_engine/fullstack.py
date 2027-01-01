@@ -29,7 +29,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from .completeness import SKIP_DIRS, _source_files
+from .completeness import SKIP_DIRS, _source_files, front_root, planned_front
 
 GOAL_TYPE = "Full-stack app"
 SERVER_DIRS = ("server", "backend", "api")
@@ -85,7 +85,43 @@ def detect(goal: str, hints: str = "", goal_type: str = "") -> Optional[dict]:
     front = "none" if _API_ONLY.search(text) else \
         "static" if _PLAIN_FRONT.search(text) and not _REACT.search(text) else "react"
     auth = bool(_AUTH.search(text))
-    return {"db": db, "auth": auth, "signup": auth and not _NO_SIGNUP.search(text), "frontend": front, "host": host}
+    return {"db": db, "auth": auth, "signup": auth and not _NO_SIGNUP.search(text), "frontend": front, "host": host,
+            **_own_folders(text, front)}
+
+
+def _own_folders(text: str, front: str) -> dict:
+    """The folders the user asked for (frontend/src/, backend/server.js) in place of Tandem's own src/ and server/.
+    The spec and the rules once named different ones, and the app ended up with half of each."""
+    out = {}
+    d = planned_front([], text) if front == "react" else ""
+    if d:
+        out["front_dir"] = d
+    m = re.search(r"(?<![\w/.-])(backend)/", text)
+    if m:
+        out["server_dir"] = m.group(1)
+    m = re.search(r"(?<![\w/.-])(?:backend|server)/((?:server|index|main)\.js)\b", text)
+    if m and m.group(1) != "index.js":
+        out["entry"] = m.group(1)
+    return out
+
+
+def own_layout(text: str, info: dict) -> str:
+    """The rules with the user's own folder names."""
+    front, server, entry = info.get("front_dir"), info.get("server_dir") or "server", info.get("entry") or "index.js"
+    if entry != "index.js":
+        text = text.replace("server/index.js", f"server/{entry}").replace("- index.js handles", f"- {entry} handles")
+    if server != "server":
+        text = re.sub(r"(?<![\w./-])server/", server + "/", text)
+    if front:
+        text = re.sub(r"(?<![\w./-])src/", front + "/src/", text)
+        text = text.replace("index.html, vite.config.js, ", f"{front}/index.html, {front}/vite.config.js, ").replace(
+            "the React app (Vite), at the root", "the React app (Vite)").replace(
+            "concurrently: vite and", f"concurrently: `vite --config {front}/vite.config.js` and").replace(
+            "`build` (vite build)", f"`build` (`vite build --config {front}/vite.config.js`)").replace(
+            "  - vite.config.js proxies", f"  - {front}/vite.config.js sets root to its own folder and build.outDir to "
+            "the dist/ folder at the project root (emptyOutDir: true), both as absolute paths made from import.meta.url. "
+            "It proxies")
+    return text
 
 
 def mode_hint(goal: str, hints: str, goal_type: str) -> str:
@@ -233,6 +269,10 @@ def _tree(info: dict) -> str:
 
 
 def planner_rules(info: dict) -> str:
+    return own_layout(_planner_rules(info), info)
+
+
+def _planner_rules(info: dict) -> str:
     db = info["db"]
     return (
         "FULL-STACK BUILD: one repository, ONE package.json at the root, one Node service. In production Express serves "
@@ -263,6 +303,10 @@ def planner_rules(info: dict) -> str:
 
 
 def coder_rules(info: dict, agents: bool = False) -> str:
+    return own_layout(_coder_rules(info, agents), info)
+
+
+def _coder_rules(info: dict, agents: bool = False) -> str:
     db, front = info["db"], info["frontend"]
     r = ["\n- FULL-STACK BUILD (these rules override the general ones above):",
          "  Layout: one package.json at the root, ES modules (\"type\": \"module\"), one Node service.",
@@ -356,8 +400,12 @@ _AGENT_END = (" Follow the contract you are given exactly; if it is wrong or inc
               "files you wrote and anything still open.")
 
 
-def agents() -> dict:
+def agents(info: Optional[dict] = None) -> dict:
     """The subagents a cloud coder may start (Claude Code's --agents)."""
+    return json.loads(own_layout(json.dumps(_agents()), info or {}))
+
+
+def _agents() -> dict:
     return {
         "backend": {"description": "Writes the Express + MongoDB server (server/ only) from an API contract.",
                     "tools": EDIT_TOOLS, "prompt": "You write production Node.js backends: Express routes, Mongoose "
@@ -477,6 +525,23 @@ def _slug(ws: Path) -> str:
     return re.sub(r"[^a-z0-9]+", "-", n.lower()).strip("-")[:40] or "app"
 
 
+def dist_rel(ws) -> str:
+    """Where `vite build` puts the finished frontend, seen from the project root: 'dist', 'frontend/dist'."""
+    ws = Path(ws)
+    front = front_root(ws)
+    for cfg in front.glob("vite.config.*"):
+        m = re.search(r"outDir\s*:[^'\"`]{0,80}?['\"`]([^'\"`]+)['\"`]", _strip_comments(_read(cfg)))
+        if m:
+            try:
+                return Path(os.path.normpath(front / m.group(1))).relative_to(os.path.normpath(ws)).as_posix()
+            except ValueError:
+                break
+    try:
+        return (front / "dist").relative_to(ws).as_posix()
+    except ValueError:
+        return "dist"
+
+
 def _hosting(ws: Path, info: dict, notes: List[str]) -> None:
     """Files for the host. Only for the one-package layout, and never over a file that is already there."""
     pkg = _pkg(ws)
@@ -495,6 +560,11 @@ def _hosting(ws: Path, info: dict, notes: List[str]) -> None:
             p.write_text(text, encoding="utf-8", newline="\n")
             notes.append(f"{name} written")
 
+    dist = dist_rel(ws)
+    docker, line = ws / "Dockerfile", "COPY --from=build /app/dist ./dist\n"
+    if dist != "dist" and line in _read(docker):           # Tandem's own line from before the folder was known
+        docker.write_text(_read(docker).replace(line, f"COPY --from=build /app/{dist} ./{dist}\n"), encoding="utf-8",
+                          newline="\n")
     host = info["host"]
     if host == "render":
         rows = ["services:", "  - type: web", f"    name: {_slug(ws)}", "    runtime: node", "    plan: free",
@@ -515,7 +585,7 @@ def _hosting(ws: Path, info: dict, notes: List[str]) -> None:
         rewrites = [{"source": "/api/(.*)", "destination": "/api"}]
         cfg: dict = {}
         if build:
-            cfg = {"buildCommand": "npm run build", "outputDirectory": "dist"}
+            cfg = {"buildCommand": "npm run build", "outputDirectory": dist}
             rewrites.append({"source": "/(.*)", "destination": "/index.html"})
         put("vercel.json", json.dumps({**cfg, "rewrites": rewrites}, indent=2) + "\n")
     elif host == "railway":
@@ -533,9 +603,9 @@ def _hosting(ws: Path, info: dict, notes: List[str]) -> None:
                  "RUN npm run build\n\n" if build else "")
         put("Dockerfile", stage + f"FROM node:{NODE_MAJOR}-alpine\nENV NODE_ENV=production\nWORKDIR /app\n"
                                   f"COPY package*.json ./\nRUN {ci} --omit=dev\n"
-            + ("COPY --from=build /app/dist ./dist\n" if build else "") + "\n".join(copies)
+            + (f"COPY --from=build /app/{dist} ./{dist}\n" if build else "") + "\n".join(copies)
             + f"\nUSER node\nEXPOSE {DEFAULT_PORT}\nCMD [\"node\", \"{entry.group(1).lstrip('./')}\"]\n")
-        put(".dockerignore", "node_modules\ndist\n.env\n.env.*\n.git\n.tandem\n*.log\n")
+        put(".dockerignore", "node_modules\n**/node_modules\ndist\n**/dist\n.env\n.env.*\n.git\n.tandem\n*.log\n")
 
 
 def finalize(ws, info: dict) -> List[str]:
@@ -634,11 +704,37 @@ def static_findings(ws, info: dict) -> List[str]:
     return list(dict.fromkeys(out))
 
 
+# ── a throw-away database for the browser check ─────────────────────────────────────────────────────────
+CHECK_DB = "tandem-check-"
+
+
+def check_db() -> str:
+    """Address of a new, empty database in the MongoDB on this computer; '' when there is none that is open. The
+    browser check signs up there, so the user's own database never gets a test account."""
+    return f"mongodb://127.0.0.1:27017/{CHECK_DB}{secrets.token_hex(5)}" if local_mongo() == "open" else ""
+
+
+def drop_check_db(uri: str) -> bool:
+    """Removes a database check_db() made. Any other name or host is refused."""
+    m = re.fullmatch(r"mongodb://127\.0\.0\.1:27017/(" + CHECK_DB + r"[0-9a-f]{10})", uri or "")
+    if not m:
+        return False
+    name = m.group(1).encode() + b"\0"
+    body = b"\x10dropDatabase\0" + struct.pack("<i", 1) + b"\x02$db\0" + struct.pack("<i", len(name)) + name + b"\0"
+    msg = struct.pack("<i", 0) + b"\0" + struct.pack("<i", len(body) + 4) + body
+    try:
+        with socket.create_connection(("127.0.0.1", 27017), timeout=3) as s:
+            s.sendall(struct.pack("<iiii", len(msg) + 16, 2, 0, 2013) + msg)
+            return b"\x01ok\0" + struct.pack("<d", 1.0) in s.recv(65536)
+    except (OSError, struct.error):
+        return False
+
+
 # ── running it ──────────────────────────────────────────────────────────────────────────────────────────
 class Server:
     """The project's own `npm start` on a free port. `error` says why it is not running."""
 
-    def __init__(self, ws, production: bool = True, timeout: float = 25.0):
+    def __init__(self, ws, production: bool = True, timeout: float = 25.0, values: Optional[dict] = None):
         from . import app_check, cli
         self.root = server_root(ws)
         self.error, self.base, self.proc = "", "", None
@@ -650,7 +746,7 @@ class Server:
         self.port = app_check._free_port()
         allow = {k.upper() for k in cli.ENV_ALLOW}      # never hand Tandem's own keys to a project's server
         env = {k: v for k, v in os.environ.items() if k.upper() in allow}
-        env.update(PORT=str(self.port), NODE_ENV="production" if production else "development")
+        env.update(PORT=str(self.port), NODE_ENV="production" if production else "development", **(values or {}))
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         try:
             self.proc = subprocess.Popen([npm, "start"], cwd=str(self.root), env=env, stdout=self._log,
@@ -718,7 +814,7 @@ def build(ws, log=lambda s: None, should_stop=lambda: False) -> str:
     npm = shutil.which("npm.cmd") or shutil.which("npm")
     if not npm or "build" not in (_pkg(root).get("scripts") or {}) or not (root / "node_modules").is_dir():
         return ""
-    log("Full-stack check: npm run build")
+    log("Build check: npm run build")
     code, out, how = procs.run([npm, "run", "build"], cwd=str(root), timeout=420, should_stop=should_stop, env={"CI": "1"})
     if how != "ok" or code == 0:
         return ""                                       # stopped or timed out: says nothing about the code
@@ -763,8 +859,9 @@ def smoke(ws, info: dict, log=lambda s: None, should_stop=lambda: False) -> dict
             f.append(f"server: GET /api/health answers {code} {ctype.split(';')[0]}; it must be 200 with JSON, also "
                      "without a database")
         elif info["db"]:
-            state = str(health.get("db") or health.get("database") or "")
-            out["db"] = "connected" if re.fullmatch(r"(?i)connected|up|ok|true", state) else "disconnected"
+            state = str(health.get("db") or health.get("database") or health.get("mongo") or "")
+            out["db"] = ("connected" if re.fullmatch(r"(?i)connected|up|ok|true", state) else
+                         "disconnected" if state else "")       # it does not say: then neither do we
         code, ctype, body = get(s.base + "/api/tandem-no-such-route")
         if code != 404 or "json" not in ctype:
             f.append(f"server: an unknown /api path answers {code} {ctype.split(';')[0] or 'nothing'}; it must be 404 with "
@@ -788,7 +885,7 @@ def smoke(ws, info: dict, log=lambda s: None, should_stop=lambda: False) -> dict
             if not read_env(root / ".env").get("MONGODB_URI"):
                 out["notes"].append("MONGODB_URI in .env is empty: the pages show their \"no database\" state until you "
                                     "add your MongoDB connection string")
-            elif out["db"] != "connected":
+            elif out["db"] == "disconnected":
                 time.sleep(4)                           # it connects in the background: look once more
                 _, _, body = get(s.base + "/api/health")
                 if re.search(r'"(?:db|database)"\s*:\s*"(?:connected|up|ok)"', body, re.I):

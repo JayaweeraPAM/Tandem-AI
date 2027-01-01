@@ -17,6 +17,7 @@ inline style={{...}} instead of the UI base classes (webkit/app-ui.css).
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -30,7 +31,7 @@ import urllib.request
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from .completeness import CODE_EXT, SKIP_DIRS, _source_files, is_next, next_pages, project_root
+from .completeness import CODE_EXT, SKIP_DIRS, _source_files, front_root, is_next, next_pages, project_root
 
 MAX_ROUTES = 20
 BLANK_CHARS = 30
@@ -145,11 +146,30 @@ def _start_next(root: Path, timeout: float = 120.0):
     return None, f"{res}: {line[:200]}" if line else str(res)
 
 
+def _vite_setup(root: Path):
+    """(vite, folder to run it in, extra arguments): the way the project's own scripts start it. Vite run at the root
+    of an app that lives in frontend/ answers 404 on every address, and no page was ever opened."""
+    front = front_root(root)
+    cwd, args = root, []
+    if front != root and not any(f.is_file() for f in root.glob("vite.config.*")):
+        try:
+            scripts = json.loads(_read(root / "package.json")).get("scripts") or {}
+        except (ValueError, AttributeError):
+            scripts = {}
+        m = next((m for k in ("dev", "client", "dev:client", "build") for m in [re.search(
+            r"\bvite\b[^&|;]*?(?:--config|-c)[= ]+[\"']?([\w./\\-]+)", str(scripts.get(k) or ""))] if m), None)
+        if m and (root / m.group(1)).is_file():
+            args = ["--config", m.group(1)]
+        else:
+            cwd = front
+    return _vite_bin(cwd) or _vite_bin(root), cwd, args
+
+
 def start_dev_server(root: Path, timeout: float = 60.0):
     """(process, base_url) or (None, reason)."""
     if is_next(root):
         return _start_next(root)
-    vite = _vite_bin(root)
+    vite, cwd, args = _vite_setup(Path(root))
     if vite is None:
         return None, "no node_modules/.bin/vite (the dependencies are not installed, or this is not a Vite app)"
     import tempfile
@@ -159,8 +179,8 @@ def start_dev_server(root: Path, timeout: float = 60.0):
         port = _free_port()
         errf = tempfile.TemporaryFile()
         try:
-            proc = subprocess.Popen([str(vite), "--host", "127.0.0.1", "--port", str(port), "--strictPort"] + extra,
-                                    cwd=str(root), stdout=subprocess.DEVNULL, stderr=errf,
+            proc = subprocess.Popen([str(vite), "--host", "127.0.0.1", "--port", str(port), "--strictPort"] + args + extra,
+                                    cwd=str(cwd), stdout=subprocess.DEVNULL, stderr=errf,
                                     stdin=subprocess.DEVNULL, creationflags=flags, shell=False)
         except OSError as e:
             return None, f"could not start vite: {e}"
@@ -188,15 +208,19 @@ start_dev_server.left_running = ""
 
 def _wait_up(proc, url: str, timeout: float, tool: str = "vite", per_try: float = 3):
     """True once the server answers; else why not."""
-    t0 = time.time()
+    t0, missing = time.time(), 0.0
     while time.time() - t0 < timeout:
+        if missing and time.time() - missing > 8:
+            return f"{tool} answers 404 on / (it does not find index.html: check `root` in its config)"
         if proc.poll() is not None:
             return f"{tool} exited with code {proc.returncode}"
         try:
             with urllib.request.urlopen(url + "/", timeout=per_try) as r:
                 if r.status == 200:
                     return True
-        except urllib.error.HTTPError:
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                missing = missing or time.time()
             if tool == "next":              # it is up and its first page fails: the browser check says why
                 return True
             time.sleep(0.5)
@@ -216,7 +240,10 @@ def _source_ref(stack: str, base: str, root: Optional[Path] = None, message: str
         return ""
     rel, line = m.group(1), int(m.group(2))
     if root is not None:
-        lines = _read(Path(root) / rel).splitlines()
+        front = front_root(root)
+        lines = _read(front / rel).splitlines()
+        if front != Path(root) and lines:
+            rel = (front / rel).relative_to(root).as_posix()
         if lines and line > len(lines):
             name = re.match(r"(?:ReferenceError: )?([A-Za-z_$][\w$]*) is not defined", message or "")
             hit = 0
@@ -250,15 +277,31 @@ def _slug(route: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", route.lower()).strip("-") or "home"
 
 
+def image_prefix(ws) -> str:
+    """The address of Tandem's photos in the browser: '/images/', or '/' when the Vite config serves the images
+    folder itself as its public folder."""
+    front = front_root(ws)
+    for f in front.glob("vite.config.*"):
+        m = re.search(r"publicDir\s*:[^\n]*?['\"]([^'\"\n]+)['\"]", _read(f))
+        if m and m.group(1).rstrip("/").split("/")[-1] == "images":
+            return "/"
+    return "/images/"
+
+
 def public_images(ws) -> int:
     """Tandem's photos live in images/, and Vite's build copies only public/ (Next.js serves nothing else at all): <img src="/images/x.jpg"> works in
     development and is missing on the host. Moves them to public/images/ (same address); copies them instead when
     code imports them by relative path. Returns how many."""
-    root = project_root(ws)
+    root = front_root(ws)
     src = root / "images"
+    if not src.is_dir():
+        src = project_root(ws) / "images"
     if not src.is_dir():                    # the app was made in a subfolder; the photos are beside it
         src = Path(ws) / "images"
-    if not src.is_dir() or not (is_next(root) or any((root / f"vite.config.{e}").is_file() for e in ("js", "ts", "mjs"))):
+    if image_prefix(ws) == "/":             # served from where they are
+        return 0
+    if not src.is_dir() or not (is_next(root) or any((root / f"vite.config.{e}").is_file() for e in ("js", "ts", "mjs"))
+                               or root != project_root(ws)):
         return 0
     rel_ref = re.compile(r"""["'(]\.{1,2}/[^"')]*images/""")
     keep = any(rel_ref.search(_read(f)) for f in _source_files(root))
@@ -276,9 +319,54 @@ def public_images(ws) -> int:
     return n
 
 
-def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True, api: str = "") -> Dict:
-    """api: the address of the project's running backend; the pages' /api requests go there."""
-    out: Dict = {"skipped": "", "findings": [], "routes": [], "rows": [], "shots": [], "ok_routes": 0}
+_GUEST_ROUTE = re.compile(r"sign-?_?(?:in|up)|log-?_?in|regist|create-?account|forgot|reset", re.I)
+_SIGNUP_ROUTE = re.compile(r"sign-?_?up|regist|create-?account", re.I)
+
+
+def _sign_up(browser, url: str, api: str, routes: List[str]) -> Optional[dict]:
+    """Makes a test account through the app's own sign-up page; the browser state of the signed-in user, or None.
+    Without it every page behind the sign-in was only ever checked as a redirect to the sign-in form."""
+    path = next((r for r in routes if _SIGNUP_ROUTE.search(r)), "")
+    if not path:
+        return None
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    try:
+        page = ctx.new_page()
+        page.route(re.compile(re.escape(url) + r"/api/"), lambda r: r.continue_(url=api + r.request.url[len(url):]))
+        page.goto(url + path, wait_until="load", timeout=20000)
+        page.wait_for_timeout(800)
+        for box in page.locator("form input:visible").all():
+            kind, name = (box.get_attribute("type") or "text").lower(), " ".join(
+                box.get_attribute(a) or "" for a in ("name", "id", "placeholder", "autocomplete")).lower()
+            if kind in ("checkbox", "radio"):
+                box.check(force=True)
+            elif kind == "email" or "email" in name:
+                box.fill("check@tandem-check.test")
+            elif kind == "password" or "password" in name:
+                box.fill("Tandem-check-2468!")
+            elif kind in ("text", "search"):
+                box.fill("tandemcheck" if "user" in name else "Tandem Check")
+            elif kind == "tel":
+                box.fill("5550100200")
+        button = page.locator("form button[type=submit]:visible, form input[type=submit]:visible")
+        (button if button.count() else page.locator("form button:visible")).last.click()
+        for _ in range(20):
+            page.wait_for_timeout(500)
+            if not _GUEST_ROUTE.search(urllib.parse.urlsplit(page.url).path):
+                page.wait_for_timeout(800)
+                return ctx.storage_state()
+    except Exception:
+        pass
+    finally:
+        ctx.close()
+    return None
+
+
+def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True, api: str = "",
+                 sign_up: bool = False) -> Dict:
+    """api: the address of the project's running backend; the pages' /api requests go there. sign_up: that backend
+    uses a throw-away database, so a test account may be made there to open the pages behind the sign-in."""
+    out: Dict = {"signed_in": False, "skipped": "", "findings": [], "routes": [], "rows": [], "shots": [], "ok_routes": 0}
     root = project_root(ws)
     if not (root / "package.json").is_file():
         out["skipped"] = "not a package.json project"
@@ -306,10 +394,14 @@ def check_routes(ws, widths=(1440, 375), log=lambda s: None, extra: bool = True,
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
+                session = _sign_up(browser, url, api, routes) if api and sign_up else None
+                out["signed_in"] = bool(session)
                 for route in routes:
                     for w in widths:
                         h = 900 if w >= 1024 else 812
-                        page = browser.new_page(viewport={"width": w, "height": h})
+                        guest = not session or bool(_GUEST_ROUTE.search(route))
+                        page = browser.new_page(viewport={"width": w, "height": h},
+                                                storage_state=None if guest else session)
                         errs: List[tuple] = []
                         if api:
                             page.route(re.compile(re.escape(url) + r"/api/"),
@@ -448,11 +540,11 @@ _OWN_LAYOUT = re.compile(r"landing|marketing|welcome|sign-?(?:in|up)|log-?in|reg
 
 
 def style_findings(ws) -> List[str]:
-    root = project_root(ws)
+    root, base = front_root(ws), project_root(ws)
     out = []
     for f in _source_files(root):
-        rel = f.relative_to(root).as_posix()
-        if not rel.startswith("src/") or f.name == UI_BASE:
+        rel = f.relative_to(base).as_posix()
+        if root / "src" not in f.parents or f.name == UI_BASE:
             continue
         text = _read(f)
         if f.suffix in (".css", ".scss"):

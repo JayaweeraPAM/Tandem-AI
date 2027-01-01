@@ -202,8 +202,11 @@ APP_TARGET = "src/styles/tandem-ui.css"
 APP_IMPORT = "import './styles/tandem-ui.css';"
 
 
-def app_contract(stack: Optional[dict] = None) -> str:
-    """stack: the framework the user named (coding_engine.stack.wanted); None = React on Vite, as the file is written."""
+def app_contract(stack: Optional[dict] = None, sub: str = "") -> str:
+    """stack: the framework the user named (coding_engine.stack.wanted); None = React on Vite, as the file is written.
+    sub: the folder the browser app lives in ('frontend'), '' for the project root."""
+    if sub:
+        return re.sub(r"(?<![\w./-])src/", sub + "/src/", app_contract(stack))
     text = (HERE / "app-contract.md").read_text(encoding="utf-8").replace("\r\n", "\n")
     if not stack:
         return text
@@ -227,15 +230,15 @@ def app_contract(stack: Optional[dict] = None) -> str:
     return text
 
 
-def install_app(ws, brief: Optional[dict] = None, image_result: Optional[dict] = None) -> str:
+def install_app(ws, brief: Optional[dict] = None, image_result: Optional[dict] = None, sub: str = "") -> str:
     """Write src/styles/tandem-ui.css (Tandem's app design system, with the brief's tokens) into the project.
     Unlike the static kit it stays in the app: the app imports it from main.jsx. Returns the path written."""
-    from coding_engine.completeness import project_root
+    from coding_engine.completeness import front_root
     css = (HERE / APP_CSS).read_text(encoding="utf-8")
     if brief:
         import design_brief
-        css = design_brief.apply_tokens(css, brief, image_result)
-    target = project_root(ws) / APP_TARGET
+        css = design_brief.apply_tokens(css, brief, image_result) + design_brief.sidebar_css(brief)
+    target = (Path(ws) / sub if sub else front_root(ws)) / APP_TARGET
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(css, encoding="utf-8")
     return str(target)
@@ -243,8 +246,8 @@ def install_app(ws, brief: Optional[dict] = None, image_result: Optional[dict] =
 
 def wire_app(ws) -> List[str]:
     """After the coder: main.jsx imports the design system first (before any other stylesheet). Returns notes."""
-    from coding_engine.completeness import is_next, project_root
-    root = project_root(ws)
+    from coding_engine.completeness import front_root, is_next
+    root = front_root(ws)
     if not (root / APP_TARGET).is_file():
         return []
     for name in ("main.jsx", "main.tsx", "main.js", "index.jsx", "index.tsx"):

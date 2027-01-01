@@ -82,7 +82,8 @@ JS_SCROLLERS = """() => {
     if (r.width < 40 || r.height < 40) continue;
     const first = el.firstElementChild;
     const fr = first ? first.getBoundingClientRect() : null;
-    const meant = /strip|scroll|carousel|slider|track|rail|chips|tabs/i.test(el.className);
+    const meant = /strip|scroll|carousel|slider|track|rail|chips|tabs/i.test(el.className)
+      || !!el.querySelector(':scope > table');              // a wide data table scrolls in its own box on a phone
     out.push({sel: desc(el), meant: meant, clipped: !!fr && (fr.left < Math.max(0, r.left) - 2 || fr.left < -2),
               first_left: fr ? Math.round(fr.left) : 0, left: Math.round(r.left),
               extra: el.scrollWidth - el.clientWidth});

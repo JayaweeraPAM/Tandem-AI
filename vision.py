@@ -1,4 +1,4 @@
-"""Optional Vision model (Settings > Images > Vision model). Used for: choosing between image candidates, alt text,
+"""Optional Vision model (left panel > Images > Photo check). Used for: choosing between image candidates, alt text,
 and the screenshot critique loop. When none is configured every caller is told so and skips; nothing is faked.
 
 Images are sent in each provider's native shape: Ollama `images: [b64]`, OpenAI-compatible `image_url` data URIs,
@@ -17,8 +17,9 @@ import providers
 import settings
 from monitor import bus, estimate_tokens
 
-SKIPPED = "skipped: no Vision model configured (Settings > Images)"
+SKIPPED = "skipped: no Vision model configured (Images in the left panel)"
 NO_IMAGES = "skipped: the configured Vision model rejected image input"
+OFF = "off"              # images.vision.provider when the user switched the photo check off
 ROLE = "vision"          # Model Monitor / token accounting label; not one of the three agent roles
 
 # The provider wording when a text-only model is handed an image. Checked case-insensitively.
@@ -84,6 +85,8 @@ def _auto_config() -> dict:
 
 def config() -> dict:
     c = dict((settings.get().data.get("images") or {}).get("vision") or {})
+    if c.get("provider") == OFF:
+        return {}
     if c.get("provider") and c.get("model"):
         return c
     return _auto_config()
@@ -100,8 +103,12 @@ def target() -> str:
 
 
 def forget_capability() -> None:
-    """Called when the Vision model setting changes, so the next call probes again."""
+    """Called when the Vision model setting changes, so the next call probes again (and
+    the automatic choice is looked up again)."""
     _capable.clear()
+    _auto.clear()
+    _auto_list.clear()
+    _auto_tried[0] = False
 
 
 def supports_images() -> bool:

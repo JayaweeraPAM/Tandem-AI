@@ -152,3 +152,10 @@
 
 /* ── gauges ──────────────────────────────────────────────────────────────── */
 .ring.na span { font-size: 9.5px; color: var(--text-3); letter-spacing: .02em; }
+
+/* Images panel (images-panel.js) */
+.role-bar.images { background: var(--teal); }
+.img-mname { text-overflow: ellipsis; }
+.img-test { width: 100%; justify-content: center; }
+.img-msg:empty { display: none; }
+.img-msg { overflow-wrap: anywhere; }

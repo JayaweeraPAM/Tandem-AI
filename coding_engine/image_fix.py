@@ -291,8 +291,10 @@ def broken_refs(ws, refs: Optional[List[dict]] = None, allowed: tuple = (),
     ws = Path(ws)
     refs = find_refs(ws) if refs is None else refs
     out, remote = [], {}
-    from .completeness import project_root
-    root = project_root(ws)
+    from .app_check import image_prefix
+    from .completeness import front_root, project_root
+    root, front = project_root(ws), front_root(ws)
+    at_root = image_prefix(ws) == "/"
     tmdb = any(_TMDB_PATH.match(r["url"]) for r in refs) and _uses_tmdb(ws)
     for r in refs:
         u = r["url"]
@@ -308,6 +310,10 @@ def broken_refs(ws, refs: Optional[List[dict]] = None, allowed: tuple = (),
                 p = ws / "public" / clean.lstrip("./").lstrip("/")
             if not p.is_file() and root != ws:               # the app is in a subfolder of the workspace
                 p = root / "public" / clean.lstrip("./").lstrip("/")
+            if not p.is_file() and front != root:
+                p = front / "public" / clean.lstrip("./").lstrip("/")
+            if not p.is_file() and at_root and clean.startswith("/"):       # publicDir is the images folder itself
+                p = root / "images" / clean.lstrip("/")
             if fallback_art and p.is_file() and images.is_fallback_art(p):
                 out.append(dict(r, why="generated stand-in art, not a photo", fallback=True))
                 continue
@@ -384,8 +390,13 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
                                                           for r in bad], "error": f"{type(e).__name__}: {e}"}
     got = res.get("images") or {}
     replaced, findings, changed = [], list(cdn), set()
-    from .completeness import is_next, project_root
-    served = is_next(project_root(ws))                # Next.js: pictures are addresses, not relative paths
+    from .app_check import image_prefix
+    from .completeness import front_root, is_next, project_root
+    top = project_root(ws)
+    # Next.js, and every app with a server or its own frontend/ folder: pictures are addresses, not relative paths
+    # ("../../images/x.jpg" in a component or in the database showed nothing on a page like /products/new)
+    served = is_next(top) or front_root(ws) != top or any((top / d).is_dir() for d in ("server", "backend"))
+    prefix = image_prefix(ws)
     edits: Dict[Path, List[tuple]] = {}
     for r in bad:
         img = got.get(by_url.get(r["url"], ""))
@@ -398,7 +409,7 @@ def repair(ws, goal: str, palette: dict, providers=None, log: Callable[[str], No
             continue
         src = img.src
         if served and not img.src.startswith(("http", "//")):
-            src = "/" + img.src
+            src = prefix + img.src.split("images/", 1)[-1]
         elif not img.src.startswith(("http", "//")) and r["file"].parent != ws:     # relative to the referencing file
             src = Path(*([".."] * len(r["file"].parent.relative_to(ws).parts)), img.src).as_posix()
         edits.setdefault(r["file"], []).append((r["url"], src))

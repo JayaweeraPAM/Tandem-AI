@@ -440,7 +440,8 @@ def enabled_providers(cfg: Optional[dict] = None, fetch: Fetch = http_get) -> Li
         k = secrets_store.get_key(key_id(pid))
         if k:
             out.append(PROVIDERS[pid](k, fetch))
-    return out
+    first = cfg.get("source") or ""                  # the source picked in the left panel; the others stay as backup
+    return sorted(out, key=lambda p: p.pid != first)
 
 
 def _settings_images() -> dict:

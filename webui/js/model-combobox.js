@@ -3,6 +3,7 @@
 
      ModelCombobox.open({ anchor, role, provider: {id, name, local, kind}, current, vramGb, numCtx,
                           models (optional, preloaded: [{id, context, free, price_in, price_out, size_gb}]),
+                          load(refresh) (optional, used instead of models_info),
                           onSelect(id), onBrowse() (optional, llama.cpp "Browse GGUF…") })
 
    Search + count, chips (Free / Code / Reasoning / Fits VRAM), "Recommended" and "Recently used" sections, vendor
@@ -72,7 +73,7 @@
       S.state = "loading"; S.error = ""; paint();
       if (o.models && !refresh) { S.all = o.models; S.state = o.models.length ? "ready" : "empty"; build(); return; }
       let r;
-      try { r = await Bridge.call("models_info", prov.id, !!refresh); } catch (e) { r = { ok: false, error: String(e), models: [] }; }
+      try { r = await (o.load ? o.load(!!refresh) : Bridge.call("models_info", prov.id, !!refresh)); } catch (e) { r = { ok: false, error: String(e), models: [] }; }
       if (inst !== S) return;                       // closed while loading
       r = r || { ok: false, error: "No answer from the app", models: [] };
       S.all = (r.models || []).map((m) => (typeof m === "string" ? { id: m } : m));

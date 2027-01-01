@@ -33,6 +33,59 @@ ALIASES = {"overview": ["dashboard", "home", "overview"], "home": ["home", "dash
 _NOT_PAGES = {"logout", "log out", "sign out", "signout", "login", "sign in", "help", "docs", "github", "search"}
 
 
+#: folders a project keeps its browser app in, beside backend/ or server/
+FRONT_DIRS = ("frontend", "client", "web", "webapp", "ui")
+BACK_DIRS = ("backend", "server", "api")
+_NOTE_RX = re.compile(r"(?:\s+[(\[][^()\[\]]*[)\]]|\s+[-\u2013\u2014]\s+(?:updated?s?|changes?|edit(?:s|ed)?|new))\s*$", re.I)
+
+
+def clean_path(p: str) -> str:
+    """'src/style.css (updates)' -> 'src/style.css'. Planners add such notes to a path, and a file of that name can
+    never exist: the coder was asked for it again in every round. Next.js groups, app/(auth)/, stay."""
+    p = str(p or "").strip().strip("`").strip()
+    while _NOTE_RX.search(p):
+        p = _NOTE_RX.sub("", p)
+    return p
+
+
+def tidy_paths(plan, file_map: Optional[List[dict]]) -> Dict[str, str]:
+    """Takes those notes out of the plan and the file map, in place; one row per file. Returns {old: new}."""
+    notes: Dict[str, str] = {}
+
+    def fix(p):
+        new = clean_path(p)
+        if new != p:
+            notes[str(p)] = new
+        return new
+
+    for s in getattr(plan, "steps", None) or []:
+        if getattr(s, "files", None):
+            s.files = list(dict.fromkeys(x for x in map(fix, s.files) if x))
+    rows, seen = [], set()
+    for r in file_map or []:
+        r["path"] = fix(r.get("path") or "")
+        if r["path"] and r["path"] not in seen:
+            seen.add(r["path"])
+            rows.append(r)
+    if file_map is not None:
+        file_map[:] = rows
+    return notes
+
+
+def planned_front(paths, goal: str = "") -> str:
+    """'frontend' when the plan (or the request) keeps the browser app in frontend/src/, '' when it is at the root."""
+    m = re.search(r"(?<![\w/.-])(" + "|".join(FRONT_DIRS) + r")/(?:src/|index\.html)", goal or "")
+    if m:
+        return m.group(1)
+    text = [str(p).replace("\\", "/").removeprefix("./") for p in paths or ()]
+    if any(p.startswith("src/") for p in text):
+        return ""
+    for d in FRONT_DIRS:
+        if any(p.startswith((d + "/src/", d + "/index.html")) for p in text):
+            return d
+    return ""
+
+
 # ── manifest ────────────────────────────────────────────────────────────────────────────────────────────
 def _norm(s: str) -> str:
     return re.sub(r"[^a-z0-9]", "", str(s).lower())
@@ -98,7 +151,9 @@ def _pages_from_goal(goal: str) -> List[str]:
                 if not cur:
                     j += 1
                     continue
-                if re.match(r"^(#+\s|\d+\.\s)", cur):     # the next numbered / markdown section
+                # the next numbered / markdown section ("sidebar with:" may have a numbered list of its own)
+                if re.match(r"^(#+\s|\d+\.\s)", cur) and (heading_list or not re.match(r"\d", cur)
+                                                          or not _short_name(re.sub(r"^\d+\.\s+", "", cur))):
                     break
                 b = _BULLET_RX.match(lines[j])
                 if b and not heading_list:
@@ -135,9 +190,14 @@ def mentioned(goal: str, name: str) -> bool:
 
 
 def _dirs_from_goal(goal: str) -> List[str]:
-    """'src/components/', 'src/hooks/' listed by the user -> folders that must hold real code."""
-    found = re.findall(r"\b(src/[A-Za-z0-9_-]+)/", goal or "")
-    return list(dict.fromkeys(found))
+    """'src/components/', 'frontend/src/pages/', 'backend/routes/' listed by the user -> folders that must hold
+    real code. Any other folder in front of src/ is the app's own name, and the workspace is that folder."""
+    out = []
+    for pre, d in re.findall(r"(?<![\w.-])((?:[\w.-]+/)*)(src/[A-Za-z0-9_-]+)/", goal or ""):
+        top = pre.strip("/").split("/")[-1]
+        out.append(f"{top}/{d}" if top in FRONT_DIRS + BACK_DIRS else d)
+    out += re.findall(r"^\s*[-*\u2022]\s+`?((?:backend|server)/(?!src/)[A-Za-z0-9_-]+)/`?\s*$", goal or "", re.M)
+    return list(dict.fromkeys(out))
 
 
 _ROUTED_RX = re.compile(r"\b(?:react[- ]router|(?<!no )router|routes?|routing|multi[- ]?page|separate pages|"
@@ -195,7 +255,7 @@ def manifest(ui, goal: str = "", kit: bool = False, plan=None, static: bool = Fa
     #    of other files is not a contract)
     if not kit:
         for r in getattr(ui, "file_map", None) or []:
-            p = str(r.get("path") or "").strip()
+            p = clean_path(r.get("path"))
             p = p[2:] if p.startswith("./") else p.lstrip("/")
             # .env, .gitignore and the hosting files are Tandem's to write (fullstack.finalize)
             if p and not p.endswith("/") and not Path(p).name.startswith(".") and Path(p).name not in HOST_FILES:
@@ -320,6 +380,53 @@ def project_root(ws) -> Path:
             and (d / "package.json").is_file()] if ws.is_dir() else []
     front = [d for d in subs if (d / "index.html").is_file()]          # client/ + server/: the app is the client
     return subs[0] if len(subs) == 1 else front[0] if len(front) == 1 else ws
+
+
+def front_root(ws) -> Path:
+    """Where index.html and src/ of the browser app are: the project root, or its frontend/ (client/...) folder when
+    one package.json at the root serves both halves."""
+    root = project_root(ws)
+    if (root / "index.html").is_file() or (root / "src").is_dir() and any(
+            f.is_file() for f in (root / "src").glob("main.*")) or is_next(root):
+        return root
+    for n in FRONT_DIRS:
+        d = root / n
+        if (d / "index.html").is_file() or any(f.is_file() for f in d.glob("vite.config.*")):
+            return d
+    return root
+
+
+_IMPORT_RX = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\(\s*)(['"])((?:\.{1,2}/|@/)[^'"\n]+)\1""")
+_RESOLVE = ("", ".jsx", ".tsx", ".js", ".ts", ".mjs", ".cjs", ".json", ".vue", ".svelte", ".css", ".d.ts")
+
+
+def broken_imports(ws) -> List[str]:
+    """Imports of files that do not exist. One of them stops the whole app from building."""
+    root = project_root(ws)
+    front = front_root(ws)
+    out = []
+    for f in _source_files(root):
+        if f.suffix not in CODE_EXT + (".mjs",) or re.search(r"\.(?:test|spec)\.", f.name):
+            continue
+        rel = f.relative_to(root).as_posix()
+        text = re.sub(r"/\*.*?\*/|^\s*//[^\n]*", "", _read(f), flags=re.S | re.M)
+        for _, spec in _IMPORT_RX.findall(text):
+            path = spec.split("?")[0].split("#")[0]
+            if path.startswith("@/"):
+                if not (front / "src").is_dir():
+                    continue
+                bases = [front / "src" / path[2:], front / path[2:]]
+            else:
+                bases = [f.parent / path]
+            # TypeScript writes './x.js' for x.ts
+            tries = [Path(str(b) + e) for b in bases for e in _RESOLVE] + \
+                    [b / ("index" + e) for b in bases for e in _RESOLVE[1:]] + \
+                    [b.with_suffix(e) for b in bases if b.suffix in (".js", ".jsx") for e in (".ts", ".tsx")]
+            if "dist" in Path(path).parts or "node_modules" in Path(path).parts or any(t.is_file() for t in tries):
+                continue
+            out.append(f"broken import: {rel} imports '{spec}', which does not exist (write that file, or remove the "
+                       "import and everything that uses it)")
+    return list(dict.fromkeys(out))
 
 
 def is_next(root) -> bool:
@@ -510,7 +617,7 @@ def check(ws, items: List[dict]) -> List[str]:
     framework = (root / "package.json").is_file()
     nothing = _nothing_built(root)
     routes = next_pages(root) if framework and is_next(root) else None      # Next.js: the folder is the route
-    out = []
+    out = broken_imports(ws)
     for it in items:
         kind = it["kind"]
         if kind == "file":
@@ -555,12 +662,16 @@ def check(ws, items: List[dict]) -> List[str]:
                 out.append(f"unreachable page: {it['name']} ({rel} is not imported by the router or layout)")
         elif kind == "dir":
             d = root / it["path"]
-            real = [f for f in files if d in f.parents and f.suffix in CODE_EXT + (".css", ".scss")
-                    and not stub_reason(f)]
+            if not d.is_dir() and (Path(ws) / it["path"]).is_dir():      # client/src/... and the app root is client/
+                d = Path(ws) / it["path"]
+            real = [f for f in _source_files(d) if f.suffix in CODE_EXT + (".css", ".scss")
+                    and not stub_reason(f)] if d.is_dir() else []
+            # backend/config.js does the job of backend/config/
+            real = real or [f for e in CODE_EXT for f in [d.with_suffix(e)] if f.is_file() and not stub_reason(f)]
             if not real:
                 out.append(f"empty folder: {it['path']}/ (the request lists it; put its real code there)")
         elif kind == "scope" and framework and routes is None:
-            out += _unrequested(root, files, it.get("pages") or [])
+            out += _unrequested(root, files, it.get("pages") or [], [x["path"] for x in items if x["kind"] == "file"])
     if framework:
         listed = {Path(it["path"]).as_posix() for it in items if it["kind"] == "dir"}
         out += [m for m in _empty_dirs(root) if m.split(": ", 1)[1].split("/ ")[0].rstrip("/") not in listed]
@@ -569,7 +680,7 @@ def check(ws, items: List[dict]) -> List[str]:
 
 def _empty_dirs(root: Path) -> List[str]:
     """Folders under src/ with no source file in them (the coder made them with mkdir and moved on)."""
-    src = root / "src"
+    src = front_root(root) / "src"
     if not src.is_dir():
         return []
     out = []
@@ -591,9 +702,12 @@ def _empty_dirs(root: Path) -> List[str]:
     return keep
 
 
-def _unrequested(root: Path, files: List[Path], pages: List[str]) -> List[str]:
-    """Routed page files the request never names: the coder invented them."""
+def _unrequested(root: Path, files: List[Path], pages: List[str], planned: List[str] = ()) -> List[str]:
+    """Routed page files the request never names: the coder invented them. Not a file the plan itself lists, and not
+    a part of a requested page (ProductForm, ProductDetail of Products): deleting those took the create form out of
+    an inventory app, and the next check then asked for the same files back."""
     wanted = set()
+    listed = {_norm(Path(p).stem) for p in planned}
     for p in pages:
         wanted.update(_page_keys(p))
     out = []
@@ -602,12 +716,15 @@ def _unrequested(root: Path, files: List[Path], pages: List[str]) -> List[str]:
             continue
         s = _norm(f.stem)
         base = re.sub(r"(page|view|screen)$", "", s)
-        if base in ALLOWED_EXTRA or s in ALLOWED_EXTRA or base in wanted or s in wanted:
+        if base in ALLOWED_EXTRA or s in ALLOWED_EXTRA or base in wanted or s in wanted or s in listed:
+            continue
+        stems = {re.sub(r"ies$", "y", w) if w.endswith("ies") else w[:-1] if w.endswith("s") else w for w in wanted}
+        if any(len(w) > 3 and w in s for w in stems):
             continue
         if not _reachable(f, files):
             continue
         out.append(f"unrequested page: {f.stem} ({f.relative_to(root).as_posix()}) - the request does not ask for "
-                   f"it; delete the file, its route and its nav link")
+                   f"it; delete the file together with its import, its route and every link to it")
     return out
 
 
@@ -658,9 +775,16 @@ def busy_prompt() -> str:
             "error your last build or test showed, then write what is still missing from the spec. Do not start over.")
 
 
+def is_blocker(problem: str) -> bool:
+    """A problem that leaves the user without a working app."""
+    return bool(re.match(r"broken import:|build:|server: `npm start` (?:stopped|runs but)|npm install fails", problem)
+                or re.search(r"\bcrashed:|shows an error:|renders a blank page|development server does not start", problem))
+
+
 def go_on_prompt(missing: List[str]) -> str:
     """After a turn that ended with a question."""
-    lines = ["Nobody can answer questions during this build, and the user has already approved the whole task. No tool "
+    missing = sorted(missing, key=lambda m: not is_blocker(m))
+    lines = ["A reply without a tool call ends the build, and the app is not finished. Nobody can answer questions during this build, and the user has already approved the whole task. No tool "
              "call was refused by the user. Take the option you recommend yourself, in full, and continue now with a tool "
              "call. Do not ask again and do not offer options."]
     if missing:
@@ -686,7 +810,8 @@ def completion_prompt(missing: List[str], total: int, static: bool = False, sing
               "no page files, no router." if single else
               "- Every page gets its own component, a route, and a link in the navigation.",
               "- Do not rewrite files that already work, do not restart the project, do not re-read whole files.",
-              "- When all are written, run the project's build once (npm run build) and fix any error it reports."]
+              "- When you delete or rename a file, change every import, route and link that uses it in the same reply.",
+              "- When all are written, run the project's build (npm run build) and repeat until it passes."]
     return "\n".join(lines)
 
 
@@ -698,10 +823,20 @@ def summary(missing: List[str], limit: int = 6) -> str:
     return ", ".join(names) + (f" and {len(missing) - limit} more" if len(missing) > limit else "")
 
 
-def should_continue(missing: List[str], done: int, prev: Optional[int], max_rounds: int) -> bool:
+EXTRA_ROUNDS = 3        # more rounds for an app that does not build, start or open
+
+
+def should_continue(missing: List[str], done: int, prev: Optional[int], max_rounds: int, before=()) -> bool:
     """Another completion round? Only while something is missing, rounds are left, and the last round got closer
-    (a round that fixed nothing would only repeat itself)."""
-    return bool(missing) and done < max_rounds and (prev is None or len(missing) < prev)
+    (a round that fixed nothing would only repeat itself). before: the problems of the round before; new problems in
+    place of old ones are progress too. An app that does not build or open gets EXTRA_ROUNDS more: a build once
+    ended with one missing import because fixing five things had uncovered five others."""
+    if not missing or max_rounds <= 0:
+        return False
+    if any(map(is_blocker, missing)):
+        return done < max_rounds + EXTRA_ROUNDS
+    fixed = bool(set(before) - set(missing))
+    return done < max_rounds and (prev is None or len(missing) < prev or fixed)
 
 
 def app_round_prompt(missing: List[str], routes: List[str], style: List[str], total: int,
@@ -711,17 +846,19 @@ def app_round_prompt(missing: List[str], routes: List[str], style: List[str], to
     other_routes = [r for r in routes if r not in crash]
     remove = [m for m in missing if m.startswith("unrequested page")]
     empty = [m for m in missing if m.startswith("empty folder")]
-    todo = [m for m in missing if m not in remove and m not in empty]
+    broken = [m for m in [*missing, *server] if is_blocker(m)]
+    server = [s for s in server if s not in broken]
+    todo = [m for m in missing if m not in remove and m not in empty and m not in broken]
     n = len(missing) + len(routes) + len(style) + len(server)
-    parts = [("Tandem built the project, started its server, opened every route" if server else
-              "Tandem opened every route") + f" of the app in a real browser and checked the project against the "
-             f"deliverables checklist ({total} items). {n} problem(s) to fix now, in this order:"]
+    parts = [f"Tandem checked the running app and the deliverables checklist ({total} items). {n} problem(s) to fix "
+             "now, in this order:"]
 
     def sec(title, rows):
         if rows:
             parts.append("")
             parts.append(f"{title}:")
             parts.extend(f"- {r}" for r in rows)
+    sec("The app does not build or start (fix this first, then run `npm run build` again until it passes)", broken)
     sec("1. Crashes (fix first: the page shows nothing until these are gone)", crash)
     sec("Backend, security and hosting (as important as crashes)", server)
     sec("2. Missing or unfinished", todo)
@@ -733,6 +870,7 @@ def app_round_prompt(missing: List[str], routes: List[str], style: List[str], to
               "- Fix exactly these; do not rewrite files that already work and do not add pages, routes or nav items.",
               "- A crash with a file:line: open only that part of the file (Read with offset/limit) and fix it.",
               "- One Write/Edit per file; keep files under ~250 lines.",
-              "- Do not start a dev server (Tandem does that); run `npm run build` once at the end and fix what it "
-              "reports."]
+              "- When you delete or rename a file, change every import, route and link that uses it in the same reply.",
+              "- Do not start a dev server (Tandem does that); run `npm run build` at the end and repeat until it "
+              "passes. Do not stop before that: a reply without a tool call ends the round."]
     return "\n".join(parts)

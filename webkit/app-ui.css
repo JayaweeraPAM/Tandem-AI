@@ -325,7 +325,7 @@ img, svg { display: block; max-width: 100%; }
 /* empty + loading ------------------------------------------------------------------------------- */
 .empty-state { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 48px 24px;
   text-align: center; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--radius); }
-.empty-state svg { width: 32px; height: 32px; color: var(--muted); }
+.empty-state svg:not(.btn svg) { width: 32px; height: 32px; color: var(--muted); }
 .empty-state h3 { color: var(--text); }
 .skeleton { border-radius: var(--radius-sm); background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2));
   background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }

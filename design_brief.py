@@ -174,6 +174,89 @@ def _fix_contrast(pal: dict, notes: list, label: str = "") -> list:
     return table
 
 
+# ── what the request itself says about the look ─────────────────────────────────────────────────────────
+_KNOWN_FONTS = ("Inter Tight", "Inter", "Plus Jakarta Sans", "DM Sans", "DM Serif Display", "Manrope", "Poppins", "Montserrat", "Roboto",
+                "Open Sans", "Lato", "Nunito Sans", "Nunito", "Work Sans", "Space Grotesk", "Outfit", "Sora", "Urbanist", "Figtree",
+                "Geist", "IBM Plex Sans", "Source Sans 3", "Raleway", "Rubik", "Karla", "Lexend", "Public Sans", "Archivo", "Syne",
+                "Bricolage Grotesque", "Instrument Serif", "Instrument Sans", "Playfair Display", "Cormorant Garamond", "Lora",
+                "Merriweather", "Libre Baskerville", "Fraunces", "Bodoni Moda", "Cinzel", "Oswald", "Bebas Neue", "Jost",
+                "Barlow", "Quicksand", "Mulish", "Albert Sans", "Hanken Grotesk", "Onest")
+_SHOWY = {"Bodoni Moda", "Cinzel", "Playfair Display", "Cormorant Garamond", "Cormorant", "Great Vibes", "Italiana", "Bebas Neue",
+          "Abril Fatface", "Gloock", "DM Serif Display", "Libre Bodoni"}
+_BRAND = (("blue", "#2563EB"), ("indigo", "#4F46E5"), ("green", "#15803D"), ("emerald", "#047857"), ("teal", "#0F766E"),
+          ("violet", "#7C3AED"), ("purple", "#7C3AED"))
+_DARK = r"(?:dark|charcoal|black|near-black|navy|slate|midnight)"
+_DARK_SIDEBAR = re.compile(r"\b" + _DARK + r"(?:[- ](?:gr[ae]y|blue|charcoal|slate|navy|coloured|colored|themed?))* (?:left |main |fixed |"
+                           r"persistent )?(?:side ?bar|navigation rail)\b|\bside ?bar(?: is| in|:| with a| background)*:? " + _DARK + r"\b", re.I)
+
+
+def named_fonts(text: str) -> list:
+    """Fonts the request names, in its order; only on lines about type ("Inter" is also half of "interface")."""
+    out = []
+    for line in (text or "").splitlines():
+        if not re.search(r"(?i)\bfonts?\b|typograph|typeface|headings?\b", line):
+            continue
+        hits = []
+        for f in _KNOWN_FONTS:
+            m = re.search(r"(?<![\w-])" + re.escape(f) + r"(?![\w-])", line)
+            if m and not any(a <= m.start() < b for a, b, _ in hits):
+                hits.append((m.start(), m.end(), f))
+        out += [f for _, _, f in sorted(hits)]
+    return list(dict.fromkeys(out))
+
+
+def honour(brief: dict, text: str, software: bool = False) -> list:
+    """What the user wrote about the look wins over the Planner, in code: an inventory app that asked for Inter and a
+    charcoal sidebar got Bodoni, brown buttons and a white sidebar. Returns notes; the brief is changed in place."""
+    notes, fonts, pal = [], named_fonts(text), brief["palette"]
+    if fonts:
+        new = {"display": fonts[0], "body": fonts[1] if len(fonts) > 1 else fonts[0]}
+        if set(brief["fonts"].values()) - set(fonts):
+            notes.append(f"fonts from the request: {new['display']} + {new['body']} (the Planner had "
+                         f"{brief['fonts']['display']} + {brief['fonts']['body']})")
+            brief["fonts"] = {**brief["fonts"], **new}
+    elif software and brief["fonts"]["display"] in _SHOWY:
+        notes.append(f"{brief['fonts']['display']} is a poster typeface; an app gets {DEFAULT_BRIEF['fonts']['display']}")
+        brief["fonts"] = dict(DEFAULT_BRIEF["fonts"])
+    old = pal["accent"]
+    m = re.search(r"(?i)\b(?:accent|primary|brand)\b[^\n#]{0,40}(#[0-9a-f]{6})\b", text or "")
+    if m:
+        pal["accent"] = m.group(1).upper()
+    elif software and not re.search(r"(?i)\b(?:gold(?:en)?|brown|bronze|copper|amber|luxury|earthy?)\b", text or ""):
+        r, g, b = images.hex_rgb(old)
+        if r > g > b and r - b > 60 and not re.search(r"(?i)\borange\b", text or "") or (r > g > b and r - b > 60 and r < 190):
+            look = "\n".join(x for x in (text or "").splitlines() if not re.search(r"(?i)status|indicator|badge|alert", x))
+            named = [(x.start(), h) for c, h in _BRAND for x in [re.search(r"(?i)\b" + c + r"\b", look)] if x]
+            pal["accent"] = min(named)[1] if named else DEFAULT_BRIEF["palette"]["accent"]
+    if pal["accent"].upper() != old.upper():
+        pal["on_accent"] = "#FFFFFF"
+        notes.append(f"accent {pal['accent']} instead of {old}")
+        brief["contrast"] = _fix_contrast(pal, notes)
+        brief["mode"], brief["alt_mode"], alt = alt_palette(pal)
+        for under in ("bg", "surface"):
+            if images.contrast(images.hex_rgb(alt["accent"]), images.hex_rgb(alt[under])) < 4.5:
+                alt["accent"] = _fix(alt["accent"], alt[under], 4.5)
+        _fix_contrast(alt, notes, f"{brief['alt_mode']} theme: ")
+        brief["palette_alt"] = alt
+    m = _DARK_SIDEBAR.search(text or "")
+    if m:
+        brief["sidebar"] = "#131C31" if re.search(r"(?i)navy|midnight|blue", m.group(0)) else "#1D2126"
+        notes.append("dark sidebar, as the request asks")
+    return notes
+
+
+def sidebar_css(brief: dict) -> str:
+    """The app kit's sidebar in the dark colour the user asked for, in both themes."""
+    bg = (brief or {}).get("sidebar")
+    if not bg:
+        return ""
+    accent = _fix(brief["palette"]["accent"], bg, 4.5)
+    return ("\n/* the dark sidebar the request asks for */\n"
+            f".sidebar {{ --surface: {bg}; --text: #F5F6F8; --muted: #B3B9C4; --border: rgba(255, 255, 255, .12); --accent: {accent};\n"
+            "  --hover: rgba(255, 255, 255, .07); --accent-soft: rgba(255, 255, 255, .12); color: var(--text); }\n"
+            f".sidebar .logo-mark, .sidebar .btn-primary {{ --accent: {brief['palette']['accent']}; }}\n")
+
+
 MAX_NEEDS = 16
 
 

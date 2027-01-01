@@ -920,6 +920,61 @@ class Api:
                         "has_key": bool(p.needs_key and secrets_store.has_key(images.key_id(pid)))})
         return out
 
+    # ── left panel > Images: the photo source tried first, and the model that checks each photo ───────────────
+    def image_settings(self) -> dict:
+        """No network: the automatic model is only named once a build (or Test) has looked it up."""
+        import vision
+        cfg = _settings.get().data.get("images") or {}
+        v = cfg.get("vision") or {}
+        pid = str(v.get("provider") or "")
+        c = llm.configs().get(pid)
+        return {"source": cfg.get("source") or "", "sources": [
+                    {k: p[k] for k in ("id", "name", "needs_key", "has_key", "enabled")} for p in self._image_providers()],
+                "check": {"provider": pid, "model": str(v.get("model") or ""), "provider_name": c.name if c else "",
+                          "online": pid in ("", vision.OFF) or bool(c and c.enabled),
+                          "auto_model": vision._auto.get("model", "")}}
+
+    def set_image_source(self, pid: str = "") -> dict:
+        import images
+        import secrets_store
+        if pid and pid not in images.PROVIDERS:
+            return {"ok": False, "error": "unknown image provider"}
+        if pid and images.POLICIES[pid].needs_key and not secrets_store.has_key(images.key_id(pid)):
+            return {"ok": False, "error": f"{images.POLICIES[pid].name} needs an API key first. Add it in Settings > Design.",
+                    "needs_key": True}
+        S = _settings.get()
+        with S._lock:
+            cfg = S.data.setdefault("images", {})
+            cfg["source"] = pid
+            if pid:
+                cfg.setdefault(pid, {})["enabled"] = True
+            S.save()
+        return {"ok": True, "images": self.image_settings()}
+
+    def set_image_check(self, provider: str = "", model: str = "") -> dict:
+        """provider '' = automatic (a free OpenRouter vision model), 'off' = no check, else one of the providers."""
+        import vision
+        if provider not in ("", vision.OFF) and provider not in llm.configs():
+            return {"ok": False, "error": f"Unknown provider {provider}"}
+        S = _settings.get()
+        with S._lock:
+            S.data.setdefault("images", {})["vision"] = {
+                "provider": provider, "model": model if provider not in ("", vision.OFF) else ""}
+            S.save()
+        vision.forget_capability()
+        return {"ok": True, "images": self.image_settings()}
+
+    def image_models(self, pid: str, refresh: bool = False) -> dict:
+        """models_info for the photo check: only models that read images, when the provider says which do."""
+        r = self.models_info(pid, True)                  # the cached list has no image information
+        known = [m for m in r.get("models") or [] if m.get("images") and m.get("text_out") is not False]
+        return {**r, "models": known, "filtered": True} if known else {**r, "filtered": False}
+
+    def test_image_check(self) -> dict:
+        import vision
+        msg = redact.redact(vision.test())
+        return {"ok": msg.startswith("OK"), "message": msg, "images": self.image_settings()}
+
     def set_image_provider(self, pid: str, enabled: bool) -> dict:
         import images
         if pid not in images.PROVIDERS:

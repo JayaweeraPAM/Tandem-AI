@@ -13,6 +13,10 @@
         <div id="agentList"></div>
       </div>
       <div class="sb-section">
+        <div class="sb-title">Images</div>
+        <div id="imagesPanel"></div>
+      </div>
+      <div class="sb-section">
         <div class="sb-title">System</div>
         <button class="perf-card" id="perfCard" aria-label="System performance details"></button>
       </div>
@@ -95,6 +99,7 @@
     S.agents = e.state.agents || [];
     AgentsPanel.mount($("#agentList"), (list) => { S.agents = list; emitAgents(); });
     AgentsPanel.set(S.agents);
+    ImagesPanel.mount($("#imagesPanel"));
     const ws = $("#wsChip");
     ws.innerHTML = UI.icon("folder", "sm") + `<span>${UI.esc(e.state.workspace_name || "")}</span>`;
     ws.dataset.tip = e.state.workspace || "";
@@ -102,5 +107,5 @@
     pollPerf();
   });
   App.on("agents", (e) => { if (e.agents !== S.agents) { S.agents = e.agents; AgentsPanel.set(S.agents); } });
-  App.on("running", (e) => { if (!e.running) loadMemory(); });
+  App.on("running", (e) => { if (!e.running) { loadMemory(); ImagesPanel.load(); } });
 })();

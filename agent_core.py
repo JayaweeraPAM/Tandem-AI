@@ -902,10 +902,12 @@ def generate_plan(ui_delegate, goal: str, goal_type: str, context_hints: str,
             if len(needs) > before:
                 notes.append(f"{len(needs) - before} image need(s) added for content items the Planner gave no photo")
         needs = product_look.without_people(needs, content)
-        if product_look.is_software(goal, goal_type):
+        software = product_look.is_software(goal, goal_type)
+        if software:
             ui_delegate.no_photos, needs = True, []
             notes += product_look.refine(b, design or "", f"{goal} {context_hints or ''}")
             notes.append("software product: drawn previews of the app instead of stock photos")
+        notes += design_brief.honour(b, f"{goal}\n{context_hints or ''}", software)
         ui_delegate.design_brief, ui_delegate.image_needs = b, needs
         fm, fm_notes = handoff.validate_file_map(getattr(plan, "file_map_raw", None), plan,
                                                  static=detect_stack(goal, context_hints) == "static")
